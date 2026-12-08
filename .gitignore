@@ -5,6 +5,7 @@ publish/
 dist/
 out/
 artifacts/
+web/
 
 # Test results & coverage
 TestResults/
