@@ -12,7 +12,13 @@ public static class ComicSourceHelpers
 
     public static readonly HashSet<string> SupportedArchiveExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".cbz", ".zip", ".cbr", ".rar", ".cb7", ".7z", ".pdf", ".epub"
+        ".cbz", ".zip", ".cbr", ".rar", ".cb7", ".7z", ".cbt", ".tar", ".pdf",
+        ".epub", ".fb2", ".md", ".markdown", ".txt"
+    };
+
+    private static readonly HashSet<string> EbookExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".epub", ".fb2", ".md", ".markdown", ".txt"
     };
 
     public static bool IsImageFile(string path)
@@ -25,6 +31,15 @@ public static class ComicSourceHelpers
     {
         var ext = Path.GetExtension(path);
         return !string.IsNullOrEmpty(ext) && SupportedArchiveExtensions.Contains(ext);
+    }
+
+    public static bool IsEbookFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        if (path.EndsWith(".fb2.zip", StringComparison.OrdinalIgnoreCase))
+            return true;
+        var ext = Path.GetExtension(path);
+        return !string.IsNullOrEmpty(ext) && EbookExtensions.Contains(ext);
     }
 
     public static string? FindSiblingComic(string currentPath, int delta)

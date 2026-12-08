@@ -198,8 +198,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         CurrentChapterTitle = ch.Title;
         UpdateTocHighlights(TocItems, CurrentChapterIndex);
 
-        var html = _book.ReadChapterHtml(CurrentChapterIndex);
-        _chapterBlocks = EpubHtmlParser.Parse(html, ch.Href);
+        _chapterBlocks = _book.ReadChapterBlocks(CurrentChapterIndex);
 
         if (IsPaginatedMode)
         {

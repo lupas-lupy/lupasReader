@@ -31,9 +31,11 @@ public sealed partial class EpubTocItem : ObservableObject
 
 public sealed partial class EpubBook : IDisposable
 {
-    private readonly ZipArchive _archive;
+    private readonly ZipArchive? _archive;
     private readonly object _zipLock = new();
-    private readonly Dictionary<string, ZipArchiveEntry> _entryMap;
+    private readonly Dictionary<string, ZipArchiveEntry>? _entryMap;
+    private readonly IReadOnlyList<IReadOnlyList<EpubContentBlock>>? _prebuiltChapterBlocks;
+    private readonly Func<string, byte[]?>? _resourceResolver;
     private bool _disposed;
 
     public string FilePath { get; }
@@ -46,8 +48,8 @@ public sealed partial class EpubBook : IDisposable
     public IReadOnlyList<string> ComicImageEntries { get; }
 
     private EpubBook(
-        ZipArchive archive,
-        Dictionary<string, ZipArchiveEntry> entryMap,
+        ZipArchive? archive,
+        Dictionary<string, ZipArchiveEntry>? entryMap,
         string filePath,
         string title,
         ComicMetadata metadata,
@@ -55,7 +57,9 @@ public sealed partial class EpubBook : IDisposable
         IReadOnlyList<EpubChapterInfo> chapters,
         IReadOnlyList<EpubTocItem> toc,
         bool isComicLike,
-        IReadOnlyList<string> comicImageEntries)
+        IReadOnlyList<string> comicImageEntries,
+        IReadOnlyList<IReadOnlyList<EpubContentBlock>>? prebuiltChapterBlocks = null,
+        Func<string, byte[]?>? resourceResolver = null)
     {
         _archive = archive;
         _entryMap = entryMap;
@@ -67,6 +71,48 @@ public sealed partial class EpubBook : IDisposable
         Toc = toc;
         IsComicLike = isComicLike;
         ComicImageEntries = comicImageEntries;
+        _prebuiltChapterBlocks = prebuiltChapterBlocks;
+        _resourceResolver = resourceResolver;
+    }
+
+    internal static EpubBook CreatePrebuilt(
+        string filePath,
+        string title,
+        ComicMetadata metadata,
+        byte[]? coverBytes,
+        IReadOnlyList<EpubChapterInfo> chapters,
+        IReadOnlyList<EpubTocItem> toc,
+        IReadOnlyList<IReadOnlyList<EpubContentBlock>> chapterBlocks,
+        Func<string, byte[]?>? resourceResolver = null)
+    {
+        return new EpubBook(
+            archive: null,
+            entryMap: null,
+            filePath: filePath,
+            title: title,
+            metadata: metadata,
+            coverBytes: coverBytes,
+            chapters: chapters,
+            toc: toc,
+            isComicLike: false,
+            comicImageEntries: [],
+            prebuiltChapterBlocks: chapterBlocks,
+            resourceResolver: resourceResolver);
+    }
+
+    public static EpubBook OpenDocument(string filePath)
+    {
+        if (filePath.EndsWith(".fb2.zip", StringComparison.OrdinalIgnoreCase))
+            return Fb2Parser.Open(filePath);
+
+        return Path.GetExtension(filePath).ToLowerInvariant() switch
+        {
+            ".fb2" => Fb2Parser.Open(filePath),
+            ".md" or ".markdown" => MarkdownBookParser.Open(filePath),
+            ".txt" => TextBookParser.Open(filePath),
+            ".epub" => Open(filePath),
+            _ => throw new NotSupportedException($"Formato no soportado: {Path.GetExtension(filePath)}")
+        };
     }
 
     public static EpubBook Open(string filePath)
@@ -229,6 +275,15 @@ public sealed partial class EpubBook : IDisposable
         }
     }
 
+    public IReadOnlyList<EpubContentBlock> ReadChapterBlocks(int chapterIndex)
+    {
+        if (chapterIndex < 0 || chapterIndex >= Chapters.Count)
+            return [];
+        if (_prebuiltChapterBlocks is not null)
+            return chapterIndex < _prebuiltChapterBlocks.Count ? _prebuiltChapterBlocks[chapterIndex] : [];
+        return EpubHtmlParser.Parse(ReadChapterHtml(chapterIndex), Chapters[chapterIndex].Href);
+    }
+
     public string ReadChapterHtml(int chapterIndex)
     {
         if (chapterIndex < 0 || chapterIndex >= Chapters.Count)
@@ -240,6 +295,9 @@ public sealed partial class EpubBook : IDisposable
     public byte[]? ReadResourceBytes(string normalizedPath)
     {
         if (_disposed) return null;
+        if (_resourceResolver is not null)
+            return _resourceResolver(normalizedPath);
+        if (_entryMap is null) return null;
         var clean = NormalizePath(StripFragment(normalizedPath));
         lock (_zipLock)
         {
@@ -515,7 +573,7 @@ public sealed partial class EpubBook : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            _archive.Dispose();
+            _archive?.Dispose();
         }
     }
 

@@ -24,8 +24,12 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 | **CBZ / ZIP** | Archivos comprimidos en formato ZIP con páginas de imagen y soporte de metadatos `ComicInfo.xml`. |
 | **CBR / RAR** | Archivos comprimidos en formato RAR / RAR5. |
 | **CB7 / 7z** | Archivos comprimidos en formato 7-Zip. |
+| **CBT / TAR** | Archivos comprimidos en formato TAR (incluyendo variantes TAR comprimidas). |
 | **PDF** | Documentos PDF renderizados página a página mediante `PDFtoImage`. |
 | **EPUB** | Libros electrónicos **EPUB 2 y EPUB 3** con lector nativo. Si el EPUB es de solo imágenes (cómic/manga), se detecta automáticamente y se abre en el visor de cómics. |
+| **FB2 / FB2.ZIP** | Libros electrónicos FictionBook 2 (sin comprimir o en `.fb2.zip`) con metadatos, portada, capítulos, estilos e ilustraciones embebidas. |
+| **Markdown (MD)** | Documentos `.md` / `.markdown` con división automática por capítulos, índice, estilos de texto, listas, citas e imágenes locales. |
+| **TXT** | Archivos de texto plano con detección automática de capítulos/partes y divisores. |
 | **Carpetas de imágenes** | Lectura directa de directorios locales con imágenes, incluyendo soporte para `ComicInfo.xml`. |
 
 > Imágenes compatibles dentro de cómics y carpetas: **JPG/JPEG, PNG, WebP, BMP, GIF** y formatos soportados por SkiaSharp.

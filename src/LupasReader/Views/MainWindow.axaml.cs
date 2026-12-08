@@ -122,7 +122,7 @@ public partial class MainWindow : Window
             [
                 new FilePickerFileType(_vm.Loc["dialog.filterComics"])
                 {
-                    Patterns = ["*.cbz", "*.cbr", "*.cb7", "*.zip", "*.rar", "*.7z", "*.pdf", "*.epub"]
+                    Patterns = ["*.cbz", "*.cbr", "*.cb7", "*.cbt", "*.zip", "*.rar", "*.7z", "*.tar", "*.pdf", "*.epub", "*.fb2", "*.fb2.zip", "*.md", "*.markdown", "*.txt"]
                 },
                 FilePickerFileTypes.All
             ]

@@ -2,6 +2,7 @@ using System.IO.Compression;
 using LupasReader.Data;
 using LupasReader.Models;
 using LupasReader.Services;
+using LupasReader.Services.Epub;
 using LupasReader.Services.Sources;
 using SkiaSharp;
 using Xunit;
@@ -591,6 +592,197 @@ public sealed class ComicReaderTests : IDisposable
         using var source = ComicSourceFactory.Open(epubPath);
         Assert.IsType<EpubComicSource>(source);
         Assert.Equal(2, source.Pages.Count);
+    }
+
+    [Fact]
+    public void ComicSourceHelpers_RecognizesNewFormats()
+    {
+        Assert.True(ComicSourceHelpers.IsSupportedComicFile("vol1.cbt"));
+        Assert.True(ComicSourceHelpers.IsSupportedComicFile("vol1.tar"));
+        Assert.True(ComicSourceHelpers.IsSupportedComicFile("novel.fb2"));
+        Assert.True(ComicSourceHelpers.IsSupportedComicFile("notes.md"));
+        Assert.True(ComicSourceHelpers.IsSupportedComicFile("notes.markdown"));
+        Assert.True(ComicSourceHelpers.IsSupportedComicFile("story.txt"));
+
+        Assert.True(ComicSourceHelpers.IsEbookFile("book.epub"));
+        Assert.True(ComicSourceHelpers.IsEbookFile("novel.fb2"));
+        Assert.True(ComicSourceHelpers.IsEbookFile("novel.fb2.zip"));
+        Assert.True(ComicSourceHelpers.IsEbookFile("notes.md"));
+        Assert.True(ComicSourceHelpers.IsEbookFile("notes.markdown"));
+        Assert.True(ComicSourceHelpers.IsEbookFile("story.txt"));
+        Assert.False(ComicSourceHelpers.IsEbookFile("vol1.cbt"));
+    }
+
+    [Fact]
+    public async Task TarComicSource_ReadsCbtPagesInNaturalOrder()
+    {
+        var cbtPath = Path.Combine(_tempDir, "sample.cbt");
+        var img1 = CreateTestPngBytes(30, 40, new SKColor(10, 20, 30));
+        var img2 = CreateTestPngBytes(30, 40, new SKColor(40, 50, 60));
+
+        using (var fs = File.Create(cbtPath))
+        using (var writer = SharpCompress.Writers.WriterFactory.OpenWriter(
+            fs,
+            SharpCompress.Common.ArchiveType.Tar,
+            new SharpCompress.Writers.WriterOptions(SharpCompress.Common.CompressionType.None)))
+        {
+            using var ms10 = new MemoryStream(img2);
+            writer.Write("p10.png", ms10, DateTime.UtcNow);
+            using var ms2 = new MemoryStream(img1);
+            writer.Write("p2.png", ms2, DateTime.UtcNow);
+        }
+
+        using var source = ComicSourceFactory.Open(cbtPath);
+        Assert.IsType<TarComicSource>(source);
+        Assert.Equal(2, source.Pages.Count);
+        Assert.Equal("p2.png", source.Pages[0].Name);
+        Assert.Equal("p10.png", source.Pages[1].Name);
+
+        using var bmp = await source.DecodePageAsync(0);
+        Assert.NotNull(bmp);
+        Assert.Equal(30, bmp!.Width);
+    }
+
+    [Fact]
+    public void Fb2Parser_ReadsFb2AndFb2Zip_WithMetadataCoverAndChapters()
+    {
+        var coverPng = CreateSamplePngBytes(40, 60);
+        var coverB64 = Convert.ToBase64String(coverPng);
+
+        string fb2Xml = $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+              <description>
+                <title-info>
+                  <author><first-name>Ana</first-name><last-name>López</last-name></author>
+                  <book-title>Crónicas de Prueba</book-title>
+                  <coverpage><image l:href="#cover.png" /></coverpage>
+                </title-info>
+                <publish-info>
+                  <publisher>Lupas Press</publisher>
+                  <year>2026</year>
+                </publish-info>
+              </description>
+              <body>
+                <section>
+                  <title><p>Capítulo 1</p></title>
+                  <p>Texto con <strong>negrita</strong> y <emphasis>cursiva</emphasis>.</p>
+                  <empty-line />
+                  <image l:href="#cover.png" />
+                </section>
+                <section>
+                  <title><p>Capítulo 2</p></title>
+                  <epigraph><p>Una cita breve.</p></epigraph>
+                  <p>Segundo capítulo.</p>
+                </section>
+              </body>
+              <binary id="cover.png" content-type="image/png">{coverB64}</binary>
+            </FictionBook>
+            """;
+
+        var fb2Path = Path.Combine(_tempDir, "libro.fb2");
+        File.WriteAllText(fb2Path, fb2Xml, new System.Text.UTF8Encoding(false));
+
+        using (var book = EpubBook.OpenDocument(fb2Path))
+        {
+            Assert.Equal("Crónicas de Prueba", book.Title);
+            Assert.Equal("Ana López", book.Metadata.Writer);
+            Assert.Equal("Lupas Press", book.Metadata.Publisher);
+            Assert.Equal(2026, book.Metadata.Year);
+            Assert.NotNull(book.CoverBytes);
+            Assert.Equal(2, book.Chapters.Count);
+            Assert.Equal("Capítulo 1", book.Chapters[0].Title);
+            Assert.NotNull(book.ReadResourceBytes("cover.png"));
+
+            var blocks = book.ReadChapterBlocks(0);
+            Assert.Contains(blocks, b => b.Kind == EpubBlockKind.Heading1);
+            Assert.Contains(blocks, b => b.Kind == EpubBlockKind.Paragraph && b.Inlines.Any(s => s.Bold) && b.Inlines.Any(s => s.Italic));
+            Assert.Contains(blocks, b => b.Kind == EpubBlockKind.Image && b.ImagePath == "cover.png");
+        }
+
+        var fb2ZipPath = Path.Combine(_tempDir, "libro.fb2.zip");
+        using (var fs = File.Create(fb2ZipPath))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipText(zip, "libro.fb2", fb2Xml);
+        }
+
+        using (var zipBook = EpubBook.OpenDocument(fb2ZipPath))
+        {
+            Assert.Equal("Crónicas de Prueba", zipBook.Title);
+            Assert.Equal(2, zipBook.Chapters.Count);
+        }
+    }
+
+    [Fact]
+    public void MarkdownBookParser_SplitsChaptersAndParsesInlinesAndImages()
+    {
+        var imgBytes = CreateSamplePngBytes(24, 24);
+        File.WriteAllBytes(Path.Combine(_tempDir, "pic.png"), imgBytes);
+
+        var mdPath = Path.Combine(_tempDir, "manual.md");
+        File.WriteAllText(mdPath, """
+            # Introducción
+
+            Un párrafo con **negrita**, *cursiva*, `código` y [enlace](https://example.com).
+
+            > Nota importante.
+
+            - Elemento uno
+            - Elemento dos
+
+            ---
+
+            ![Ilustración](pic.png)
+
+            # Segundo Capítulo
+
+            ```csharp
+            var x = 1;
+            ```
+            """);
+
+        using var book = EpubBook.OpenDocument(mdPath);
+        Assert.Equal("Introducción", book.Title);
+        Assert.Equal(2, book.Chapters.Count);
+        Assert.Equal("Segundo Capítulo", book.Chapters[1].Title);
+
+        var ch0 = book.ReadChapterBlocks(0);
+        Assert.Contains(ch0, b => b.Kind == EpubBlockKind.Paragraph && b.Inlines.Any(s => s.Bold) && b.Inlines.Any(s => s.Italic) && b.Inlines.Any(s => s.Code));
+        Assert.Contains(ch0, b => b.Kind == EpubBlockKind.Quote);
+        Assert.Contains(ch0, b => b.Kind == EpubBlockKind.ListItem);
+        Assert.Contains(ch0, b => b.Kind == EpubBlockKind.Divider);
+        Assert.Contains(ch0, b => b.Kind == EpubBlockKind.Image && b.ImagePath == "pic.png");
+        Assert.NotNull(book.ReadResourceBytes("pic.png"));
+    }
+
+    [Fact]
+    public void TextBookParser_DetectsChaptersAndDividers()
+    {
+        var txtPath = Path.Combine(_tempDir, "novela.txt");
+        File.WriteAllText(txtPath, """
+            Capítulo 1: El comienzo
+
+            Primer párrafo de prueba.
+
+            ***
+
+            Segundo párrafo de prueba.
+
+            Capítulo 2: El desenlace
+
+            Último párrafo.
+            """);
+
+        using var book = EpubBook.OpenDocument(txtPath);
+        Assert.Equal(2, book.Chapters.Count);
+        Assert.Equal("Capítulo 1: El comienzo", book.Chapters[0].Title);
+        Assert.Equal("Capítulo 2: El desenlace", book.Chapters[1].Title);
+
+        var ch0 = book.ReadChapterBlocks(0);
+        Assert.Contains(ch0, b => b.Kind == EpubBlockKind.Heading1);
+        Assert.Contains(ch0, b => b.Kind == EpubBlockKind.Divider);
+        Assert.Contains(ch0, b => b.Kind == EpubBlockKind.Paragraph);
     }
 
     private static void WriteZipText(System.IO.Compression.ZipArchive zip, string entryName, string content)

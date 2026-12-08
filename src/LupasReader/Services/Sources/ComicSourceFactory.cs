@@ -13,6 +13,7 @@ public static class ComicSourceFactory
             ".cbz" or ".zip" => new ZipComicSource(filePath),
             ".cbr" or ".rar" => new RarComicSource(filePath),
             ".cb7" or ".7z"  => new SevenZipComicSource(filePath),
+            ".cbt" or ".tar" => new TarComicSource(filePath),
             ".pdf" when OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() => new PdfComicSource(filePath),
             ".pdf" => throw new PlatformNotSupportedException("PDF rendering is only supported on Windows, Linux, and macOS."),
             ".epub" => OpenEpubAsComic(filePath),

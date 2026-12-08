@@ -354,9 +354,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         EpubBook? epubBook = null;
         try
         {
-            if (string.Equals(Path.GetExtension(filePath), ".epub", StringComparison.OrdinalIgnoreCase))
+            if (ComicSourceHelpers.IsEbookFile(filePath))
             {
-                epubBook = await Task.Run(() => EpubBook.Open(filePath));
+                epubBook = await Task.Run(() => EpubBook.OpenDocument(filePath));
                 if (epubBook.IsComicLike)
                 {
                     source = new EpubComicSource(epubBook);
