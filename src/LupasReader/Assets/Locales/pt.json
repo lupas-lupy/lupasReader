@@ -112,6 +112,8 @@
   "sc.bars": "Ocultar / mostrar barras <small>(em janela)</small>",
   "sc.fullscreen": "Tela cheia",
   "sc.rotate": "Girar página 90°",
+  "sc.effectsOrOptions": "Abrir / fechar efeitos (quadrinhos) ou opções (eBook)",
+  "sc.ebookJustify": "Ativar / desativar justificado (eBook)",
   "sc.toggleSettings": "Mostrar / ocultar configurações",
   "sc.toggleHelp": "Mostrar / ocultar ajuda",
   "sc.newTab": "Nova aba <small>(Biblioteca)</small>",

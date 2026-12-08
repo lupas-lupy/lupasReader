@@ -141,7 +141,7 @@
             <ScrollViewer x:Name="ChapterScroll"
                           HorizontalScrollBarVisibility="Disabled">
               <StackPanel x:Name="ScrollBlocksPanel"
-                          Width="{Binding EffectiveColumnWidth}"
+                          Width="{Binding ActivePanelWidth}"
                           HorizontalAlignment="Center"
                           Spacing="12" />
             </ScrollViewer>
@@ -156,7 +156,7 @@
                   PointerReleased="PaginatedArea_PointerReleased"
                   PointerWheelChanged="PaginatedArea_PointerWheelChanged">
             <StackPanel x:Name="PaginatedBlocksPanel"
-                        Width="{Binding EffectiveColumnWidth}"
+                        Width="{Binding ActivePanelWidth}"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Top"
                         Spacing="12" />

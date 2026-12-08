@@ -91,8 +91,9 @@
     <!-- GRID DE TARJETAS -->
     <ScrollViewer Grid.Row="1"
                   IsVisible="{Binding !Library.IsEmpty}"
-                  Padding="28,22">
-      <ItemsControl ItemsSource="{Binding Library.Cards}">
+                  HorizontalScrollBarVisibility="Disabled"
+                  VerticalScrollBarVisibility="Auto">
+      <ItemsControl ItemsSource="{Binding Library.Cards}" Margin="28,22,28,32">
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
             <WrapPanel Orientation="Horizontal" />
@@ -107,8 +108,9 @@
                 <Border Height="238" CornerRadius="9,9,0,0" ClipToBounds="True"
                         Background="{DynamicResource BgSecondaryBrush}">
                   <Grid>
-                    <Image Source="{Binding CoverImage}" Stretch="UniformToFill"
-                           IsVisible="{Binding HasCover}" />
+                    <Border Background="#000000" IsVisible="{Binding HasCover}">
+                      <Image Source="{Binding CoverImage}" Stretch="{Binding CoverStretch}" />
+                    </Border>
                     <TextBlock Text="📚" FontSize="48"
                                IsVisible="{Binding !HasCover}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />

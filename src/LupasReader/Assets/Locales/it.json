@@ -112,6 +112,8 @@
   "sc.bars": "Nascondi / mostra barre <small>(in finestra)</small>",
   "sc.fullscreen": "Schermo intero",
   "sc.rotate": "Ruota pagina di 90°",
+  "sc.effectsOrOptions": "Apri / chiudi effetti (fumetto) o opzioni (eBook)",
+  "sc.ebookJustify": "Attiva / disattiva giustificazione (eBook)",
   "sc.toggleSettings": "Mostra / nascondi impostazioni",
   "sc.toggleHelp": "Mostra / nascondi aiuto",
   "sc.newTab": "Nuova scheda <small>(Libreria)</small>",

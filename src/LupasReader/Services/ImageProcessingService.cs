@@ -152,14 +152,30 @@ public sealed class ImageProcessingService
         return cropped;
     }
 
-    public byte[] CreateCoverJpeg(SKBitmap source, int maxW = 300, int maxH = 420, int quality = 65)
+    public byte[] CreateCoverJpeg(SKBitmap source, int maxW = 300, int maxH = 400, int quality = 65)
     {
         float ratio = Math.Min(1f, Math.Min((float)maxW / source.Width, (float)maxH / source.Height));
         int w = Math.Max(1, (int)Math.Round(source.Width * ratio));
         int h = Math.Max(1, (int)Math.Round(source.Height * ratio));
 
         using var resized = source.Resize(new SKImageInfo(w, h), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
-        using var img = SKImage.FromBitmap(resized ?? source);
+        var scaled = resized ?? source;
+
+        if (source.Width > source.Height)
+        {
+            using var letterboxed = new SKBitmap(maxW, maxH, SKColorType.Rgba8888, SKAlphaType.Opaque);
+            using var canvas = new SKCanvas(letterboxed);
+            canvas.Clear(SKColors.Black);
+            float x = (maxW - scaled.Width) / 2f;
+            float y = (maxH - scaled.Height) / 2f;
+            canvas.DrawBitmap(scaled, x, y);
+
+            using var lbImg = SKImage.FromBitmap(letterboxed);
+            using var lbData = lbImg.Encode(SKEncodedImageFormat.Jpeg, quality);
+            return lbData.ToArray();
+        }
+
+        using var img = SKImage.FromBitmap(scaled);
         using var data = img.Encode(SKEncodedImageFormat.Jpeg, quality);
         return data.ToArray();
     }

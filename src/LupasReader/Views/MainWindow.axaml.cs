@@ -332,6 +332,7 @@ public partial class MainWindow : Window
                 else if (_vm.SettingsVm.IsOpen) _vm.SettingsVm.Close();
                 else if (reader is not null && reader.IsEffectsOpen) reader.CloseEffects();
                 else if (reader is not null && reader.ThumbsVisible) reader.ToggleThumbs();
+                else if (epub is not null && epub.IsOptionsOpen) epub.IsOptionsOpen = false;
                 else if (_vm.IsFullscreen) ToggleFullscreen();
                 else if (_vm.IsReaderActive) _vm.ReturnActiveTabToLibrary();
                 e.Handled = true;
@@ -416,6 +417,15 @@ public partial class MainWindow : Window
             case Key.A:
                 reader?.ToggleAutoLevels();
                 e.Handled = reader is not null;
+                break;
+
+            case Key.E:
+                if (reader is not null) { reader.ToggleEffects(); e.Handled = true; }
+                else if (epub is not null) { epub.ToggleOptions(); e.Handled = true; }
+                break;
+
+            case Key.J:
+                if (epub is not null) { epub.ToggleJustify(); e.Handled = true; }
                 break;
 
             case Key.R:

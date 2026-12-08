@@ -785,6 +785,28 @@ public sealed class ComicReaderTests : IDisposable
         Assert.Contains(ch0, b => b.Kind == EpubBlockKind.Paragraph);
     }
 
+    [Fact]
+    public void ImageProcessing_CreateCoverJpeg_LetterboxesLandscapeImages()
+    {
+        var proc = new ImageProcessingService();
+        var pngBytes = CreateTestPngBytes(400, 200, new SKColor(60, 120, 220));
+        using var src = SKBitmap.Decode(pngBytes)!;
+
+        var jpegBytes = proc.CreateCoverJpeg(src);
+        using var cover = SKBitmap.Decode(jpegBytes)!;
+
+        Assert.Equal(300, cover.Width);
+        Assert.Equal(400, cover.Height);
+
+        var topPx = cover.GetPixel(150, 5);
+        var bottomPx = cover.GetPixel(150, 394);
+        var centerPx = cover.GetPixel(150, 200);
+
+        Assert.True(topPx.Red < 15 && topPx.Green < 15 && topPx.Blue < 15);
+        Assert.True(bottomPx.Red < 15 && bottomPx.Green < 15 && bottomPx.Blue < 15);
+        Assert.True(centerPx.Blue > 150);
+    }
+
     private static void WriteZipText(System.IO.Compression.ZipArchive zip, string entryName, string content)
     {
         var entry = zip.CreateEntry(entryName);

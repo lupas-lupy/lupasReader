@@ -127,6 +127,7 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 | `M` | Activar / desactivar modo Manga (derecha a izquierda) |
 | `F` | Ciclar ajuste de página (Ancho / Alto / Original) |
 | `A` | Activar / desactivar niveles automáticos |
+| `E` | Abrir / cerrar panel flotante de efectos |
 | `R` | Rotar página 90° |
 | `+` / `−` / `0` | Aumentar zoom / reducir zoom / restablecer zoom |
 | Mantener `Z` | Activar lupa en tiempo real sobre el puntero |
@@ -135,6 +136,8 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 ### Lector de eBooks (EPUB)
 | Atajo | Acción |
 | :--- | :--- |
+| `E` | Abrir / cerrar panel de opciones del eBook (`Aa`) |
+| `J` | Activar / desactivar texto justificado |
 | `+` / `−` | Aumentar / reducir tamaño de fuente |
 | `Ctrl + C` / `Ctrl + Insert` | Copiar el texto seleccionado al portapapeles |
 | Clic izquierdo en borde izquierdo / derecho | Página anterior / siguiente *(en modo paginado)* |

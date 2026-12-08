@@ -112,6 +112,8 @@
   "sc.bars": "Amaga / mostra les barres <small>(en finestra)</small>",
   "sc.fullscreen": "Pantalla completa",
   "sc.rotate": "Gira la pàgina 90°",
+  "sc.effectsOrOptions": "Obre / tanca efectes (còmic) o opcions (eBook)",
+  "sc.ebookJustify": "Activa / desactiva el justificat (eBook)",
   "sc.toggleSettings": "Mostra / amaga la configuració",
   "sc.toggleHelp": "Mostra / amaga l'ajuda",
   "sc.newTab": "Nova pestanya <small>(Biblioteca)</small>",

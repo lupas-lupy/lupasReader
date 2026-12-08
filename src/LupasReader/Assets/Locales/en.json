@@ -112,6 +112,8 @@
   "sc.bars": "Hide / show bars <small>(windowed)</small>",
   "sc.fullscreen": "Full screen",
   "sc.rotate": "Rotate page 90°",
+  "sc.effectsOrOptions": "Open / close effects (comic) or options (eBook)",
+  "sc.ebookJustify": "Toggle justified text (eBook)",
   "sc.toggleSettings": "Show / hide settings",
   "sc.toggleHelp": "Show / hide help",
   "sc.newTab": "New tab <small>(Library)</small>",

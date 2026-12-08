@@ -68,6 +68,8 @@
             <StackPanel Spacing="10" IsVisible="{Binding IsImageTab}">
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[image.autoLevels]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="A" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.rotate]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="R" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.effectsOrOptions]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="E" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.ebookJustify]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="J" /></Border></Grid>
             </StackPanel>
 
             <!-- General -->

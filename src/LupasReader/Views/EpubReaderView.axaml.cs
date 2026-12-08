@@ -42,7 +42,7 @@ public partial class EpubReaderView : UserControl
         {
             if (_vm is null) return;
             _vm.UpdateViewportSize(e.NewSize.Width, e.NewSize.Height);
-            if (_vm.IsScrollMode && _vm.JustifyText)
+            if (_vm.IsScrollMode && (_vm.JustifyText || _vm.IsFullPageFirstImage))
                 RenderBlocks();
         };
 
@@ -96,6 +96,10 @@ public partial class EpubReaderView : UserControl
         else if (e.PropertyName == nameof(EpubReaderViewModel.IsOptionsOpen) && !_vm.IsOptionsOpen)
         {
             Dispatcher.UIThread.Post(() => ReadingHost.Focus(), DispatcherPriority.Input);
+        }
+        else if (e.PropertyName == nameof(EpubReaderViewModel.PagePadding) && _vm.IsScrollMode && _vm.IsFullPageFirstImage)
+        {
+            Dispatcher.UIThread.Post(RenderBlocks);
         }
     }
 
@@ -292,18 +296,28 @@ public partial class EpubReaderView : UserControl
                 {
                     using var ms = new MemoryStream(bytes);
                     var bmp = new Bitmap(ms);
+                    bool fullPageCover = vm.IsFullPageFirstImage;
                     return new Border
                     {
                         HorizontalAlignment = HorizontalAlignment.Center,
-                        Margin = new Thickness(0, 8),
+                        VerticalAlignment = fullPageCover ? VerticalAlignment.Center : VerticalAlignment.Top,
+                        Margin = fullPageCover ? new Thickness(0) : new Thickness(0, 8),
                         CornerRadius = new CornerRadius(4),
                         ClipToBounds = true,
-                        Child = new Image
-                        {
-                            Source = bmp,
-                            MaxHeight = 520,
-                            Stretch = Stretch.Uniform
-                        }
+                        Child = fullPageCover
+                            ? new Image
+                            {
+                                Source = bmp,
+                                Height = vm.UsableViewportHeight,
+                                MaxWidth = vm.UsableViewportWidth,
+                                Stretch = Stretch.Uniform
+                            }
+                            : new Image
+                            {
+                                Source = bmp,
+                                MaxHeight = 520,
+                                Stretch = Stretch.Uniform
+                            }
                     };
                 }
                 catch

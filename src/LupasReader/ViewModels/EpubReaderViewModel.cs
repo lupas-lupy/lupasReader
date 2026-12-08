@@ -68,6 +68,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     public Thickness PagePadding => new(MarginLeft, MarginTop, MarginRight, MarginBottom);
     public double EffectiveColumnWidth => Math.Clamp(MaxReadingWidth, 480, Math.Max(480, MaxAvailableColumnWidth));
+    public bool IsFullPageFirstImage => CurrentChapterIndex == 0 && CurrentPageInChapter == 0 && VisibleBlocks.Count == 1 && VisibleBlocks[0].Kind == EpubBlockKind.Image;
+    public double UsableViewportHeight => Math.Max(140, _viewportHeight - MarginTop - MarginBottom);
+    public double UsableViewportWidth => Math.Max(200, _viewportWidth - MarginLeft - MarginRight - (IsScrollMode ? 18 : 0));
+    public double ActivePanelWidth => IsFullPageFirstImage ? UsableViewportWidth : EffectiveColumnWidth;
 
     [ObservableProperty] private IBrush _pageBgBrush = new SolidColorBrush(Color.Parse("#12121a"));
     [ObservableProperty] private IBrush _pageTextBrush = new SolidColorBrush(Color.Parse("#e6e6f0"));
@@ -156,8 +160,17 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         _viewportWidth = width;
         _viewportHeight = height;
         UpdateAvailableColumnWidth();
+        NotifyLayoutMetricsChanged();
         if (changed && IsPaginatedMode)
             RebuildPagination(keepRatio: true);
+    }
+
+    private void NotifyLayoutMetricsChanged()
+    {
+        OnPropertyChanged(nameof(IsFullPageFirstImage));
+        OnPropertyChanged(nameof(UsableViewportHeight));
+        OnPropertyChanged(nameof(UsableViewportWidth));
+        OnPropertyChanged(nameof(ActivePanelWidth));
     }
 
     private void UpdateAvailableColumnWidth()
@@ -167,6 +180,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         if (Math.Abs(MaxAvailableColumnWidth - nextMax) > 1)
             MaxAvailableColumnWidth = nextMax;
         OnPropertyChanged(nameof(EffectiveColumnWidth));
+        OnPropertyChanged(nameof(ActivePanelWidth));
     }
 
     public void GoToChapter(int index, bool goToLastPage = false)
@@ -214,6 +228,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         }
 
         UpdateStatus();
+        NotifyLayoutMetricsChanged();
         ContentUpdated?.Invoke();
     }
 
@@ -240,6 +255,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
         VisibleBlocks = _paginatedPages[CurrentPageInChapter];
         UpdateStatus();
+        NotifyLayoutMetricsChanged();
         ContentUpdated?.Invoke();
     }
 
@@ -287,6 +303,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             CurrentPageInChapter++;
             VisibleBlocks = _paginatedPages[CurrentPageInChapter];
             UpdateStatus();
+            NotifyLayoutMetricsChanged();
             ContentUpdated?.Invoke();
             return;
         }
@@ -304,6 +321,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             CurrentPageInChapter--;
             VisibleBlocks = _paginatedPages[CurrentPageInChapter];
             UpdateStatus();
+            NotifyLayoutMetricsChanged();
             ContentUpdated?.Invoke();
             return;
         }
@@ -385,6 +403,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         {
             VisibleBlocks = _chapterBlocks;
             UpdateStatus();
+            NotifyLayoutMetricsChanged();
             ContentUpdated?.Invoke();
         }
     }
@@ -498,6 +517,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     {
         double clamped = Math.Round(Math.Clamp(value, 0, 140), 0);
         OnPropertyChanged(nameof(PagePadding));
+        NotifyLayoutMetricsChanged();
         if (!_suppressOptionSave)
         {
             _settings.EpubMarginTop = clamped;
@@ -510,6 +530,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     {
         double clamped = Math.Round(Math.Clamp(value, 0, 140), 0);
         OnPropertyChanged(nameof(PagePadding));
+        NotifyLayoutMetricsChanged();
         if (!_suppressOptionSave)
         {
             _settings.EpubMarginBottom = clamped;
@@ -523,6 +544,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         double clamped = Math.Round(Math.Clamp(value, 0, 180), 0);
         OnPropertyChanged(nameof(PagePadding));
         UpdateAvailableColumnWidth();
+        NotifyLayoutMetricsChanged();
         if (!_suppressOptionSave)
         {
             _settings.EpubMarginLeft = clamped;
@@ -536,6 +558,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         double clamped = Math.Round(Math.Clamp(value, 0, 180), 0);
         OnPropertyChanged(nameof(PagePadding));
         UpdateAvailableColumnWidth();
+        NotifyLayoutMetricsChanged();
         if (!_suppressOptionSave)
         {
             _settings.EpubMarginRight = clamped;

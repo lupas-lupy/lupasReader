@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -21,6 +22,9 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
     public string ProgressLabel { get; }
     public Bitmap? CoverImage { get; }
     public bool HasCover => CoverImage is not null;
+    public Stretch CoverStretch => CoverImage is not null && CoverImage.PixelSize.Width > CoverImage.PixelSize.Height
+        ? Stretch.Uniform
+        : Stretch.UniformToFill;
 
     private readonly Action<string> _openAction;
     private readonly Action<string> _removeAction;
