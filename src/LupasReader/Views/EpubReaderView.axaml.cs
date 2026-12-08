@@ -26,6 +26,7 @@ public partial class EpubReaderView : UserControl
     private Point? _paginatedPressPos;
     private readonly DispatcherTimer _topHideTimer;
     private readonly DispatcherTimer _bottomHideTimer;
+    private readonly Dictionary<string, Size?> _imageSizeCache = new(StringComparer.OrdinalIgnoreCase);
 
     public EpubReaderView()
     {
@@ -70,6 +71,7 @@ public partial class EpubReaderView : UserControl
         }
 
         _vm = vm;
+        _imageSizeCache.Clear();
         if (_vm is not null)
         {
             _vm.ContentUpdated += OnContentUpdated;
@@ -164,7 +166,7 @@ public partial class EpubReaderView : UserControl
         return true;
     }
 
-    private static void PopulateBlocksPanel(
+    private void PopulateBlocksPanel(
         Panel panel,
         IReadOnlyList<EpubContentBlock> blocks,
         EpubReaderViewModel vm,
@@ -184,9 +186,17 @@ public partial class EpubReaderView : UserControl
             if (vm.JustifyText || block.Kind is EpubBlockKind.Image or EpubBlockKind.Quote or EpubBlockKind.Divider)
             {
                 FlushTextGroup();
-                Control? ctrl = block.Kind == EpubBlockKind.Image && forMeasurement
-                    ? new Border { Height = 320, Margin = new Thickness(0, 8) }
-                    : BuildBlockControl(block, vm);
+                Control? ctrl;
+                if (block.Kind == EpubBlockKind.Image && forMeasurement)
+                {
+                    ctrl = TryGetImageSize(vm, block.ImagePath, out var imgSize)
+                        ? new Border { Height = ComputeInlineImageHeight(imgSize, vm), Margin = new Thickness(0, 8) }
+                        : null;
+                }
+                else
+                {
+                    ctrl = BuildBlockControl(block, vm);
+                }
                 if (ctrl is not null)
                     panel.Children.Add(ctrl);
             }
@@ -199,7 +209,7 @@ public partial class EpubReaderView : UserControl
         FlushTextGroup();
     }
 
-    private static double MeasurePageHeight(IReadOnlyList<EpubContentBlock> blocks, EpubReaderViewModel vm)
+    private double MeasurePageHeight(IReadOnlyList<EpubContentBlock> blocks, EpubReaderViewModel vm)
     {
         if (blocks.Count == 0) return 0;
         double colWidth = vm.EffectiveColumnWidth;
@@ -211,6 +221,54 @@ public partial class EpubReaderView : UserControl
         PopulateBlocksPanel(panel, blocks, vm, forMeasurement: true);
         panel.Measure(new Size(colWidth, double.PositiveInfinity));
         return panel.DesiredSize.Height;
+    }
+
+    private bool TryGetImageSize(EpubReaderViewModel vm, string? imagePath, out Size size)
+    {
+        size = default;
+        if (string.IsNullOrEmpty(imagePath))
+            return false;
+
+        if (_imageSizeCache.TryGetValue(imagePath, out var cached))
+        {
+            if (cached.HasValue)
+            {
+                size = cached.Value;
+                return true;
+            }
+            return false;
+        }
+
+        var bytes = vm.Book.ReadResourceBytes(imagePath);
+        if (bytes is null || bytes.Length == 0)
+        {
+            _imageSizeCache[imagePath] = null;
+            return false;
+        }
+
+        try
+        {
+            using var ms = new MemoryStream(bytes);
+            using var bmp = new Bitmap(ms);
+            size = bmp.Size;
+            _imageSizeCache[imagePath] = size;
+            return size.Width > 0 && size.Height > 0;
+        }
+        catch
+        {
+            _imageSizeCache[imagePath] = null;
+            return false;
+        }
+    }
+
+    private static double ComputeInlineImageHeight(Size imgSize, EpubReaderViewModel vm)
+    {
+        if (imgSize.Width <= 0 || imgSize.Height <= 0)
+            return 1;
+        double maxW = Math.Max(100, vm.EffectiveColumnWidth);
+        double maxH = Math.Min(520, Math.Max(120, vm.UsableViewportHeight - 24));
+        double scale = Math.Min(1.0, Math.Min(maxW / imgSize.Width, maxH / imgSize.Height));
+        return Math.Max(1, Math.Ceiling(imgSize.Height * scale));
     }
 
     private static SelectableTextBlock BuildGroupedSelectableText(IReadOnlyList<EpubContentBlock> group, EpubReaderViewModel vm)
@@ -275,7 +333,7 @@ public partial class EpubReaderView : UserControl
         return tb;
     }
 
-    private static Control? BuildBlockControl(EpubContentBlock block, EpubReaderViewModel vm)
+    private Control? BuildBlockControl(EpubContentBlock block, EpubReaderViewModel vm)
     {
         switch (block.Kind)
         {
@@ -296,7 +354,11 @@ public partial class EpubReaderView : UserControl
                 {
                     using var ms = new MemoryStream(bytes);
                     var bmp = new Bitmap(ms);
+                    if (!_imageSizeCache.ContainsKey(block.ImagePath))
+                        _imageSizeCache[block.ImagePath] = bmp.Size;
                     bool fullPageCover = vm.IsFullPageFirstImage;
+                    double inlineMaxW = Math.Max(100, vm.EffectiveColumnWidth);
+                    double inlineMaxH = Math.Min(520, Math.Max(120, vm.UsableViewportHeight - 24));
                     return new Border
                     {
                         HorizontalAlignment = HorizontalAlignment.Center,
@@ -315,8 +377,10 @@ public partial class EpubReaderView : UserControl
                             : new Image
                             {
                                 Source = bmp,
-                                MaxHeight = 520,
-                                Stretch = Stretch.Uniform
+                                MaxWidth = inlineMaxW,
+                                MaxHeight = inlineMaxH,
+                                Stretch = Stretch.Uniform,
+                                StretchDirection = StretchDirection.DownOnly
                             }
                     };
                 }
