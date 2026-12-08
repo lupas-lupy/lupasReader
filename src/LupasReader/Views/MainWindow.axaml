@@ -1,0 +1,201 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LupasReader.ViewModels"
+        xmlns:v="using:LupasReader.Views"
+        x:Class="LupasReader.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="LupasReader"
+        Icon="avares://LupasReader/Assets/icon.ico"
+        MinWidth="900" MinHeight="600"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="32"
+        SystemDecorations="Full"
+        Background="{DynamicResource BgPrimaryBrush}"
+        DragDrop.AllowDrop="True">
+
+  <Panel>
+    <Grid RowDefinitions="Auto,Auto,*">
+      <!-- BARRA DE TÍTULO PERSONALIZADA -->
+      <Border Grid.Row="0"
+              Height="32"
+              IsVisible="{Binding !IsFullscreen}"
+              Background="{DynamicResource TitlebarBgBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}"
+              BorderThickness="0,0,0,1"
+              PointerPressed="Titlebar_PointerPressed"
+              DoubleTapped="Titlebar_DoubleTapped">
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0" VerticalAlignment="Center">
+            <Image Source="avares://LupasReader/Assets/icon.png" Width="18" Height="18" />
+            <TextBlock Text="LupasReader" FontSize="13" FontWeight="Medium"
+                       Foreground="{DynamicResource TitlebarTextBrush}" VerticalAlignment="Center" />
+          </StackPanel>
+
+          <StackPanel Grid.Column="1" Orientation="Horizontal">
+            <Button Classes="tb-win-btn" Command="{Binding MinimizeWindowCommand}"
+                    ToolTip.Tip="{Binding Loc[win.minimize]}" Content="−" />
+            <Button Classes="tb-win-btn" Command="{Binding MaximizeRestoreWindowCommand}"
+                    ToolTip.Tip="{Binding Loc[win.maximize]}" Content="☐" />
+            <Button Classes="tb-win-btn tb-win-close" Command="{Binding CloseWindowCommand}"
+                    ToolTip.Tip="{Binding Loc[common.close]}" Content="✕" />
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- BARRA DE PESTAÑAS -->
+      <Border Grid.Row="1"
+              Height="34"
+              IsVisible="{Binding ShowTabsBar}"
+              Background="{DynamicResource BgToolbarBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}"
+              BorderThickness="0,0,0,1"
+              Padding="8,0">
+        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Bottom">
+          <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding Tabs}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" Spacing="4" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:TabViewModel">
+                  <Border Classes="tab-pill" Classes.active="{Binding IsActive}"
+                          ToolTip.Tip="{Binding ToolTipText}"
+                          PointerPressed="Tab_PointerPressed">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Grid.Column="0" Text="{Binding Title}"
+                                 VerticalAlignment="Center" FontSize="12"
+                                 TextTrimming="CharacterEllipsis"
+                                 Foreground="{DynamicResource TextPrimaryBrush}" />
+                      <Button Grid.Column="1" Content="✕" Margin="6,0,0,0"
+                              Width="18" Height="18" Padding="0" FontSize="10"
+                              Background="Transparent" BorderThickness="0" CornerRadius="4"
+                              Foreground="{DynamicResource TextMutedBrush}"
+                              HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                              Click="TabClose_Click" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+
+          <Button Classes="tb-icon" Command="{Binding NewTabCommand}"
+                  ToolTip.Tip="{Binding Loc[tabs.new]}"
+                  Width="26" Height="26" Padding="0" Margin="2,0,0,4"
+                  Content="+" FontSize="16" />
+        </StackPanel>
+      </Border>
+
+      <!-- ÁREA DE CONTENIDO (BIBLIOTECA O LECTOR) -->
+      <Panel Grid.Row="2">
+        <v:LibraryView IsVisible="{Binding !IsAnyReaderActive}" />
+        <Panel IsVisible="{Binding IsReaderActive}">
+          <v:ReaderView DataContext="{Binding ActiveTab.Reader}" />
+        </Panel>
+        <Panel IsVisible="{Binding IsEpubActive}">
+          <v:EpubReaderView DataContext="{Binding ActiveTab.EpubReader}" />
+        </Panel>
+      </Panel>
+    </Grid>
+
+    <!-- VENTANA MODAL DE AJUSTES -->
+    <Panel IsVisible="{Binding SettingsVm.IsOpen}">
+      <Border Background="#99000000" PointerPressed="SettingsBackdrop_PointerPressed" />
+      <v:SettingsDrawerView DataContext="{Binding SettingsVm}" />
+    </Panel>
+
+    <!-- DIÁLOGO: CONTINUAR LECTURA -->
+    <Grid Background="#99000000" IsVisible="{Binding IsContinueDialogOpen}">
+      <Border Width="380" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+              CornerRadius="12" Padding="24"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="18">
+          <TextBlock Text="{Binding ContinuePromptText}" TextWrapping="Wrap"
+                     FontSize="15" HorizontalAlignment="Center" TextAlignment="Center"
+                     Foreground="{DynamicResource TextPrimaryBrush}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12">
+            <Button Classes="primary-btn" Command="{Binding ContinueFromSavedCommand}"
+                    Content="{Binding Loc[continue.yes]}" />
+            <Button Classes="secondary-btn" Command="{Binding ContinueFromBeginningCommand}"
+                    Content="{Binding Loc[continue.no]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- DIÁLOGO: SIGUIENTE / ANTERIOR CÓMIC -->
+    <Grid Background="#99000000" IsVisible="{Binding IsAdjacentComicDialogOpen}">
+      <Border Width="420" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+              CornerRadius="12" Padding="24"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="14">
+          <TextBlock Text="{Binding AdjacentComicPromptText}" TextWrapping="Wrap"
+                     FontSize="15" HorizontalAlignment="Center" TextAlignment="Center"
+                     Foreground="{DynamicResource TextPrimaryBrush}" />
+          <TextBlock Text="{Binding AdjacentComicName}" TextWrapping="Wrap"
+                     FontSize="14" FontWeight="SemiBold"
+                     HorizontalAlignment="Center" TextAlignment="Center"
+                     Foreground="{DynamicResource AccentBrush}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12" Margin="0,4,0,0">
+            <Button x:Name="AdjacentContinueBtn" Focusable="True"
+                    Classes="primary-btn" Command="{Binding ConfirmAdjacentComicCommand}"
+                    Content="{Binding Loc[adjacent.continue]}" />
+            <Button x:Name="AdjacentCancelBtn" Focusable="True"
+                    Classes="secondary-btn" Command="{Binding CancelAdjacentComicCommand}"
+                    Content="{Binding Loc[adjacent.cancel]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- DIÁLOGO: EXPORTAR CBZ -->
+    <v:ExportDialog DataContext="{Binding ExportVm}"
+                    IsVisible="{Binding IsOpen}" />
+
+    <!-- DIÁLOGO: AYUDA Y ATAJOS -->
+    <v:HelpDialog DataContext="{Binding HelpVm}"
+                  IsVisible="{Binding IsOpen}" />
+
+    <!-- DIÁLOGO: ALERTA / MENSAJE -->
+    <Grid Background="#99000000" IsVisible="{Binding IsAlertOpen}">
+      <Border Width="420" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+              CornerRadius="12" Padding="22"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="16">
+          <TextBlock Text="{Binding AlertText}" TextWrapping="Wrap"
+                     Foreground="{DynamicResource TextPrimaryBrush}" FontSize="14" />
+          <Button Classes="primary-btn" Command="{Binding CloseAlertCommand}"
+                  Content="{Binding Loc[common.close]}" HorizontalAlignment="Right" />
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- OVERLAY DE CARGA -->
+    <Grid Background="#B0000000" IsVisible="{Binding IsLoading}">
+      <Border Width="300" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+              CornerRadius="12" Padding="24"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="14">
+          <ProgressBar IsIndeterminate="True" Height="6"
+                       Foreground="{DynamicResource AccentBrush}"
+                       Background="{DynamicResource ProgressBgBrush}" />
+          <TextBlock Text="{Binding LoadingMessage}" HorizontalAlignment="Center"
+                     Foreground="{DynamicResource TextPrimaryBrush}" FontSize="14" />
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- OVERLAY FILTRO NOCTURNO (siempre encima, no intercepta clics) -->
+    <Border IsVisible="{Binding NightFilterEnabled}"
+            IsHitTestVisible="False"
+            Background="#ff8c00"
+            Opacity="{Binding NightOverlayOpacity}" />
+  </Panel>
+</Window>

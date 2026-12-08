@@ -1,0 +1,536 @@
+using System.Collections.ObjectModel;
+using System.IO.Compression;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using CommunityToolkit.Mvvm.ComponentModel;
+using LupasReader.Models;
+using LupasReader.Services.Sources;
+
+namespace LupasReader.Services.Epub;
+
+public sealed record EpubChapterInfo(int Index, string Id, string Href, string Title);
+
+public sealed partial class EpubTocItem : ObservableObject
+{
+    public string Title { get; }
+    public string Href { get; }
+    public int ChapterIndex { get; }
+    public ObservableCollection<EpubTocItem> Children { get; } = [];
+
+    [ObservableProperty] private bool _isActive;
+
+    public EpubTocItem(string title, string href, int chapterIndex)
+    {
+        Title = title;
+        Href = href;
+        ChapterIndex = chapterIndex;
+    }
+}
+
+public sealed partial class EpubBook : IDisposable
+{
+    private readonly ZipArchive _archive;
+    private readonly object _zipLock = new();
+    private readonly Dictionary<string, ZipArchiveEntry> _entryMap;
+    private bool _disposed;
+
+    public string FilePath { get; }
+    public string Title { get; }
+    public ComicMetadata Metadata { get; }
+    public byte[]? CoverBytes { get; }
+    public IReadOnlyList<EpubChapterInfo> Chapters { get; }
+    public IReadOnlyList<EpubTocItem> Toc { get; }
+    public bool IsComicLike { get; }
+    public IReadOnlyList<string> ComicImageEntries { get; }
+
+    private EpubBook(
+        ZipArchive archive,
+        Dictionary<string, ZipArchiveEntry> entryMap,
+        string filePath,
+        string title,
+        ComicMetadata metadata,
+        byte[]? coverBytes,
+        IReadOnlyList<EpubChapterInfo> chapters,
+        IReadOnlyList<EpubTocItem> toc,
+        bool isComicLike,
+        IReadOnlyList<string> comicImageEntries)
+    {
+        _archive = archive;
+        _entryMap = entryMap;
+        FilePath = filePath;
+        Title = title;
+        Metadata = metadata;
+        CoverBytes = coverBytes;
+        Chapters = chapters;
+        Toc = toc;
+        IsComicLike = isComicLike;
+        ComicImageEntries = comicImageEntries;
+    }
+
+    public static EpubBook Open(string filePath)
+    {
+        var archive = ZipFile.OpenRead(filePath);
+        try
+        {
+            var entryMap = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var e in archive.Entries)
+            {
+                var norm = NormalizePath(e.FullName);
+                if (!string.IsNullOrEmpty(norm))
+                    entryMap[norm] = e;
+            }
+
+            string opfPath = FindOpfPath(entryMap);
+
+            var opfDoc = ReadXml(entryMap, opfPath)
+                ?? throw new InvalidDataException("No se pudo leer el paquete OPF del archivo EPUB.");
+            var opfRoot = opfDoc.Root
+                ?? throw new InvalidDataException("El archivo OPF del EPUB está vacío.");
+
+            var metadataEl = opfRoot.Elements().FirstOrDefault(e => e.Name.LocalName == "metadata");
+            var manifestEl = opfRoot.Elements().FirstOrDefault(e => e.Name.LocalName == "manifest");
+            var spineEl = opfRoot.Elements().FirstOrDefault(e => e.Name.LocalName == "spine");
+
+            // Manifest: id -> (href, mediaType, properties)
+            var manifest = new Dictionary<string, (string Href, string MediaType, string Properties)>(StringComparer.OrdinalIgnoreCase);
+            string? navHref = null;
+            string? ncxHref = null;
+            string? coverImageHref = null;
+
+            if (manifestEl is not null)
+            {
+                foreach (var item in manifestEl.Elements().Where(e => e.Name.LocalName == "item"))
+                {
+                    var id = (string?)item.Attribute("id") ?? "";
+                    var href = (string?)item.Attribute("href") ?? "";
+                    var mediaType = (string?)item.Attribute("media-type") ?? "";
+                    var props = (string?)item.Attribute("properties") ?? "";
+                    if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(href)) continue;
+
+                    var fullHref = ResolveRelativePath(opfPath, Uri.UnescapeDataString(href));
+                    manifest[id] = (fullHref, mediaType, props);
+
+                    if (props.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("nav", StringComparer.OrdinalIgnoreCase))
+                        navHref ??= fullHref;
+                    if (props.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("cover-image", StringComparer.OrdinalIgnoreCase))
+                        coverImageHref ??= fullHref;
+                    if (string.Equals(mediaType, "application/x-dtbncx+xml", StringComparison.OrdinalIgnoreCase))
+                        ncxHref ??= fullHref;
+                }
+            }
+
+            if (ncxHref is null && spineEl?.Attribute("toc")?.Value is { Length: > 0 } tocId && manifest.TryGetValue(tocId, out var tocItem))
+                ncxHref = tocItem.Href;
+
+            var metadata = ParseMetadata(metadataEl, Path.GetFileNameWithoutExtension(filePath));
+            if (coverImageHref is null && metadataEl is not null)
+            {
+                var coverMeta = metadataEl.Elements().FirstOrDefault(e =>
+                    e.Name.LocalName == "meta" &&
+                    string.Equals((string?)e.Attribute("name"), "cover", StringComparison.OrdinalIgnoreCase));
+                var coverId = (string?)coverMeta?.Attribute("content");
+                if (!string.IsNullOrEmpty(coverId) && manifest.TryGetValue(coverId, out var covItem))
+                    coverImageHref = covItem.Href;
+            }
+
+            if (coverImageHref is null)
+            {
+                coverImageHref = manifest.Values
+                    .FirstOrDefault(m => m.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+                                         && Path.GetFileNameWithoutExtension(m.Href).Contains("cover", StringComparison.OrdinalIgnoreCase))
+                    .Href;
+            }
+
+            byte[]? coverBytes = coverImageHref is not null ? ReadBytesStatic(entryMap, coverImageHref) : null;
+
+            // Spine -> Chapters
+            var spineIds = spineEl?.Elements()
+                .Where(e => e.Name.LocalName == "itemref")
+                .Select(e => (string?)e.Attribute("idref"))
+                .Where(id => !string.IsNullOrEmpty(id))
+                .Cast<string>()
+                .ToList() ?? [];
+
+            var chapters = new List<EpubChapterInfo>();
+            var hrefToChapter = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            int chIdx = 0;
+            foreach (var idref in spineIds)
+            {
+                if (!manifest.TryGetValue(idref, out var item)) continue;
+                var href = StripFragment(item.Href);
+                if (!hrefToChapter.ContainsKey(href))
+                    hrefToChapter[href] = chIdx;
+                chapters.Add(new EpubChapterInfo(chIdx, idref, href, Path.GetFileNameWithoutExtension(href)));
+                chIdx++;
+            }
+
+            // TOC (EPUB 3 nav -> EPUB 2 ncx -> fallback spine)
+            var toc = new List<EpubTocItem>();
+            if (navHref is not null)
+                toc = ParseNavToc(entryMap, navHref, hrefToChapter);
+            if (toc.Count == 0 && ncxHref is not null)
+                toc = ParseNcxToc(entryMap, ncxHref, hrefToChapter);
+
+            // Enrich chapter titles from TOC if available
+            var titleByChapter = new Dictionary<int, string>();
+            void CollectTitles(IEnumerable<EpubTocItem> items)
+            {
+                foreach (var t in items)
+                {
+                    if (t.ChapterIndex >= 0 && !titleByChapter.ContainsKey(t.ChapterIndex) && !string.IsNullOrWhiteSpace(t.Title))
+                        titleByChapter[t.ChapterIndex] = t.Title;
+                    CollectTitles(t.Children);
+                }
+            }
+            CollectTitles(toc);
+
+            for (int i = 0; i < chapters.Count; i++)
+            {
+                if (titleByChapter.TryGetValue(i, out var tocTitle))
+                    chapters[i] = chapters[i] with { Title = tocTitle };
+                else
+                    chapters[i] = chapters[i] with { Title = $"Capítulo {i + 1}" };
+            }
+
+            if (toc.Count == 0)
+            {
+                foreach (var ch in chapters)
+                    toc.Add(new EpubTocItem(ch.Title, ch.Href, ch.Index));
+            }
+
+            // Detect comic-like EPUB (chapters contain primarily images and almost no text)
+            var (isComicLike, comicImages) = DetectComicLike(entryMap, chapters);
+            if (coverBytes is null && comicImages.Count > 0)
+                coverBytes = ReadBytesStatic(entryMap, comicImages[0]);
+
+            string bookTitle = !string.IsNullOrWhiteSpace(metadata.Title)
+                ? metadata.Title!
+                : Path.GetFileNameWithoutExtension(filePath);
+
+            return new EpubBook(
+                archive,
+                entryMap,
+                filePath,
+                bookTitle,
+                metadata,
+                coverBytes,
+                chapters,
+                toc,
+                isComicLike,
+                comicImages);
+        }
+        catch
+        {
+            archive.Dispose();
+            throw;
+        }
+    }
+
+    public string ReadChapterHtml(int chapterIndex)
+    {
+        if (chapterIndex < 0 || chapterIndex >= Chapters.Count)
+            return "";
+        var bytes = ReadResourceBytes(Chapters[chapterIndex].Href);
+        return bytes is null ? "" : Encoding.UTF8.GetString(bytes);
+    }
+
+    public byte[]? ReadResourceBytes(string normalizedPath)
+    {
+        if (_disposed) return null;
+        var clean = NormalizePath(StripFragment(normalizedPath));
+        lock (_zipLock)
+        {
+            if (_disposed) return null;
+            return ReadBytesStatic(_entryMap, clean);
+        }
+    }
+
+    public static string ResolveRelativePath(string baseFileOrDir, string relativeHref)
+    {
+        var cleanRel = StripFragment(Uri.UnescapeDataString(relativeHref)).Replace('\\', '/');
+        if (cleanRel.StartsWith('/'))
+            return NormalizePath(cleanRel);
+
+        string baseDir = baseFileOrDir.EndsWith('/')
+            ? baseFileOrDir
+            : GetDirectory(baseFileOrDir);
+
+        var combined = string.IsNullOrEmpty(baseDir) ? cleanRel : $"{baseDir}/{cleanRel}";
+        var parts = combined.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var stack = new List<string>();
+        foreach (var p in parts)
+        {
+            if (p == ".") continue;
+            if (p == "..")
+            {
+                if (stack.Count > 0) stack.RemoveAt(stack.Count - 1);
+            }
+            else
+            {
+                stack.Add(p);
+            }
+        }
+        return string.Join('/', stack);
+    }
+
+    private static string FindOpfPath(Dictionary<string, ZipArchiveEntry> entryMap)
+    {
+        var containerDoc = ReadXml(entryMap, "META-INF/container.xml");
+        var rootfile = containerDoc?.Descendants().FirstOrDefault(e => e.Name.LocalName == "rootfile");
+        var fullPath = (string?)rootfile?.Attribute("full-path");
+        if (!string.IsNullOrWhiteSpace(fullPath))
+            return NormalizePath(fullPath);
+
+        var opfEntry = entryMap.Keys.FirstOrDefault(k => k.EndsWith(".opf", StringComparison.OrdinalIgnoreCase));
+        return opfEntry ?? throw new InvalidDataException("No se encontró el archivo OPF dentro del EPUB.");
+    }
+
+    private static ComicMetadata ParseMetadata(XElement? metadataEl, string fallbackTitle)
+    {
+        if (metadataEl is null)
+            return new ComicMetadata { Title = fallbackTitle };
+
+        string? GetVal(string localName) => metadataEl.Elements()
+            .FirstOrDefault(e => string.Equals(e.Name.LocalName, localName, StringComparison.OrdinalIgnoreCase))?
+            .Value.Trim();
+
+        int? year = null;
+        var dateStr = GetVal("date");
+        if (!string.IsNullOrWhiteSpace(dateStr) && dateStr.Length >= 4 && int.TryParse(dateStr[..4], out int y))
+            year = y;
+
+        return new ComicMetadata
+        {
+            Title = GetVal("title") ?? fallbackTitle,
+            Writer = GetVal("creator"),
+            Publisher = GetVal("publisher"),
+            Year = year,
+            Summary = StripHtmlTags(GetVal("description") ?? "")
+        };
+    }
+
+    private static List<EpubTocItem> ParseNavToc(
+        Dictionary<string, ZipArchiveEntry> entryMap,
+        string navPath,
+        Dictionary<string, int> hrefToChapter)
+    {
+        var doc = ReadXml(entryMap, navPath);
+        if (doc?.Root is null) return [];
+
+        var tocNav = doc.Descendants()
+            .FirstOrDefault(e => e.Name.LocalName == "nav" &&
+                e.Attributes().Any(a => a.Name.LocalName == "type" &&
+                    string.Equals(a.Value, "toc", StringComparison.OrdinalIgnoreCase)))
+            ?? doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "nav");
+
+        var rootOl = tocNav?.Elements().FirstOrDefault(e => e.Name.LocalName == "ol");
+        if (rootOl is null) return [];
+
+        var result = new List<EpubTocItem>();
+        foreach (var li in rootOl.Elements().Where(e => e.Name.LocalName == "li"))
+        {
+            var item = ParseNavLi(li, navPath, hrefToChapter);
+            if (item is not null) result.Add(item);
+        }
+        return result;
+    }
+
+    private static EpubTocItem? ParseNavLi(XElement li, string navPath, Dictionary<string, int> hrefToChapter)
+    {
+        var a = li.Elements().FirstOrDefault(e => e.Name.LocalName == "a")
+             ?? li.Elements().FirstOrDefault(e => e.Name.LocalName == "span");
+        string title = a is not null ? NormalizeWhitespace(a.Value) : "";
+        string rawHref = (string?)a?.Attribute("href") ?? "";
+        string resolved = string.IsNullOrEmpty(rawHref) ? "" : ResolveRelativePath(navPath, rawHref);
+        int chIdx = hrefToChapter.TryGetValue(StripFragment(resolved), out int idx) ? idx : -1;
+
+        var item = string.IsNullOrWhiteSpace(title) ? null : new EpubTocItem(title, resolved, chIdx);
+        var childOl = li.Elements().FirstOrDefault(e => e.Name.LocalName == "ol");
+        if (item is not null && childOl is not null)
+        {
+            foreach (var childLi in childOl.Elements().Where(e => e.Name.LocalName == "li"))
+            {
+                var child = ParseNavLi(childLi, navPath, hrefToChapter);
+                if (child is not null) item.Children.Add(child);
+            }
+        }
+        return item;
+    }
+
+    private static List<EpubTocItem> ParseNcxToc(
+        Dictionary<string, ZipArchiveEntry> entryMap,
+        string ncxPath,
+        Dictionary<string, int> hrefToChapter)
+    {
+        var doc = ReadXml(entryMap, ncxPath);
+        var navMap = doc?.Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "navMap");
+        if (navMap is null) return [];
+
+        var result = new List<EpubTocItem>();
+        foreach (var np in navMap.Elements().Where(e => e.Name.LocalName == "navPoint"))
+        {
+            var item = ParseNavPoint(np, ncxPath, hrefToChapter);
+            if (item is not null) result.Add(item);
+        }
+        return result;
+    }
+
+    private static EpubTocItem? ParseNavPoint(XElement np, string ncxPath, Dictionary<string, int> hrefToChapter)
+    {
+        var label = np.Elements().FirstOrDefault(e => e.Name.LocalName == "navLabel")?
+            .Elements().FirstOrDefault(e => e.Name.LocalName == "text")?.Value;
+        var src = (string?)np.Elements().FirstOrDefault(e => e.Name.LocalName == "content")?.Attribute("src") ?? "";
+        string resolved = string.IsNullOrEmpty(src) ? "" : ResolveRelativePath(ncxPath, src);
+        int chIdx = hrefToChapter.TryGetValue(StripFragment(resolved), out int idx) ? idx : -1;
+
+        var title = NormalizeWhitespace(label ?? "");
+        if (string.IsNullOrWhiteSpace(title)) return null;
+
+        var item = new EpubTocItem(title, resolved, chIdx);
+        foreach (var childNp in np.Elements().Where(e => e.Name.LocalName == "navPoint"))
+        {
+            var child = ParseNavPoint(childNp, ncxPath, hrefToChapter);
+            if (child is not null) item.Children.Add(child);
+        }
+        return item;
+    }
+
+    private static (bool IsComic, List<string> Images) DetectComicLike(
+        Dictionary<string, ZipArchiveEntry> entryMap,
+        List<EpubChapterInfo> chapters)
+    {
+        if (chapters.Count == 0) return (false, []);
+
+        var comicImages = new List<string>();
+        var seenImages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int totalVisibleChars = 0;
+        int imageChapters = 0;
+
+        foreach (var ch in chapters)
+        {
+            var bytes = ReadBytesStatic(entryMap, ch.Href);
+            if (bytes is null) continue;
+            var html = Encoding.UTF8.GetString(bytes);
+
+            var imgs = ExtractImageSources(html, ch.Href, entryMap);
+            if (imgs.Count > 0)
+            {
+                imageChapters++;
+                foreach (var img in imgs)
+                {
+                    if (seenImages.Add(img))
+                        comicImages.Add(img);
+                }
+            }
+
+            totalVisibleChars += GetVisibleBodyTextLength(html);
+        }
+
+        if (comicImages.Count < 2)
+            return (false, []);
+
+        double avgChars = (double)totalVisibleChars / chapters.Count;
+        double imgRatio = (double)imageChapters / chapters.Count;
+        bool isComic = avgChars < 80 || (imgRatio >= 0.7 && totalVisibleChars < chapters.Count * 120);
+        return (isComic, isComic ? comicImages : []);
+    }
+
+    private static List<string> ExtractImageSources(string html, string chapterHref, Dictionary<string, ZipArchiveEntry> entryMap)
+    {
+        var list = new List<string>();
+        foreach (Match m in ImgSrcRegex().Matches(html))
+        {
+            var src = m.Groups["src"].Value;
+            if (string.IsNullOrWhiteSpace(src) || src.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) continue;
+            var resolved = ResolveRelativePath(chapterHref, src);
+            if (entryMap.ContainsKey(resolved) && ComicSourceHelpers.IsImageFile(resolved))
+                list.Add(resolved);
+        }
+        return list;
+    }
+
+    private static int GetVisibleBodyTextLength(string html)
+    {
+        var bodyMatch = BodyRegex().Match(html);
+        var content = bodyMatch.Success ? bodyMatch.Groups[1].Value : html;
+        content = ScriptStyleRegex().Replace(content, " ");
+        content = HtmlTagRegex().Replace(content, " ");
+        content = WebUtility.HtmlDecode(content);
+        return NormalizeWhitespace(content).Length;
+    }
+
+    private static XDocument? ReadXml(Dictionary<string, ZipArchiveEntry> entryMap, string path)
+    {
+        var bytes = ReadBytesStatic(entryMap, path);
+        if (bytes is null || bytes.Length == 0) return null;
+        try
+        {
+            using var ms = new MemoryStream(bytes);
+            return XDocument.Load(ms, LoadOptions.None);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static byte[]? ReadBytesStatic(Dictionary<string, ZipArchiveEntry> entryMap, string path)
+    {
+        var norm = NormalizePath(path);
+        if (!entryMap.TryGetValue(norm, out var entry)) return null;
+        using var stream = entry.Open();
+        using var ms = new MemoryStream((int)Math.Max(256, entry.Length));
+        stream.CopyTo(ms);
+        return ms.ToArray();
+    }
+
+    private static string NormalizePath(string path)
+        => path.Replace('\\', '/').TrimStart('/');
+
+    private static string StripFragment(string href)
+    {
+        int hash = href.IndexOf('#');
+        return hash >= 0 ? href[..hash] : href;
+    }
+
+    private static string GetDirectory(string normalizedPath)
+    {
+        int idx = normalizedPath.LastIndexOf('/');
+        return idx <= 0 ? "" : normalizedPath[..idx];
+    }
+
+    private static string StripHtmlTags(string html)
+        => NormalizeWhitespace(WebUtility.HtmlDecode(HtmlTagRegex().Replace(html, " ")));
+
+    private static string NormalizeWhitespace(string text)
+        => WhitespaceRegex().Replace(text, " ").Trim();
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        lock (_zipLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _archive.Dispose();
+        }
+    }
+
+    [GeneratedRegex("""<(?:img|image)\b[^>]*(?:src|xlink:href|href)\s*=\s*["'](?<src>[^"']+)["']""", RegexOptions.IgnoreCase)]
+    private static partial Regex ImgSrcRegex();
+
+    [GeneratedRegex("""<body\b[^>]*>(.*?)</body>""", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex BodyRegex();
+
+    [GeneratedRegex("""<(script|style)\b[^>]*>.*?</\1>""", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex ScriptStyleRegex();
+
+    [GeneratedRegex("""<[^>]+>""")]
+    private static partial Regex HtmlTagRegex();
+
+    [GeneratedRegex("""\s+""")]
+    private static partial Regex WhitespaceRegex();
+}

@@ -1,0 +1,612 @@
+using System.IO.Compression;
+using LupasReader.Data;
+using LupasReader.Models;
+using LupasReader.Services;
+using LupasReader.Services.Sources;
+using SkiaSharp;
+using Xunit;
+
+namespace LupasReader.Tests;
+
+public sealed class ComicReaderTests : IDisposable
+{
+    private readonly string _tempDir;
+
+    public ComicReaderTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), "lupas_tests_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_tempDir);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempDir))
+                Directory.Delete(_tempDir, recursive: true);
+        }
+        catch { }
+    }
+
+    private static byte[] CreateTestPngBytes(int width, int height, SKColor fill, bool whiteBorder = false)
+    {
+        using var bmp = new SKBitmap(width, height);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(whiteBorder ? SKColors.White : fill);
+        if (whiteBorder && width > 20 && height > 20)
+        {
+            using var paint = new SKPaint { Color = fill };
+            canvas.DrawRect(5, 5, width - 10, height - 10, paint);
+        }
+        using var img = SKImage.FromBitmap(bmp);
+        using var data = img.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    }
+
+    private string CreateSampleCbz(string name = "sample.cbz")
+    {
+        var path = Path.Combine(_tempDir, name);
+        using var fs = new FileStream(path, FileMode.Create);
+        using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
+
+        var entries = new (string Path, byte[] Bytes)[]
+        {
+            ("cap1/page10.png", CreateTestPngBytes(40, 60, new SKColor(20, 100, 200))),
+            ("cap1/page2.png", CreateTestPngBytes(40, 60, new SKColor(200, 50, 50))),
+            ("cover.png", CreateTestPngBytes(50, 70, new SKColor(30, 180, 90))),
+            ("cap2/spread.png", CreateTestPngBytes(160, 80, new SKColor(120, 120, 120)))
+        };
+
+        foreach (var (entryPath, bytes) in entries)
+        {
+            var e = zip.CreateEntry(entryPath);
+            using var es = e.Open();
+            es.Write(bytes);
+        }
+
+        return path;
+    }
+
+    [Fact]
+    public void NaturalSortComparer_OrdersNumbersNaturally()
+    {
+        var items = new[] { "page10.jpg", "page2.jpg", "page1.jpg", "Page02.jpg" };
+        var sorted = items.OrderBy(x => x, NaturalSortComparer.Instance).ToArray();
+
+        Assert.Equal("page1.jpg", sorted[0]);
+        Assert.Equal("page2.jpg", sorted[1]);
+        Assert.Equal("Page02.jpg", sorted[2]);
+        Assert.Equal("page10.jpg", sorted[3]);
+    }
+
+    [Fact]
+    public async Task ZipComicSource_ReadsPagesOnDemandWithoutTempDir()
+    {
+        var cbzPath = CreateSampleCbz();
+        using var source = ComicSourceFactory.Open(cbzPath);
+
+        Assert.False(source.IsSolidStream);
+        Assert.Equal(4, source.Pages.Count);
+        Assert.Equal("cap1/page2.png", source.Pages[0].RelativePath);
+        Assert.Equal("cap1/page10.png", source.Pages[1].RelativePath);
+        Assert.Equal("cap2/spread.png", source.Pages[2].RelativePath);
+        Assert.Equal("cover.png", source.Pages[3].RelativePath);
+
+        Assert.Equal(3, source.Chapters.Count);
+
+        var info = await source.GetPageInfoAsync(2);
+        Assert.NotNull(info);
+        Assert.Equal(160, info!.Width);
+        Assert.Equal(80, info.Height);
+        Assert.Equal("PNG", info.Format);
+
+        using var bmp = await source.DecodePageAsync(0);
+        Assert.NotNull(bmp);
+        Assert.Equal(40, bmp!.Width);
+        Assert.Equal(60, bmp.Height);
+    }
+
+    [Fact]
+    public void ImageProcessing_AutoLevelsAndAutoCrop_Work()
+    {
+        var proc = new ImageProcessingService();
+        var pngBytes = CreateTestPngBytes(40, 40, new SKColor(50, 80, 120), whiteBorder: true);
+        using var src = SKBitmap.Decode(pngBytes)!;
+
+        using var cropped = proc.ApplyAutoCrop(src);
+        Assert.True(cropped.Width < src.Width);
+        Assert.True(cropped.Height < src.Height);
+
+        using var leveled = proc.ApplyAutoLevels(src);
+        Assert.Equal(src.Width, leveled.Width);
+        Assert.Equal(src.Height, leveled.Height);
+    }
+
+    [Theory]
+    [InlineData("webp", 78)]
+    [InlineData("png", 80)]
+    public async Task CbzExportService_ExportsValidCbzMultithreaded(string format, int quality)
+    {
+        var cbzPath = CreateSampleCbz();
+        var outPath = Path.Combine(_tempDir, $"exported_{format}.cbz");
+
+        using var source = ComicSourceFactory.Open(cbzPath);
+        var exportSvc = new CbzExportService(new ImageProcessingService());
+
+        var opts = new ExportOptions
+        {
+            OutputPath = outPath,
+            Format = format,
+            Quality = quality,
+            ScaleMode = "percent",
+            ScaleValue = 50,
+            Threads = 2,
+            Filters = new ComicImageSettings
+            {
+                Brightness = 105,
+                Contrast = 110,
+                Sharp = 2,
+                AutoLevels = true
+            }
+        };
+
+        int lastReported = 0;
+        var progress = new Progress<(int Current, int Total)>(p => lastReported = p.Current);
+
+        await exportSvc.ExportAsync(source, opts, progress, CancellationToken.None);
+
+        Assert.True(File.Exists(outPath));
+        using var exported = ComicSourceFactory.Open(outPath);
+        Assert.Equal(4, exported.Pages.Count);
+        Assert.All(exported.Pages, p => Assert.EndsWith("." + format, p.Name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void DatabaseRepositories_PersistSettingsLibraryAndSession()
+    {
+        var dbPath = Path.Combine(_tempDir, "test.db");
+        var db = new AppDatabase(dbPath);
+
+        var settingsRepo = new SettingsRepository(db);
+        var s = settingsRepo.Load();
+        s.Theme = "light";
+        s.MangaMode = true;
+        s.PrecachePages = 50;
+        settingsRepo.SaveAll(s);
+
+        var loadedSettings = settingsRepo.Load();
+        Assert.Equal("light", loadedSettings.Theme);
+        Assert.True(loadedSettings.MangaMode);
+        Assert.Equal(50, loadedSettings.PrecachePages);
+
+        var libRepo = new LibraryRepository(db);
+        libRepo.TouchOpened("C:\\comics\\test.cbz", 120, new ComicImageSettings { Brightness = 115 });
+        libRepo.UpdateProgress("C:\\comics\\test.cbz", 42, 120);
+
+        var entry = libRepo.GetByPath("C:\\comics\\test.cbz");
+        Assert.NotNull(entry);
+        Assert.Equal(42, entry!.CurrentPage);
+        Assert.Equal(120, entry.TotalPages);
+        Assert.Equal(115, entry.ImageSettings?.Brightness);
+
+        var sessionRepo = new SessionRepository(db);
+        sessionRepo.SaveTabs([new SessionTabEntry { OrderIndex = 0, FilePath = "C:\\comics\\test.cbz", CurrentPage = 42, IsActive = true }]);
+        var tabs = sessionRepo.GetTabs();
+        Assert.Single(tabs);
+        Assert.Equal(42, tabs[0].CurrentPage);
+        Assert.True(tabs[0].IsActive);
+    }
+
+    [Fact]
+    public async Task RealSampleComic_Test3Cbz_OpensAndDecodesPages()
+    {
+        var test3Path = @"c:\Users\ivana\Downloads\Antigravity\Projects\lupasCBReaderEx\comics\test-3.cbz";
+        if (!File.Exists(test3Path)) return;
+
+        using var source = ComicSourceFactory.Open(test3Path);
+        Assert.True(source.Pages.Count > 0);
+
+        using var firstPage = await source.DecodePageAsync(0);
+        Assert.NotNull(firstPage);
+        Assert.True(firstPage!.Width > 0 && firstPage.Height > 0);
+
+        var info = await source.GetPageInfoAsync(0);
+        Assert.NotNull(info);
+    }
+
+    [Fact]
+    public async Task PageCacheManager_SharedBitmapSurvivesEvictionAndDisposeWhileInUse()
+    {
+        var cbzPath = CreateSampleCbz();
+        using var source = ComicSourceFactory.Open(cbzPath);
+        var cache = new PageCacheManager(source, new ImageProcessingService());
+
+        // Simular que el hilo de render tiene una referencia viva de la página 0
+        var page0 = await cache.GetPageBitmapAsync(0, autoLevels: false, autoCrop: false);
+        Assert.NotNull(page0);
+        Assert.True(page0!.TryAddRef());
+
+        // Saltar a la última página y disponer el cache inmediatamente
+        var lastPage = await cache.GetPageBitmapAsync(source.Pages.Count - 1, autoLevels: false, autoCrop: false);
+        Assert.NotNull(lastPage);
+        cache.Dispose();
+
+        // La referencia retenida por el compositor sigue siendo válida hasta hacer Release()
+        Assert.NotNull(page0.Bitmap);
+        Assert.False(page0.Bitmap!.IsNull);
+
+        page0.Release();
+        page0.Release();
+        lastPage!.Release();
+        Assert.Null(page0.Bitmap);
+    }
+
+    [Fact]
+    public void LocalizationService_SwitchesLanguagesAndNotifiesLiveBindings()
+    {
+        var loc = new LocalizationService();
+        var notified = new List<string?>();
+        loc.PropertyChanged += (_, e) => notified.Add(e.PropertyName);
+
+        loc.SetLanguage("es");
+        Assert.Equal("Ajustes", loc["settings.title"]);
+
+        notified.Clear();
+        loc.SetLanguage("en");
+        Assert.Equal("Settings", loc["settings.title"]);
+        Assert.Contains("Item[]", notified);
+        Assert.Contains("Item", notified);
+    }
+
+    [Fact]
+    public async Task FolderComicSource_ReadsImagesAndComicInfoXml()
+    {
+        var folder = Path.Combine(_tempDir, "MyFolderComic");
+        Directory.CreateDirectory(Path.Combine(folder, "ch1"));
+        await File.WriteAllBytesAsync(Path.Combine(folder, "01.png"), CreateTestPngBytes(30, 40, new SKColor(10, 20, 30)));
+        await File.WriteAllBytesAsync(Path.Combine(folder, "ch1", "02.png"), CreateTestPngBytes(30, 40, new SKColor(40, 50, 60)));
+        await File.WriteAllTextAsync(Path.Combine(folder, "ComicInfo.xml"), """
+            <ComicInfo>
+              <Title>El Regreso</Title>
+              <Series>Lupas Saga</Series>
+              <Number>3</Number>
+              <Writer>Ivan</Writer>
+              <Year>2026</Year>
+            </ComicInfo>
+            """);
+
+        using var source = ComicSourceFactory.Open(folder);
+        Assert.Equal(2, source.Pages.Count);
+        Assert.NotNull(source.Metadata);
+        Assert.Equal("El Regreso", source.Metadata!.Title);
+        Assert.Equal("Lupas Saga #3", source.Metadata.FormatSubtitle());
+        Assert.Equal(2026, source.Metadata.Year);
+    }
+
+    [Fact]
+    public void ThumbnailCache_PurgesOrphansAndDeletesWithLibraryEntry()
+    {
+        var dbPath = Path.Combine(_tempDir, "thumb_cache.db");
+        var db = new AppDatabase(dbPath);
+        var libRepo = new LibraryRepository(db);
+        var cacheRepo = new ThumbnailCacheRepository(db);
+
+        libRepo.TouchOpened("C:\\comics\\kept.cbz", 50, new ComicImageSettings());
+        cacheRepo.SaveThumbnail("C:\\comics\\kept.cbz", 0, [1, 2, 3, 4]);
+        cacheRepo.SaveThumbnail("C:\\comics\\orphan.cbz", 0, [5, 6, 7, 8]);
+
+        int purged = cacheRepo.PurgeOrphansNotInLibrary();
+        Assert.Equal(1, purged);
+        Assert.NotNull(cacheRepo.GetThumbnail("C:\\comics\\kept.cbz", 0));
+        Assert.Null(cacheRepo.GetThumbnail("C:\\comics\\orphan.cbz", 0));
+
+        libRepo.Remove("C:\\comics\\kept.cbz");
+        Assert.Null(cacheRepo.GetThumbnail("C:\\comics\\kept.cbz", 0));
+        Assert.True(db.GetDatabaseSizeMb() > 0);
+    }
+
+    [Fact]
+    public void FindSiblingComic_NavigatesNextAndPreviousInNaturalOrder()
+    {
+        var dir = Path.Combine(_tempDir, "series");
+        Directory.CreateDirectory(dir);
+        var c1 = Path.Combine(dir, "vol_1.cbz");
+        var c2 = Path.Combine(dir, "vol_2.cbz");
+        var c10 = Path.Combine(dir, "vol_10.cbz");
+        File.WriteAllBytes(c1, []);
+        File.WriteAllBytes(c2, []);
+        File.WriteAllBytes(c10, []);
+
+        Assert.Equal(c2, ComicSourceHelpers.FindSiblingComic(c1, 1));
+        Assert.Equal(c10, ComicSourceHelpers.FindSiblingComic(c2, 1));
+        Assert.Null(ComicSourceHelpers.FindSiblingComic(c10, 1));
+        Assert.Equal(c2, ComicSourceHelpers.FindSiblingComic(c10, -1));
+        Assert.Null(ComicSourceHelpers.FindSiblingComic(c1, -1));
+    }
+
+    [Fact]
+    public void DatabaseCompact_ClearAll_And_EndOfComicAction_WorkCorrectly()
+    {
+        var dbPath = Path.Combine(_tempDir, "compact_test.db");
+        var db = new AppDatabase(dbPath);
+        var settingsRepo = new SettingsRepository(db);
+        var cacheRepo = new ThumbnailCacheRepository(db);
+
+        settingsRepo.Set(nameof(AppSettings.EndOfComicAction), EndOfComicBehavior.Auto);
+        var loaded = settingsRepo.Load();
+        Assert.Equal(EndOfComicBehavior.Auto, loaded.EndOfComicAction);
+
+        cacheRepo.SaveThumbnail("C:\\comics\\a.cbz", 0, new byte[4096]);
+        cacheRepo.SaveThumbnail("C:\\comics\\a.cbz", 1, new byte[4096]);
+        int cleared = cacheRepo.ClearAll();
+        Assert.Equal(2, cleared);
+        Assert.Null(cacheRepo.GetThumbnail("C:\\comics\\a.cbz", 0));
+
+        db.CompactDatabase();
+        Assert.True(db.GetDatabaseSizeMb() >= 0);
+    }
+
+    [Fact]
+    public void ThumbColumnSizing_DefaultsLimitsAdaptationAndPersistence_WorkCorrectly()
+    {
+        Assert.Equal(5, ViewModels.ReaderViewModel.GetDefaultThumbColumns(ThumbSizePreset.Small));
+        Assert.Equal(3, ViewModels.ReaderViewModel.GetDefaultThumbColumns(ThumbSizePreset.Normal));
+        Assert.Equal(2, ViewModels.ReaderViewModel.GetDefaultThumbColumns(ThumbSizePreset.Large));
+
+        Assert.Equal(10, ViewModels.ReaderViewModel.GetMaxThumbColumns(ThumbSizePreset.Small));
+        Assert.Equal(5, ViewModels.ReaderViewModel.GetMaxThumbColumns(ThumbSizePreset.Normal));
+        Assert.Equal(3, ViewModels.ReaderViewModel.GetMaxThumbColumns(ThumbSizePreset.Large));
+
+        // Normal: thumbW = 155, slot = 173. 2 full cols = 346 + 32 = 378.
+        // Missing less than half thumb (155/2 = 77.5) => rounds up to 3 cols.
+        double nearThreeCols = 32 + 2 * 173 + (173 - 60);
+        Assert.Equal(3, ViewModels.ReaderViewModel.CalculateColumnsForPanelWidth(ThumbSizePreset.Normal, nearThreeCols));
+
+        // Missing more than half thumb => stays at 2 cols.
+        double nearTwoCols = 32 + 2 * 173 + 20;
+        Assert.Equal(2, ViewModels.ReaderViewModel.CalculateColumnsForPanelWidth(ThumbSizePreset.Normal, nearTwoCols));
+
+        // Never exceeds preset max or drops below 1
+        Assert.Equal(3, ViewModels.ReaderViewModel.CalculateColumnsForPanelWidth(ThumbSizePreset.Large, 5000));
+        Assert.Equal(1, ViewModels.ReaderViewModel.CalculateColumnsForPanelWidth(ThumbSizePreset.Large, 50));
+
+        // Per-comic ThumbColumns persistence
+        var db = new AppDatabase(Path.Combine(_tempDir, "thumb_cols.db"));
+        var libRepo = new LibraryRepository(db);
+        const string comicPath = @"C:\comics\custom_cols.cbz";
+        var img = new ComicImageSettings { ThumbColumns = 4 };
+        libRepo.TouchOpened(comicPath, 25, img);
+
+        var saved = libRepo.GetByPath(comicPath);
+        Assert.NotNull(saved?.ImageSettings);
+        Assert.Equal(4, saved!.ImageSettings!.ThumbColumns);
+    }
+
+    [Fact]
+    public void Epub_TextBook_ParsesTocHtmlPaginationAndSettings()
+    {
+        var epubPath = Path.Combine(_tempDir, "novel.epub");
+        var pngBytes = CreateSamplePngBytes(20, 30);
+
+        using (var fs = File.Create(epubPath))
+        using (var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            WriteZipText(zip, "mimetype", "application/epub+zip");
+            WriteZipText(zip, "META-INF/container.xml", """
+                <?xml version="1.0" encoding="utf-8"?>
+                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <rootfiles>
+                    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml" />
+                  </rootfiles>
+                </container>
+                """);
+            WriteZipText(zip, "OEBPS/content.opf", """
+                <?xml version="1.0" encoding="utf-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Novela de Prueba</dc:title>
+                    <dc:creator>Autor Ejemplo</dc:creator>
+                    <dc:date>2024-05-10</dc:date>
+                  </metadata>
+                  <manifest>
+                    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav" />
+                    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml" />
+                    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml" />
+                    <item id="cov" href="images/cover.png" media-type="image/png" properties="cover-image" />
+                  </manifest>
+                  <spine>
+                    <itemref idref="ch1" />
+                    <itemref idref="ch2" />
+                  </spine>
+                </package>
+                """);
+            WriteZipText(zip, "OEBPS/nav.xhtml", """
+                <?xml version="1.0" encoding="utf-8"?>
+                <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                  <body>
+                    <nav epub:type="toc">
+                      <ol>
+                        <li><a href="ch1.xhtml">Capítulo 1: Inicio</a>
+                          <ol><li><a href="ch2.xhtml">Capítulo 2: Desenlace</a></li></ol>
+                        </li>
+                      </ol>
+                    </nav>
+                  </body>
+                </html>
+                """);
+            WriteZipText(zip, "OEBPS/ch1.xhtml", """
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                  <body>
+                    <h1>Capítulo 1</h1>
+                    <p>Este es un texto <b>importante</b> y <i>cursiva</i> con suficiente contenido para detectarse como libro electrónico estándar.</p>
+                    <p>Segundo párrafo de prueba con más texto narrativo para paginación.</p>
+                  </body>
+                </html>
+                """);
+            WriteZipText(zip, "OEBPS/ch2.xhtml", """
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                  <body>
+                    <h2>Capítulo 2</h2>
+                    <blockquote>Una cita memorable del segundo capítulo.</blockquote>
+                    <p>Fin de la historia con otro párrafo completo de lectura.</p>
+                  </body>
+                </html>
+                """);
+            var covEntry = zip.CreateEntry("OEBPS/images/cover.png");
+            using var cs = covEntry.Open();
+            cs.Write(pngBytes, 0, pngBytes.Length);
+        }
+
+        using var book = Services.Epub.EpubBook.Open(epubPath);
+        Assert.False(book.IsComicLike);
+        Assert.Equal("Novela de Prueba", book.Title);
+        Assert.Equal("Autor Ejemplo", book.Metadata.Writer);
+        Assert.Equal(2024, book.Metadata.Year);
+        Assert.NotNull(book.CoverBytes);
+        Assert.Equal(2, book.Chapters.Count);
+        Assert.Single(book.Toc);
+        Assert.Single(book.Toc[0].Children);
+        Assert.Equal("Capítulo 1: Inicio", book.Toc[0].Title);
+        Assert.Equal(1, book.Toc[0].Children[0].ChapterIndex);
+
+        var blocks = Services.Epub.EpubHtmlParser.Parse(book.ReadChapterHtml(0), book.Chapters[0].Href);
+        Assert.Equal(3, blocks.Count);
+        Assert.Equal(Services.Epub.EpubBlockKind.Heading1, blocks[0].Kind);
+        Assert.Contains(blocks[1].Inlines, s => s.Bold && s.Text.Contains("importante"));
+
+        var pages = Services.Epub.EpubHtmlParser.PaginateBlocks(blocks, 250, 420, 18, 1.6);
+        Assert.True(pages.Count >= 1);
+
+        var db = new AppDatabase(Path.Combine(_tempDir, "epub_settings.db"));
+        var settingsRepo = new SettingsRepository(db);
+        settingsRepo.Set(nameof(AppSettings.EpubReadingMode), EpubReadingMode.Paginated);
+        settingsRepo.Set(nameof(AppSettings.EpubTheme), EpubTheme.Sepia);
+        settingsRepo.Set(nameof(AppSettings.EpubFontSize), 22.0);
+        var loaded = settingsRepo.Load();
+        Assert.Equal(EpubReadingMode.Paginated, loaded.EpubReadingMode);
+        Assert.Equal(EpubTheme.Sepia, loaded.EpubTheme);
+        Assert.Equal(22.0, loaded.EpubFontSize);
+    }
+
+    [Fact]
+    public void Epub_Fonts_ParagraphSplitPagination_And_CustomThemeSettings_Work()
+    {
+        var emptyFontsDir = Path.Combine(_tempDir, "fonts_missing");
+        var fonts = Services.Epub.EpubFontService.LoadFonts(emptyFontsDir);
+        Assert.True(fonts.Count >= 3);
+        Assert.Equal("preset:serif", fonts[0].Key);
+
+        // Long paragraph should split across multiple pages to fill vertical height
+        string longText = string.Join(" ", Enumerable.Repeat("palabra", 260));
+        var longBlock = new Services.Epub.EpubContentBlock(
+            Services.Epub.EpubBlockKind.Paragraph,
+            [new Services.Epub.EpubInlineSpan(longText)]);
+
+        var pages = Services.Epub.EpubHtmlParser.PaginateBlocks([longBlock], 260, 420, 18, 1.6);
+        Assert.True(pages.Count >= 2);
+        Assert.All(pages, p => Assert.NotEmpty(p));
+
+        var db = new AppDatabase(Path.Combine(_tempDir, "epub_custom.db"));
+        var repo = new SettingsRepository(db);
+        repo.Set(nameof(AppSettings.EpubFontKey), "preset:mono");
+        repo.Set(nameof(AppSettings.EpubJustify), true);
+        repo.Set(nameof(AppSettings.EpubCustomBg), "#102030");
+        repo.Set(nameof(AppSettings.EpubCustomFg), "#F0E0D0");
+        repo.Set(nameof(AppSettings.EpubMaxWidth), 1680.0);
+        repo.Set(nameof(AppSettings.EpubMarginTop), 40.0);
+        repo.Set(nameof(AppSettings.EpubMarginBottom), 32.0);
+        repo.Set(nameof(AppSettings.EpubMarginLeft), 60.0);
+        repo.Set(nameof(AppSettings.EpubMarginRight), 52.0);
+
+        var loaded = repo.Load();
+        Assert.Equal("preset:mono", loaded.EpubFontKey);
+        Assert.True(loaded.EpubJustify);
+        Assert.Equal("#102030", loaded.EpubCustomBg);
+        Assert.Equal("#F0E0D0", loaded.EpubCustomFg);
+        Assert.Equal(1680.0, loaded.EpubMaxWidth);
+        Assert.Equal(40.0, loaded.EpubMarginTop);
+        Assert.Equal(32.0, loaded.EpubMarginBottom);
+        Assert.Equal(60.0, loaded.EpubMarginLeft);
+        Assert.Equal(52.0, loaded.EpubMarginRight);
+
+        // Exact whole-page measurer prevents any page from exceeding usableHeight
+        double maxUsable = 200;
+        double FakeMeasurePage(IReadOnlyList<Services.Epub.EpubContentBlock> pageBlocks)
+            => pageBlocks.Sum(b => b.Inlines.Sum(s => s.Text.Length) * 0.4) + Math.Max(0, pageBlocks.Count - 1) * 12;
+
+        var exactPages = Services.Epub.EpubHtmlParser.PaginateBlocks([longBlock], maxUsable, 600, 18, 1.6, FakeMeasurePage);
+        Assert.True(exactPages.Count >= 2);
+        Assert.All(exactPages, p => Assert.True(FakeMeasurePage(p) <= maxUsable));
+        Assert.True(exactPages[0][^1].ContinuesOnNextPage);
+        Assert.False(exactPages[^1][^1].ContinuesOnNextPage);
+
+        // SplitInlinesAtCharIndex preserves inline formatting across the split point
+        var spans = new[]
+        {
+            new Services.Epub.EpubInlineSpan("Primera parte "),
+            new Services.Epub.EpubInlineSpan("negrita y final", Bold: true)
+        };
+        var (headSpans, tailSpans) = Services.Epub.EpubHtmlParser.SplitInlinesAtCharIndex(spans, 22);
+        Assert.Equal("Primera parte negrita", string.Concat(headSpans.Select(s => s.Text)));
+        Assert.Equal("y final", string.Concat(tailSpans.Select(s => s.Text)));
+        Assert.True(tailSpans[0].Bold);
+    }
+
+    [Fact]
+    public void Epub_ComicLike_DetectsImageOnlyAndOpensInComicSource()
+    {
+        var epubPath = Path.Combine(_tempDir, "manga.epub");
+        var img1 = CreateSamplePngBytes(40, 60);
+        var img2 = CreateSamplePngBytes(40, 60);
+
+        using (var fs = File.Create(epubPath))
+        using (var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            WriteZipText(zip, "META-INF/container.xml", """
+                <?xml version="1.0" encoding="utf-8"?>
+                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml" /></rootfiles>
+                </container>
+                """);
+            WriteZipText(zip, "content.opf", """
+                <?xml version="1.0" encoding="utf-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Manga EPUB</dc:title></metadata>
+                  <manifest>
+                    <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml" />
+                    <item id="p2" href="p2.xhtml" media-type="application/xhtml+xml" />
+                  </manifest>
+                  <spine><itemref idref="p1" /><itemref idref="p2" /></spine>
+                </package>
+                """);
+            WriteZipText(zip, "p1.xhtml", """<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="img/001.png" alt="p1" /></body></html>""");
+            WriteZipText(zip, "p2.xhtml", """<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="img/002.png" alt="p2" /></body></html>""");
+
+            var e1 = zip.CreateEntry("img/001.png");
+            using (var s1 = e1.Open()) s1.Write(img1, 0, img1.Length);
+            var e2 = zip.CreateEntry("img/002.png");
+            using (var s2 = e2.Open()) s2.Write(img2, 0, img2.Length);
+        }
+
+        using var source = ComicSourceFactory.Open(epubPath);
+        Assert.IsType<EpubComicSource>(source);
+        Assert.Equal(2, source.Pages.Count);
+    }
+
+    private static void WriteZipText(System.IO.Compression.ZipArchive zip, string entryName, string content)
+    {
+        var entry = zip.CreateEntry(entryName);
+        using var sw = new StreamWriter(entry.Open(), new System.Text.UTF8Encoding(false));
+        sw.Write(content);
+    }
+
+    private static byte[] CreateSamplePngBytes(int w, int h)
+    {
+        using var bmp = new SkiaSharp.SKBitmap(w, h);
+        using var canvas = new SkiaSharp.SKCanvas(bmp);
+        canvas.Clear(SkiaSharp.SKColors.CornflowerBlue);
+        using var img = SkiaSharp.SKImage.FromBitmap(bmp);
+        using var data = img.Encode(SkiaSharp.SKEncodedImageFormat.Png, 90);
+        return data.ToArray();
+    }
+}

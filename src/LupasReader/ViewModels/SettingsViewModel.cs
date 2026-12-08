@@ -1,0 +1,706 @@
+using System.Collections.ObjectModel;
+using Avalonia.Media;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using LupasReader.Data;
+using LupasReader.Models;
+using LupasReader.Services;
+using LupasReader.Services.Epub;
+
+namespace LupasReader.ViewModels;
+
+public sealed record LanguageChoice(string Code, string DisplayName);
+
+public sealed partial class SettingsViewModel : ViewModelBase
+{
+    private readonly SettingsRepository _settingsRepo;
+    private readonly LibraryRepository _libraryRepo;
+    private readonly AppDatabase _db;
+    private readonly ThumbnailCacheRepository _thumbCacheRepo;
+    private readonly LocalizationService _loc;
+    private readonly AppSettings _settings;
+
+    private ReaderViewModel? _activeReader;
+    private bool _suppressSave;
+
+    public LocalizationService Loc => _loc;
+    public ObservableCollection<LanguageChoice> Languages { get; } = [];
+    public ObservableCollection<EpubFontChoice> EpubFonts { get; } = [];
+
+    [ObservableProperty] private bool _isOpen;
+    [ObservableProperty] private bool _hasActiveComic;
+    [ObservableProperty] private int _selectedTabIndex = 1; // 0=Comic, 1=Global
+
+    // ── Cómic actual ──
+    [ObservableProperty] private int _comicBrightness = 100;
+    [ObservableProperty] private int _comicContrast = 100;
+    [ObservableProperty] private int _comicSharp = 0;
+    [ObservableProperty] private bool _comicAutoLevels;
+    [ObservableProperty] private bool _comicAutoCrop;
+    [ObservableProperty] private int _comicReaderBgIndex;
+    [ObservableProperty] private Color _comicReaderBgColor = Color.Parse("#0d0d16");
+
+    // ── Globales ──
+    [ObservableProperty] private int _themeIndex; // 0=dark, 1=light
+    [ObservableProperty] private int _globalReaderBgIndex;
+    [ObservableProperty] private Color _globalReaderBgColor = Color.Parse("#0d0d16");
+    [ObservableProperty] private bool _nightFilter;
+    [ObservableProperty] private int _nightFilterIntensity = 30;
+
+    [ObservableProperty] private int _defaultBrightness = 100;
+    [ObservableProperty] private int _defaultContrast = 100;
+    [ObservableProperty] private int _defaultSharp = 0;
+    [ObservableProperty] private bool _defaultAutoLevels;
+    [ObservableProperty] private bool _defaultAutoCrop;
+
+    [ObservableProperty] private bool _mangaMode;
+    [ObservableProperty] private bool _doubleCoverOffset = true;
+    [ObservableProperty] private int _continueBehaviorIndex; // 0=ask, 1=auto, 2=begin
+    [ObservableProperty] private int _endOfComicActionIndex; // 0=ask, 1=auto, 2=none
+    [ObservableProperty] private int _precachePages = 30;
+    [ObservableProperty] private bool _enableThumbnailCache = true;
+    [ObservableProperty] private int _thumbnailCacheMinPages = 30;
+
+    [ObservableProperty] private int _languageIndex;
+    [ObservableProperty] private int _thumbSizeIndex = 1; // 0=small, 1=normal, 2=large
+    [ObservableProperty] private int _magnifierSize = 220;
+    [ObservableProperty] private double _magnifierZoom = 2.5;
+
+    [ObservableProperty] private int _epubReadingModeIndex;
+    [ObservableProperty] private int _epubThemeIndex;
+    [ObservableProperty] private Color _epubCustomBgColor = Color.Parse("#FAF9F5");
+    [ObservableProperty] private Color _epubCustomFgColor = Color.Parse("#1F1F24");
+    [ObservableProperty] private int _epubFontChoiceIndex;
+    [ObservableProperty] private double _epubFontSize = 18;
+    [ObservableProperty] private double _epubLineHeight = 1.6;
+    [ObservableProperty] private double _epubMaxWidth = 740;
+    [ObservableProperty] private double _epubMarginTop = 28;
+    [ObservableProperty] private double _epubMarginBottom = 28;
+    [ObservableProperty] private double _epubMarginLeft = 36;
+    [ObservableProperty] private double _epubMarginRight = 36;
+    [ObservableProperty] private bool _epubJustify;
+
+    [ObservableProperty] private string _databaseSizeText = "";
+    [ObservableProperty] private string _databaseStatusMessage = "";
+    [ObservableProperty] private bool _isDatabaseBusy;
+
+    [ObservableProperty] private int _selectedComicSubTabIndex; // 0=Lectura, 1=Precarga, 2=Efectos, 3=Lupa
+    [ObservableProperty] private int _selectedEpubSubTabIndex; // 0=Lectura, 1=Página
+
+    public bool IsComicTabSelected => SelectedTabIndex == 0 && HasActiveComic;
+    public bool IsAppearanceTabSelected => SelectedTabIndex == 1 || SelectedTabIndex == 0;
+    public bool IsReadingTabSelected => SelectedTabIndex == 2;
+    public bool IsEpubTabSelected => SelectedTabIndex == 3;
+    public bool IsInterfaceTabSelected => SelectedTabIndex == 4;
+    public bool IsSimpleTabSelected => IsAppearanceTabSelected || IsInterfaceTabSelected;
+    public bool IsEpubCustomTheme => EpubThemeIndex == 3;
+    public bool IsComicReaderBgCustom => ComicReaderBgIndex == 5;
+    public bool IsGlobalReaderBgCustom => GlobalReaderBgIndex == 5;
+
+    public bool IsComicSubReading => SelectedComicSubTabIndex == 0;
+    public bool IsComicSubPreload => SelectedComicSubTabIndex == 1;
+    public bool IsComicSubEffects => SelectedComicSubTabIndex == 2;
+    public bool IsComicSubMagnifier => SelectedComicSubTabIndex == 3;
+
+    public bool IsEpubSubReading => SelectedEpubSubTabIndex == 0;
+    public bool IsEpubSubPage => SelectedEpubSubTabIndex == 1;
+
+    public event Action<string>? ThemeChanged;
+    public event Action? NightFilterChanged;
+    public event Action? ThumbLayoutChanged;
+    public event Action? ReaderSettingsChanged;
+
+    public SettingsViewModel(
+        SettingsRepository settingsRepo,
+        LibraryRepository libraryRepo,
+        AppDatabase db,
+        ThumbnailCacheRepository thumbCacheRepo,
+        LocalizationService loc,
+        AppSettings settings)
+    {
+        _settingsRepo = settingsRepo;
+        _libraryRepo = libraryRepo;
+        _db = db;
+        _thumbCacheRepo = thumbCacheRepo;
+        _loc = loc;
+        _settings = settings;
+
+        foreach (var f in EpubFontService.LoadFonts())
+            EpubFonts.Add(f);
+
+        RebuildLanguageChoices();
+        LoadFromAppSettings();
+        _loc.PropertyChanged += (_, _) => RebuildLanguageChoices();
+    }
+
+    private void RebuildLanguageChoices()
+    {
+        _suppressSave = true;
+        Languages.Clear();
+        Languages.Add(new LanguageChoice("auto", _loc["language.auto"]));
+        foreach (var l in LocalizationService.SupportedLanguages)
+            Languages.Add(new LanguageChoice(l.Code, l.Name));
+
+        int idx = 0;
+        for (int i = 0; i < Languages.Count; i++)
+        {
+            if (string.Equals(Languages[i].Code, _settings.Language, StringComparison.OrdinalIgnoreCase))
+            {
+                idx = i;
+                break;
+            }
+        }
+        LanguageIndex = idx;
+        _suppressSave = false;
+    }
+
+    public void LoadFromAppSettings()
+    {
+        _suppressSave = true;
+        ThemeIndex = _settings.Theme == "light" ? 1 : 0;
+        GlobalReaderBgIndex = BgKeyToIndex(_settings.ReaderBg);
+        GlobalReaderBgColor = BgKeyToColor(_settings.ReaderBg, _settings.Theme);
+        NightFilter = _settings.NightFilter;
+        NightFilterIntensity = _settings.NightFilterIntensity;
+
+        DefaultBrightness = _settings.Brightness;
+        DefaultContrast = _settings.Contrast;
+        DefaultSharp = _settings.Sharp;
+        DefaultAutoLevels = _settings.AutoLevels;
+        DefaultAutoCrop = _settings.AutoCrop;
+
+        MangaMode = _settings.MangaMode;
+        DoubleCoverOffset = _settings.DoubleCoverOffset;
+        ContinueBehaviorIndex = (int)_settings.ContinuePrevious;
+        EndOfComicActionIndex = (int)_settings.EndOfComicAction;
+        PrecachePages = _settings.PrecachePages;
+        EnableThumbnailCache = _settings.EnableThumbnailCache;
+        ThumbnailCacheMinPages = _settings.ThumbnailCacheMinPages;
+
+        ThumbSizeIndex = (int)_settings.ThumbSize;
+
+        MagnifierSize = _settings.MagnifierSize;
+        MagnifierZoom = _settings.MagnifierZoom;
+
+        EpubReadingModeIndex = (int)_settings.EpubReadingMode;
+        EpubThemeIndex = (int)_settings.EpubTheme;
+        EpubCustomBgColor = Color.TryParse(_settings.EpubCustomBg, out var ecbg) ? ecbg : Color.Parse("#FAF9F5");
+        EpubCustomFgColor = Color.TryParse(_settings.EpubCustomFg, out var ecfg) ? ecfg : Color.Parse("#1F1F24");
+        EpubFontChoiceIndex = EpubFontService.FindFontIndex(_settings.EpubFontKey, EpubFonts, _settings.EpubFontFamily);
+        EpubFontSize = _settings.EpubFontSize;
+        EpubLineHeight = _settings.EpubLineHeight;
+        EpubMaxWidth = _settings.EpubMaxWidth;
+        EpubMarginTop = _settings.EpubMarginTop;
+        EpubMarginBottom = _settings.EpubMarginBottom;
+        EpubMarginLeft = _settings.EpubMarginLeft;
+        EpubMarginRight = _settings.EpubMarginRight;
+        EpubJustify = _settings.EpubJustify;
+
+        RefreshDatabaseSize();
+        _suppressSave = false;
+        OnPropertyChanged(nameof(IsGlobalReaderBgCustom));
+    }
+
+    public void AttachReader(ReaderViewModel? reader)
+    {
+        _activeReader = reader;
+        HasActiveComic = reader is not null;
+
+        if (reader is not null)
+        {
+            _suppressSave = true;
+            ComicBrightness = reader.ComicImage.Brightness;
+            ComicContrast = reader.ComicImage.Contrast;
+            ComicSharp = reader.ComicImage.Sharp;
+            ComicAutoLevels = reader.ComicImage.AutoLevels;
+            ComicAutoCrop = reader.ComicImage.AutoCrop;
+            string bg = string.IsNullOrWhiteSpace(reader.ComicImage.ReaderBg) ? _settings.ReaderBg : reader.ComicImage.ReaderBg;
+            ComicReaderBgIndex = BgKeyToIndex(bg);
+            ComicReaderBgColor = BgKeyToColor(bg, _settings.Theme);
+            _suppressSave = false;
+        }
+        else if (SelectedTabIndex == 0)
+        {
+            SelectedTabIndex = 1;
+        }
+
+        NotifyTabSelectionChanged();
+    }
+
+    private void NotifyTabSelectionChanged()
+    {
+        OnPropertyChanged(nameof(IsComicTabSelected));
+        OnPropertyChanged(nameof(IsAppearanceTabSelected));
+        OnPropertyChanged(nameof(IsReadingTabSelected));
+        OnPropertyChanged(nameof(IsEpubTabSelected));
+        OnPropertyChanged(nameof(IsInterfaceTabSelected));
+        OnPropertyChanged(nameof(IsSimpleTabSelected));
+        OnPropertyChanged(nameof(IsComicReaderBgCustom));
+    }
+
+    [RelayCommand]
+    public void Toggle()
+    {
+        IsOpen = !IsOpen;
+        if (IsOpen)
+        {
+            SelectedTabIndex = 1;
+            NotifyTabSelectionChanged();
+            RefreshDatabaseSize();
+            DatabaseStatusMessage = "";
+        }
+    }
+
+    [RelayCommand]
+    public void Close() => IsOpen = false;
+
+    [RelayCommand]
+    private void SelectEpubSubTab(string tabIdx)
+    {
+        if (int.TryParse(tabIdx, out int idx))
+        {
+            SelectedEpubSubTabIndex = Math.Clamp(idx, 0, 1);
+            OnPropertyChanged(nameof(IsEpubSubReading));
+            OnPropertyChanged(nameof(IsEpubSubPage));
+        }
+    }
+
+    [RelayCommand]
+    private void SelectComicSubTab(string tabIdx)
+    {
+        if (int.TryParse(tabIdx, out int idx))
+        {
+            SelectedComicSubTabIndex = Math.Clamp(idx, 0, 3);
+            OnPropertyChanged(nameof(IsComicSubReading));
+            OnPropertyChanged(nameof(IsComicSubPreload));
+            OnPropertyChanged(nameof(IsComicSubEffects));
+            OnPropertyChanged(nameof(IsComicSubMagnifier));
+        }
+    }
+
+    [RelayCommand]
+    private void SelectTab(string tabIdx)
+    {
+        if (int.TryParse(tabIdx, out int idx))
+        {
+            SelectedTabIndex = Math.Clamp(idx, 1, 4);
+            NotifyTabSelectionChanged();
+        }
+    }
+
+    // ── Cambios de Cómic actual ──
+    partial void OnComicBrightnessChanged(int value) => ApplyComicSetting(c => c.Brightness = value, false);
+    partial void OnComicContrastChanged(int value) => ApplyComicSetting(c => c.Contrast = value, false);
+    partial void OnComicSharpChanged(int value) => ApplyComicSetting(c => c.Sharp = value, false);
+    partial void OnComicAutoLevelsChanged(bool value) => ApplyComicSetting(c => c.AutoLevels = value, true);
+    partial void OnComicAutoCropChanged(bool value) => ApplyComicSetting(c => c.AutoCrop = value, true);
+
+    partial void OnComicReaderBgIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsComicReaderBgCustom));
+        if (_suppressSave) return;
+        if (value == 5)
+        {
+            string hex = $"#{ComicReaderBgColor.R:X2}{ComicReaderBgColor.G:X2}{ComicReaderBgColor.B:X2}";
+            ApplyComicSetting(c => c.ReaderBg = hex, false);
+            return;
+        }
+        string key = IndexToBgKey(value);
+        ApplyComicSetting(c => c.ReaderBg = key, false);
+        _suppressSave = true;
+        ComicReaderBgColor = BgKeyToColor(key, _settings.Theme);
+        _suppressSave = false;
+    }
+
+    partial void OnComicReaderBgColorChanged(Color value)
+    {
+        if (_suppressSave) return;
+        string hex = $"#{value.R:X2}{value.G:X2}{value.B:X2}";
+        _suppressSave = true;
+        ComicReaderBgIndex = 5;
+        _suppressSave = false;
+        ApplyComicSetting(c => c.ReaderBg = hex, false);
+    }
+
+    private void ApplyComicSetting(Action<ComicImageSettings> mutator, bool reRenderPages)
+    {
+        if (_suppressSave || _activeReader is null) return;
+        var clone = _activeReader.ComicImage.Clone();
+        mutator(clone);
+        _libraryRepo.SaveImageSettings(_activeReader.ComicPath, clone);
+        _activeReader.ApplyUpdatedComicImageSettings(clone, reRenderPages);
+    }
+
+    [RelayCommand]
+    private void ResetComicImage()
+    {
+        if (_activeReader is null) return;
+        var defs = ComicImageSettings.FromDefaults(_settings);
+        _libraryRepo.SaveImageSettings(_activeReader.ComicPath, null);
+        _activeReader.ApplyUpdatedComicImageSettings(defs, true);
+        AttachReader(_activeReader);
+    }
+
+    [RelayCommand]
+    private void ResetSlider(string key)
+    {
+        switch (key)
+        {
+            case nameof(ComicBrightness): ComicBrightness = 100; break;
+            case nameof(ComicContrast): ComicContrast = 100; break;
+            case nameof(ComicSharp): ComicSharp = 0; break;
+            case nameof(NightFilterIntensity): NightFilterIntensity = 30; break;
+            case nameof(DefaultBrightness): DefaultBrightness = 100; break;
+            case nameof(DefaultContrast): DefaultContrast = 100; break;
+            case nameof(DefaultSharp): DefaultSharp = 0; break;
+            case nameof(MagnifierSize): MagnifierSize = 220; break;
+            case nameof(MagnifierZoom): MagnifierZoom = 2.5; break;
+            case nameof(EpubFontSize): EpubFontSize = 18; break;
+            case nameof(EpubLineHeight): EpubLineHeight = 1.6; break;
+            case nameof(EpubMaxWidth): EpubMaxWidth = 740; break;
+            case nameof(EpubMarginTop): EpubMarginTop = 28; break;
+            case nameof(EpubMarginBottom): EpubMarginBottom = 28; break;
+            case nameof(EpubMarginLeft): EpubMarginLeft = 36; break;
+            case nameof(EpubMarginRight): EpubMarginRight = 36; break;
+        }
+    }
+
+    // ── Cambios Globales ──
+    partial void OnThemeIndexChanged(int value)
+    {
+        if (_suppressSave) return;
+        string theme = value == 1 ? "light" : "dark";
+        _settings.Theme = theme;
+        _settingsRepo.Set(nameof(AppSettings.Theme), theme);
+        ThemeChanged?.Invoke(theme);
+    }
+
+    partial void OnGlobalReaderBgIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsGlobalReaderBgCustom));
+        if (_suppressSave) return;
+        if (value == 5)
+        {
+            string hex = $"#{GlobalReaderBgColor.R:X2}{GlobalReaderBgColor.G:X2}{GlobalReaderBgColor.B:X2}";
+            _settings.ReaderBg = hex;
+            _settingsRepo.Set(nameof(AppSettings.ReaderBg), hex);
+            _activeReader?.ApplyReaderBackground();
+            return;
+        }
+        string key = IndexToBgKey(value);
+        _settings.ReaderBg = key;
+        _settingsRepo.Set(nameof(AppSettings.ReaderBg), key);
+        _suppressSave = true;
+        GlobalReaderBgColor = BgKeyToColor(key, _settings.Theme);
+        _suppressSave = false;
+        _activeReader?.ApplyReaderBackground();
+    }
+
+    partial void OnGlobalReaderBgColorChanged(Color value)
+    {
+        if (_suppressSave) return;
+        string hex = $"#{value.R:X2}{value.G:X2}{value.B:X2}";
+        _suppressSave = true;
+        GlobalReaderBgIndex = 5;
+        _suppressSave = false;
+        _settings.ReaderBg = hex;
+        _settingsRepo.Set(nameof(AppSettings.ReaderBg), hex);
+        _activeReader?.ApplyReaderBackground();
+    }
+
+    partial void OnNightFilterChanged(bool value)
+    {
+        if (_suppressSave) return;
+        _settings.NightFilter = value;
+        _settingsRepo.Set(nameof(AppSettings.NightFilter), value);
+        if (_activeReader is not null) _activeReader.NightFilter = value;
+        NightFilterChanged?.Invoke();
+    }
+
+    partial void OnNightFilterIntensityChanged(int value)
+    {
+        if (_suppressSave) return;
+        _settings.NightFilterIntensity = value;
+        _settingsRepo.Set(nameof(AppSettings.NightFilterIntensity), value);
+        NightFilterChanged?.Invoke();
+    }
+
+    partial void OnDefaultBrightnessChanged(int value) { if (!_suppressSave) { _settings.Brightness = value; _settingsRepo.Set(nameof(AppSettings.Brightness), value); } }
+    partial void OnDefaultContrastChanged(int value) { if (!_suppressSave) { _settings.Contrast = value; _settingsRepo.Set(nameof(AppSettings.Contrast), value); } }
+    partial void OnDefaultSharpChanged(int value) { if (!_suppressSave) { _settings.Sharp = value; _settingsRepo.Set(nameof(AppSettings.Sharp), value); } }
+    partial void OnDefaultAutoLevelsChanged(bool value) { if (!_suppressSave) { _settings.AutoLevels = value; _settingsRepo.Set(nameof(AppSettings.AutoLevels), value); } }
+    partial void OnDefaultAutoCropChanged(bool value) { if (!_suppressSave) { _settings.AutoCrop = value; _settingsRepo.Set(nameof(AppSettings.AutoCrop), value); } }
+
+    partial void OnMangaModeChanged(bool value)
+    {
+        if (_suppressSave) return;
+        _settings.MangaMode = value;
+        _settingsRepo.Set(nameof(AppSettings.MangaMode), value);
+        if (_activeReader is not null)
+        {
+            _activeReader.MangaMode = value;
+            _ = _activeReader.RenderCurrentPageAsync();
+        }
+    }
+
+    partial void OnDoubleCoverOffsetChanged(bool value)
+    {
+        if (_suppressSave) return;
+        _settings.DoubleCoverOffset = value;
+        _settingsRepo.Set(nameof(AppSettings.DoubleCoverOffset), value);
+        if (_activeReader is not null) _ = _activeReader.RenderCurrentPageAsync();
+    }
+
+    partial void OnContinueBehaviorIndexChanged(int value)
+    {
+        if (_suppressSave) return;
+        var cb = (ContinueBehavior)Math.Clamp(value, 0, 2);
+        _settings.ContinuePrevious = cb;
+        _settingsRepo.Set(nameof(AppSettings.ContinuePrevious), cb);
+    }
+
+    partial void OnEndOfComicActionIndexChanged(int value)
+    {
+        if (_suppressSave) return;
+        var ecb = (EndOfComicBehavior)Math.Clamp(value, 0, 2);
+        _settings.EndOfComicAction = ecb;
+        _settingsRepo.Set(nameof(AppSettings.EndOfComicAction), ecb);
+    }
+
+    partial void OnPrecachePagesChanged(int value)
+    {
+        if (_suppressSave) return;
+        _settings.PrecachePages = Math.Clamp(value, 5, 200);
+        _settingsRepo.Set(nameof(AppSettings.PrecachePages), _settings.PrecachePages);
+    }
+
+    partial void OnEnableThumbnailCacheChanged(bool value)
+    {
+        if (_suppressSave) return;
+        _settings.EnableThumbnailCache = value;
+        _settingsRepo.Set(nameof(AppSettings.EnableThumbnailCache), value);
+    }
+
+    partial void OnThumbnailCacheMinPagesChanged(int value)
+    {
+        if (_suppressSave) return;
+        _settings.ThumbnailCacheMinPages = Math.Clamp(value, 1, 500);
+        _settingsRepo.Set(nameof(AppSettings.ThumbnailCacheMinPages), _settings.ThumbnailCacheMinPages);
+    }
+
+    partial void OnLanguageIndexChanged(int value)
+    {
+        if (_suppressSave || value < 0 || value >= Languages.Count) return;
+        string code = Languages[value].Code;
+        _settings.Language = code;
+        _settingsRepo.Set(nameof(AppSettings.Language), code);
+        _loc.SetLanguage(code);
+    }
+
+    partial void OnThumbSizeIndexChanged(int value)
+    {
+        if (_suppressSave) return;
+        var preset = (ThumbSizePreset)Math.Clamp(value, 0, 2);
+        _settings.ThumbSize = preset;
+        _settingsRepo.Set(nameof(AppSettings.ThumbSize), preset);
+        _activeReader?.ApplyThumbSizeLayout(adaptFromCurrentWidth: true);
+        ThumbLayoutChanged?.Invoke();
+    }
+
+    partial void OnMagnifierSizeChanged(int value)
+    {
+        if (_suppressSave) return;
+        _settings.MagnifierSize = Math.Clamp(value, 220, 660);
+        _settingsRepo.Set(nameof(AppSettings.MagnifierSize), _settings.MagnifierSize);
+        if (_activeReader is not null) _activeReader.MagnifierSize = _settings.MagnifierSize;
+        ReaderSettingsChanged?.Invoke();
+    }
+
+    partial void OnMagnifierZoomChanged(double value)
+    {
+        if (_suppressSave) return;
+        _settings.MagnifierZoom = Math.Round(Math.Clamp(value, 1.5, 8.0), 1);
+        _settingsRepo.Set(nameof(AppSettings.MagnifierZoom), _settings.MagnifierZoom);
+        if (_activeReader is not null) _activeReader.MagnifierZoom = _settings.MagnifierZoom;
+        ReaderSettingsChanged?.Invoke();
+    }
+
+    partial void OnEpubReadingModeIndexChanged(int value)
+    {
+        if (_suppressSave) return;
+        var mode = value == 1 ? EpubReadingMode.Paginated : EpubReadingMode.Scroll;
+        _settings.EpubReadingMode = mode;
+        _settingsRepo.Set(nameof(AppSettings.EpubReadingMode), mode);
+    }
+
+    partial void OnEpubThemeIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsEpubCustomTheme));
+        if (_suppressSave) return;
+        var theme = (EpubTheme)Math.Clamp(value, 0, 3);
+        _settings.EpubTheme = theme;
+        _settingsRepo.Set(nameof(AppSettings.EpubTheme), theme);
+    }
+
+    partial void OnEpubCustomBgColorChanged(Color value)
+    {
+        if (_suppressSave) return;
+        string hex = $"#{value.R:X2}{value.G:X2}{value.B:X2}";
+        _settings.EpubCustomBg = hex;
+        _settingsRepo.Set(nameof(AppSettings.EpubCustomBg), hex);
+    }
+
+    partial void OnEpubCustomFgColorChanged(Color value)
+    {
+        if (_suppressSave) return;
+        string hex = $"#{value.R:X2}{value.G:X2}{value.B:X2}";
+        _settings.EpubCustomFg = hex;
+        _settingsRepo.Set(nameof(AppSettings.EpubCustomFg), hex);
+    }
+
+    partial void OnEpubFontChoiceIndexChanged(int value)
+    {
+        if (_suppressSave || value < 0 || value >= EpubFonts.Count) return;
+        string key = EpubFonts[value].Key;
+        _settings.EpubFontKey = key;
+        _settingsRepo.Set(nameof(AppSettings.EpubFontKey), key);
+    }
+
+    partial void OnEpubFontSizeChanged(double value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubFontSize = Math.Round(Math.Clamp(value, 12, 36), 0);
+        _settingsRepo.Set(nameof(AppSettings.EpubFontSize), _settings.EpubFontSize);
+    }
+
+    partial void OnEpubLineHeightChanged(double value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubLineHeight = Math.Round(Math.Clamp(value, 1.2, 2.4), 2);
+        _settingsRepo.Set(nameof(AppSettings.EpubLineHeight), _settings.EpubLineHeight);
+    }
+
+    partial void OnEpubMaxWidthChanged(double value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubMaxWidth = Math.Round(Math.Clamp(value, 480, 4000), 0);
+        _settingsRepo.Set(nameof(AppSettings.EpubMaxWidth), _settings.EpubMaxWidth);
+    }
+
+    partial void OnEpubMarginTopChanged(double value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubMarginTop = Math.Round(Math.Clamp(value, 0, 140), 0);
+        _settingsRepo.Set(nameof(AppSettings.EpubMarginTop), _settings.EpubMarginTop);
+    }
+
+    partial void OnEpubMarginBottomChanged(double value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubMarginBottom = Math.Round(Math.Clamp(value, 0, 140), 0);
+        _settingsRepo.Set(nameof(AppSettings.EpubMarginBottom), _settings.EpubMarginBottom);
+    }
+
+    partial void OnEpubMarginLeftChanged(double value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubMarginLeft = Math.Round(Math.Clamp(value, 0, 180), 0);
+        _settingsRepo.Set(nameof(AppSettings.EpubMarginLeft), _settings.EpubMarginLeft);
+    }
+
+    partial void OnEpubMarginRightChanged(double value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubMarginRight = Math.Round(Math.Clamp(value, 0, 180), 0);
+        _settingsRepo.Set(nameof(AppSettings.EpubMarginRight), _settings.EpubMarginRight);
+    }
+
+    partial void OnEpubJustifyChanged(bool value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubJustify = value;
+        _settingsRepo.Set(nameof(AppSettings.EpubJustify), value);
+    }
+
+    public void RefreshDatabaseSize()
+    {
+        DatabaseSizeText = $"{_db.GetDatabaseSizeMb():0.##} MB";
+    }
+
+    [RelayCommand]
+    private async Task CompactDatabaseAsync()
+    {
+        if (IsDatabaseBusy) return;
+        IsDatabaseBusy = true;
+        try
+        {
+            var before = $"{_db.GetDatabaseSizeMb():0.##} MB";
+            await Task.Run(() =>
+            {
+                _thumbCacheRepo.PurgeOrphansNotInLibrary();
+                _db.CompactDatabase();
+            });
+            var after = $"{_db.GetDatabaseSizeMb():0.##} MB";
+            DatabaseSizeText = after;
+            DatabaseStatusMessage = _loc.Translate("settings.dbCompacted", ("before", before), ("after", after));
+        }
+        finally
+        {
+            IsDatabaseBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task ClearThumbnailCacheAsync()
+    {
+        if (IsDatabaseBusy) return;
+        IsDatabaseBusy = true;
+        try
+        {
+            var before = $"{_db.GetDatabaseSizeMb():0.##} MB";
+            int removed = await Task.Run(() => _thumbCacheRepo.ClearAll());
+            var after = $"{_db.GetDatabaseSizeMb():0.##} MB";
+            DatabaseSizeText = after;
+            DatabaseStatusMessage = _loc.Translate("settings.dbCacheCleared",
+                ("count", removed), ("before", before), ("after", after));
+        }
+        finally
+        {
+            IsDatabaseBusy = false;
+        }
+    }
+
+    private static int BgKeyToIndex(string? key) => key switch
+    {
+        "default" or null or "" => 0,
+        "black" => 1,
+        "gray" => 2,
+        "white" => 3,
+        "cream" => 4,
+        _ => 5
+    };
+
+    private static string IndexToBgKey(int index) => index switch
+    {
+        1 => "black",
+        2 => "gray",
+        3 => "white",
+        4 => "cream",
+        _ => "default"
+    };
+
+    private static Color BgKeyToColor(string? key, string theme)
+    {
+        string hex = key switch
+        {
+            "black" => "#000000",
+            "gray" => "#404040",
+            "white" => "#FFFFFF",
+            "cream" => "#F5F0E1",
+            "default" or null or "" => theme == "light" ? "#e8e8ee" : "#0d0d16",
+            _ when key.StartsWith('#') => key,
+            _ => "#0d0d16"
+        };
+        return Color.TryParse(hex, out var c) ? c : Color.Parse("#0d0d16");
+    }
+}

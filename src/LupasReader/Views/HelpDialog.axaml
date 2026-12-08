@@ -1,0 +1,115 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LupasReader.ViewModels"
+             x:Class="LupasReader.Views.HelpDialog"
+             x:DataType="vm:HelpDialogViewModel">
+
+  <Grid Background="#99000000">
+    <Border Width="640" Height="620"
+            Background="{DynamicResource BgPanelBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}"
+            BorderThickness="1"
+            CornerRadius="12"
+            Padding="22"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center">
+      <Grid RowDefinitions="Auto,Auto,*,Auto">
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
+          <TextBlock Text="{Binding Loc[help.title]}" FontSize="17" FontWeight="Bold"
+                     Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CloseCommand}" Content="✕" />
+        </Grid>
+
+        <!-- Pestañas -->
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6" Margin="0,0,0,12">
+          <Button Classes="tb-icon" Classes.active="{Binding IsNavTab}"
+                  Command="{Binding SelectTabCommand}" CommandParameter="0" Content="{Binding Loc[help.tabNav]}" />
+          <Button Classes="tb-icon" Classes.active="{Binding IsViewTab}"
+                  Command="{Binding SelectTabCommand}" CommandParameter="1" Content="{Binding Loc[help.tabView]}" />
+          <Button Classes="tb-icon" Classes.active="{Binding IsImageTab}"
+                  Command="{Binding SelectTabCommand}" CommandParameter="2" Content="{Binding Loc[help.tabImage]}" />
+          <Button Classes="tb-icon" Classes.active="{Binding IsGeneralTab}"
+                  Command="{Binding SelectTabCommand}" CommandParameter="3" Content="{Binding Loc[help.tabGeneral]}" />
+          <Button Classes="tb-icon" Classes.active="{Binding IsAboutTab}"
+                  Command="{Binding SelectTabCommand}" CommandParameter="4" Content="{Binding Loc[help.tabAbout]}" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="2" Padding="0,0,12,0">
+          <Panel>
+            <!-- Navegación -->
+            <StackPanel Spacing="10" IsVisible="{Binding IsNavTab}">
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.nextPage]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="→ / AvPág / Espacio" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.prevPage]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="← / RePág / Retroceso" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[nav.first]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="{Binding Loc[key.home]}" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[nav.last]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="{Binding Loc[key.end]}" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.wheelPage]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="{Binding Loc[key.mouseWheel]}" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.nextComic]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + →" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.prevComic]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + ←" /></Border></Grid>
+            </StackPanel>
+
+            <!-- Vista y Zoom -->
+            <StackPanel Spacing="8" IsVisible="{Binding IsViewTab}">
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.cycleView]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="D" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.cycleFit]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="F" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.webtoon]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="W" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.manga]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="M" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.thumbs]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="T" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.zoom]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + Rueda / + / −" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.zoomReset]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="0" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.pan]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="{Binding Loc[key.drag]}" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.magnifier]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Z" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.magnifierSize]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Z + Rueda" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.magnifierZoom]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Z + Shift + Rueda" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.bars]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="H" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.fullscreen]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="F11" /></Border></Grid>
+            </StackPanel>
+
+            <!-- Imagen -->
+            <StackPanel Spacing="10" IsVisible="{Binding IsImageTab}">
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[image.autoLevels]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="A" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.rotate]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="R" /></Border></Grid>
+            </StackPanel>
+
+            <!-- General -->
+            <StackPanel Spacing="10" IsVisible="{Binding IsGeneralTab}">
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.toggleSettings]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="S" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.toggleHelp]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="F1" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[file.open]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + O" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.newTab]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + T" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.closeTab]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + W" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.switchTab]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + Tab" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.escape]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Esc" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.quit]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Alt + F4" /></Border></Grid>
+            </StackPanel>
+
+            <!-- Acerca de -->
+            <StackPanel Spacing="10" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        IsVisible="{Binding IsAboutTab}">
+              <Image Source="avares://LupasReader/Assets/icon.png" Width="64" Height="64" HorizontalAlignment="Center" />
+              <TextBlock Text="LupasReader" FontSize="20" FontWeight="Bold" HorizontalAlignment="Center" />
+              <TextBlock Text="{Binding Loc[about.desc]}" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" />
+              <StackPanel Orientation="Horizontal" Spacing="24" HorizontalAlignment="Center" Margin="0,6,0,0">
+                <StackPanel>
+                  <TextBlock Text="{Binding Loc[about.version]}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
+                  <TextBlock Text="1.0.0 (.NET 8)" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                </StackPanel>
+                <StackPanel>
+                  <TextBlock Text="{Binding Loc[about.date]}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
+                  <TextBlock Text="{Binding Loc[about.dateValue]}" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                </StackPanel>
+                <StackPanel>
+                  <TextBlock Text="{Binding Loc[about.dbSize]}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
+                  <TextBlock Text="{Binding DatabaseSizeText}" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                </StackPanel>
+              </StackPanel>
+              <TextBlock Text="{Binding Loc[about.copy]}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,8,0,0" />
+            </StackPanel>
+          </Panel>
+        </ScrollViewer>
+
+        <Button Grid.Row="3" Classes="primary-btn" Command="{Binding CloseCommand}"
+                Content="{Binding Loc[common.close]}" HorizontalAlignment="Right" Margin="0,12,0,0" />
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

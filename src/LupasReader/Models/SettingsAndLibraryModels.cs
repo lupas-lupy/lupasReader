@@ -1,0 +1,125 @@
+using System.Text.Json.Serialization;
+
+namespace LupasReader.Models;
+
+public sealed class ComicImageSettings
+{
+    public int Brightness { get; set; } = 100;
+    public int Contrast { get; set; } = 100;
+    public int Sharp { get; set; } = 0;
+    public bool AutoLevels { get; set; } = false;
+    public bool AutoCrop { get; set; } = false;
+    public string ReaderBg { get; set; } = "default";
+    public int? ThumbColumns { get; set; } = null;
+
+    public ComicImageSettings Clone() => new()
+    {
+        Brightness = Brightness,
+        Contrast = Contrast,
+        Sharp = Sharp,
+        AutoLevels = AutoLevels,
+        AutoCrop = AutoCrop,
+        ReaderBg = ReaderBg,
+        ThumbColumns = ThumbColumns
+    };
+
+    public static ComicImageSettings FromDefaults(AppSettings s) => new()
+    {
+        Brightness = s.Brightness,
+        Contrast = s.Contrast,
+        Sharp = s.Sharp,
+        AutoLevels = s.AutoLevels,
+        AutoCrop = s.AutoCrop,
+        ReaderBg = string.IsNullOrWhiteSpace(s.ReaderBg) ? "default" : s.ReaderBg
+    };
+}
+
+public sealed class AppSettings
+{
+    public string Language { get; set; } = "auto";
+    public string Theme { get; set; } = "dark";
+    public string ReaderBg { get; set; } = "default";
+    public ViewMode ViewMode { get; set; } = ViewMode.Single;
+    public FitMode FitMode { get; set; } = FitMode.FitWidth;
+    public bool MangaMode { get; set; } = false;
+    public bool DoubleCoverOffset { get; set; } = true;
+    public bool NightFilter { get; set; } = false;
+    public int NightFilterIntensity { get; set; } = 30;
+
+    public int Brightness { get; set; } = 100;
+    public int Contrast { get; set; } = 100;
+    public int Sharp { get; set; } = 0;
+    public bool AutoLevels { get; set; } = false;
+    public bool AutoCrop { get; set; } = false;
+    public int Rotation { get; set; } = 0;
+
+    public int PrecachePages { get; set; } = 30;
+    public bool EnableThumbnailCache { get; set; } = true;
+    public int ThumbnailCacheMinPages { get; set; } = 30;
+    public ThumbSizePreset ThumbSize { get; set; } = ThumbSizePreset.Normal;
+    public double ThumbPanelWidth { get; set; } = 220;
+
+    public int MagnifierSize { get; set; } = 220;
+    public double MagnifierZoom { get; set; } = 2.5;
+    public ContinueBehavior ContinuePrevious { get; set; } = ContinueBehavior.Ask;
+    public EndOfComicBehavior EndOfComicAction { get; set; } = EndOfComicBehavior.Ask;
+
+    public string ExportFormat { get; set; } = "webp";
+    public int ExportQuality { get; set; } = 78;
+    public string ExportScaleMode { get; set; } = "original";
+    public int ExportScaleValue { get; set; } = 75;
+    public int ExportThreads { get; set; } = 0;
+
+    public double WindowWidth { get; set; } = 1280;
+    public double WindowHeight { get; set; } = 800;
+    public int? WindowX { get; set; }
+    public int? WindowY { get; set; }
+    public bool WindowMaximized { get; set; } = false;
+
+    public EpubReadingMode EpubReadingMode { get; set; } = EpubReadingMode.Scroll;
+    public EpubTheme EpubTheme { get; set; } = EpubTheme.Dark;
+    public EpubFontFamily EpubFontFamily { get; set; } = EpubFontFamily.Serif;
+    public string EpubFontKey { get; set; } = "preset:serif";
+    public bool EpubJustify { get; set; } = false;
+    public string EpubCustomBg { get; set; } = "#FAF9F5";
+    public string EpubCustomFg { get; set; } = "#1F1F24";
+    public double EpubFontSize { get; set; } = 18;
+    public double EpubLineHeight { get; set; } = 1.6;
+    public double EpubMaxWidth { get; set; } = 740;
+    public double EpubMarginTop { get; set; } = 28;
+    public double EpubMarginBottom { get; set; } = 28;
+    public double EpubMarginLeft { get; set; } = 36;
+    public double EpubMarginRight { get; set; } = 36;
+    public double EpubTocWidth { get; set; } = 280;
+}
+
+public sealed class LibraryEntry
+{
+    public string FilePath { get; set; } = "";
+    public string Title { get; set; } = "";
+    public int CurrentPage { get; set; }
+    public int TotalPages { get; set; }
+    public byte[]? CoverBytes { get; set; }
+    public DateTime LastOpenedUtc { get; set; } = DateTime.UtcNow;
+    public ComicImageSettings? ImageSettings { get; set; }
+    public ComicMetadata? Metadata { get; set; }
+}
+
+public sealed class SessionTabEntry
+{
+    public int OrderIndex { get; set; }
+    public string FilePath { get; set; } = "";
+    public int CurrentPage { get; set; }
+    public bool IsActive { get; set; }
+}
+
+public sealed class ExportOptions
+{
+    public string OutputPath { get; set; } = "";
+    public string Format { get; set; } = "webp";
+    public int Quality { get; set; } = 78;
+    public string ScaleMode { get; set; } = "original";
+    public int ScaleValue { get; set; } = 75;
+    public int Threads { get; set; } = 1;
+    public ComicImageSettings Filters { get; set; } = new();
+}

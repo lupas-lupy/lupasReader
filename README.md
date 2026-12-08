@@ -1,0 +1,202 @@
+# LupasReader
+
+**LupasReader** es un lector de cómics, manga y libros electrónicos (eBooks) para escritorio, multiplataforma (**Windows**, **macOS** y **Linux**), rápido, ligero y desarrollado de forma nativa en **.NET 8** y **Avalonia UI**.
+
+Ofrece una biblioteca local persistente en SQLite, gestión de múltiples pestañas mixtas (cómics y eBooks abiertos simultáneamente), un visor de cómics con filtros de imagen en tiempo real, lupa, Webtoon y exportación a CBZ, y un lector nativo de EPUB con soporte de paginación, justificado completo de columna y tipografías personalizadas.
+
+### Idiomas soportados
+
+La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo **en caliente** (sin reiniciar) desde **Ajustes → Apariencia**:
+
+- **Español** (`es`)
+- **English** (`en`)
+- **Italiano** (`it`)
+- **Français** (`fr`)
+- **Português** (`pt`)
+- **Català** (`ca`)
+
+---
+
+## Formatos soportados
+
+| Formato | Descripción |
+| :--- | :--- |
+| **CBZ / ZIP** | Archivos comprimidos en formato ZIP con páginas de imagen y soporte de metadatos `ComicInfo.xml`. |
+| **CBR / RAR** | Archivos comprimidos en formato RAR / RAR5. |
+| **CB7 / 7z** | Archivos comprimidos en formato 7-Zip. |
+| **PDF** | Documentos PDF renderizados página a página mediante `PDFtoImage`. |
+| **EPUB** | Libros electrónicos **EPUB 2 y EPUB 3** con lector nativo. Si el EPUB es de solo imágenes (cómic/manga), se detecta automáticamente y se abre en el visor de cómics. |
+| **Carpetas de imágenes** | Lectura directa de directorios locales con imágenes, incluyendo soporte para `ComicInfo.xml`. |
+
+> Imágenes compatibles dentro de cómics y carpetas: **JPG/JPEG, PNG, WebP, BMP, GIF** y formatos soportados por SkiaSharp.
+
+---
+
+## Funcionalidades principales
+
+### Biblioteca local y pestañas múltiples
+- **Base de datos local (SQLite)**: almacena tu colección con portadas cacheadas, barra de progreso por obra, último acceso, búsqueda en tiempo real y ordenación (recientes, nombre o progreso).
+- **Acceso rápido**: tooltip con la ruta completa de cada obra, botón para abrir la carpeta contenedora y eliminación individual o limpieza de registros.
+- **Pestañas mixtas y sesión persistente**: abre varios cómics y eBooks a la vez en pestañas independientes; al cerrar y volver a abrir LupasReader se restaura la sesión anterior.
+- **Mantenimiento en *Ajustes → Otros***: consulta el tamaño de la base de datos en disco, compacta la base de datos (`VACUUM`) y vacía la caché de miniaturas (con limpieza automática de registros huérfanos).
+
+### Lector de Cómics
+- **Modos de lectura**: página simple, doble página (con opción de desfase de portada y detección automática de páginas panorámicas), **Webtoon** (scroll vertical continuo) y modo **Manga** (lectura de derecha a izquierda).
+- **Zoom y encuadre**: zoom libre (`0,25×` a `4×`), modos de ajuste (Ancho, Alto, Tamaño original), desplazamiento libre (*pan*), rotación de 90° y **lupa en tiempo real** manteniendo pulsada la tecla `Z`.
+- **Panel flotante no modal de Efectos** (desde el icono de efectos en la barra superior):
+  - **Niveles automáticos** y **Autorecorte de bordes** por cómic.
+  - Deslizadores en tiempo real de **Brillo**, **Contraste** y **Nitidez** con botón de reinicio individual (`↺`).
+  - Selector de **color de fondo personalizado** para el lector y botón para restablecer los valores por defecto.
+  - Se cierra automáticamente al pulsar fuera de la ventana o con `Esc`.
+- **Barra de progreso interactiva (*scrubbing*)**: haz clic o arrastra sobre la barra inferior para previsualizar el número de página y capítulo; haz clic derecho o pulsa `Esc` para cancelar y volver a la página inicial.
+- **Panel lateral de miniaturas y capítulos**: carga diferida, caché opcional en disco (SQLite) configurable según número mínimo de páginas, 3 tamaños de miniatura (*Pequeño*, *Normal*, *Grande*), redimensionado fluido con ajuste automático por columnas (guardado por cómic) y paginación por teclado (`RePág`, `AvPág`, `Inicio`, `Fin`).
+- **Navegación entre cómics de la misma carpeta**: avanza o retrocede al cómic adyacente con `Ctrl+→` / `Ctrl+←`, y configura qué hacer al llegar al principio o al final de un cómic (*Preguntar*, *Automático* o *No hacer nada*).
+- **Exportación a CBZ**: convierte y exporta cómics a `.cbz` con compresión **WebP** o **PNG**, escalado opcional, procesamiento multihilo y cancelación en cualquier momento mediante **SkiaSharp**.
+
+### Lector nativo de eBooks (EPUB)
+- **Motor EPUB 2 y EPUB 3 sin dependencias externas**: lectura de metadatos, portada, *spine* y tabla de contenidos jerárquica (`nav.xhtml` / `toc.ncx`), además de apertura automática en el visor de cómics cuando un EPUB contiene únicamente imágenes.
+- **Índice lateral (TOC)**: panel lateral redimensionable con árbol jerárquico de capítulos y resaltado automático del capítulo activo.
+- **Dos modos de lectura**:
+  - **Scroll continuo por capítulo**, respetando los cuatro márgenes configurados.
+  - **Modo paginado**, con cálculo exacto de altura por página sin cortes de línea, cambio de página pulsando en los laterales izquierdo/derecho, selección de texto arrastrando con el ratón y copia al portapapeles con `Ctrl+C` / `Ctrl+Insert`.
+- **Justificado real de columna completa**: alinea todos los párrafos al mismo ancho horizontal manteniendo la última línea alineada a la izquierda (o justificada cuando el párrafo continúa en la página siguiente).
+- **Personalización completa** (desde el botón `Aa`, la barra superior y *Ajustes → eBook*):
+  - **Temas**: *Oscuro*, *Claro*, *Sepia* y *Personalizado* (con selector de color completo para fondo y texto).
+  - **Tipografía, tamaño e interlineado**: incremento/reducción rápida (`A−` / `A+`), ajuste de interlineado, botón de justificado y **slider de ancho de columna** en la barra superior (`480 px` hasta el máximo de la ventana menos márgenes).
+  - **Márgenes independientes**: control separado de margen superior, inferior, izquierdo y derecho.
+- **Fuentes del sistema y fuentes personalizadas (carpeta `fonts/`)**:
+  - Incluye perfiles predefinidos (*Serif*, *Sans-serif*, *Monoespaciada*) y detecta automáticamente todas las fuentes instaladas en el sistema.
+  - **Fuentes portables**: puedes crear una carpeta llamada **`fonts`** junto al ejecutable (`LupasReader.exe`) y copiar dentro tus archivos **`.ttf`** o **`.otf`**. LupasReader los descubrirá y cargará automáticamente para que puedas seleccionarlos al leer tus EPUB (compatible también con versiones portables o *standalone*).
+
+### Ajustes e interfaz inmersiva
+- **Ventana de Ajustes organizada por pestañas**: *Apariencia*, *Cómic* (con submenú vertical: *Lectura*, *Precarga*, *Efectos*, *Lupa*), *eBook* (con submenú vertical: *Lectura*, *Página*) y *Otros*.
+- **Experiencia de uso**: barra de título personalizada, tema claro/oscuro, filtro nocturno global, pantalla completa (`F11`) con aparición automática de las barras superior e inferior al acercar el ratón, ocultación de barras en ventana (`H`), **Drag & Drop** de archivos o carpetas y apertura directa desde línea de comandos.
+
+---
+
+## Stack tecnológico
+
+| Tecnología | Uso |
+| :--- | :--- |
+| **.NET 8.0 (C#)** | Plataforma y lenguaje principal de la aplicación. |
+| **Avalonia UI 11.2.3** | Framework de interfaz multiplataforma (`Avalonia`, `Avalonia.Desktop`, `Avalonia.Themes.Fluent`, `Avalonia.Fonts.Inter`, `Avalonia.Controls.ColorPicker`, `Avalonia.Skia`). |
+| **CommunityToolkit.Mvvm 8.3.2** | Arquitectura MVVM, comandos y propiedades observables. |
+| **SkiaSharp** *(vía `Avalonia.Skia`)* | Decodificación y renderizado de imágenes, brillo/contraste/nitidez, niveles automáticos, autorecorte de bordes, lupa y exportación a CBZ. |
+| **SharpCompress 0.50.12** | Lectura de archivos comprimidos CBZ/ZIP, CBR/RAR y CB7/7z. |
+| **PDFtoImage 5.0.0** | Renderizado de páginas desde documentos PDF. |
+| **Motor EPUB nativo** | Análisis y renderizado propio de EPUB 2 / EPUB 3 con `System.IO.Compression` y `System.Xml.Linq`. |
+| **Microsoft.Data.Sqlite 8.0.11** | Persistencia de la biblioteca, progreso de lectura, sesión y caché de miniaturas. |
+| **Microsoft.Extensions.DependencyInjection 8.0.1** | Contenedor de inyección de dependencias. |
+| **xUnit** | Suite de pruebas unitarias. |
+
+---
+
+## Atajos de teclado y ratón
+
+### Generales y pestañas
+| Atajo | Acción |
+| :--- | :--- |
+| `Ctrl + O` | Abrir archivo (cómic, PDF o EPUB) |
+| `Ctrl + T` | Nueva pestaña (biblioteca) |
+| `Ctrl + W` | Cerrar pestaña actual |
+| `Ctrl + Tab` / `Ctrl + Shift + Tab` | Siguiente / anterior pestaña |
+| `F11` | Alternar pantalla completa |
+| `H` | Mostrar / ocultar barras en modo ventana |
+| `S` | Abrir / cerrar Ajustes |
+| `F1` | Abrir / cerrar Ayuda |
+| `Esc` | Cancelar *scrubbing*, cerrar lupa / ayuda / ajustes / efectos / miniaturas, salir de pantalla completa o volver a la biblioteca |
+
+### Navegación
+| Atajo | Acción |
+| :--- | :--- |
+| `→` / `AvPág` / `Espacio` | Página o paso siguiente *(invertido en modo Manga)* |
+| `←` / `RePág` / `Retroceso` | Página o paso anterior *(invertido en modo Manga)* |
+| `Inicio` / `Fin` | Primera / última página (en cómic) o primer / último capítulo (en EPUB) |
+| `Ctrl + →` / `Ctrl + ←` | Abrir cómic siguiente / anterior en la misma carpeta |
+| `T` | Mostrar / ocultar panel de miniaturas (cómic) o índice TOC (EPUB) |
+
+### Visor de Cómics
+| Atajo | Acción |
+| :--- | :--- |
+| `D` | Cambiar modo de vista (Simple / Doble / Webtoon) |
+| `W` | Activar modo Webtoon |
+| `M` | Activar / desactivar modo Manga (derecha a izquierda) |
+| `F` | Ciclar ajuste de página (Ancho / Alto / Original) |
+| `A` | Activar / desactivar niveles automáticos |
+| `R` | Rotar página 90° |
+| `+` / `−` / `0` | Aumentar zoom / reducir zoom / restablecer zoom |
+| Mantener `Z` | Activar lupa en tiempo real sobre el puntero |
+| `RePág` / `AvPág` / `Inicio` / `Fin` *(en miniaturas)* | Paginar el panel lateral de miniaturas cuando tiene el foco |
+
+### Lector de eBooks (EPUB)
+| Atajo | Acción |
+| :--- | :--- |
+| `+` / `−` | Aumentar / reducir tamaño de fuente |
+| `Ctrl + C` / `Ctrl + Insert` | Copiar el texto seleccionado al portapapeles |
+| Clic izquierdo en borde izquierdo / derecho | Página anterior / siguiente *(en modo paginado)* |
+| Arrastrar con el ratón | Seleccionar texto *(en modo paginado)* |
+
+### Ratón y archivos
+- **Rueda del ratón / arrastrar**: desplazamiento o zoom sobre el visor según el modo activo.
+- **Barra de progreso inferior**: clic o arrastre para saltar con vista previa; **clic derecho** o `Esc` cancela y vuelve a la posición anterior.
+- **Arrastrar y soltar (*Drag & Drop*)**: suelta archivos o carpetas compatibles sobre la ventana para abrirlos directamente.
+
+---
+
+## Ejecutar en modo desarrollo y pruebas
+
+### Requisitos previos
+- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
+
+### Restaurar y ejecutar
+```bash
+dotnet restore
+dotnet run --project src/LupasReader/LupasReader.csproj
+```
+
+En Windows también puedes ejecutar directamente el script **`runApp.bat`** de la raíz del repositorio.
+
+También puedes abrir un cómic o eBook directamente desde línea de comandos:
+```bash
+dotnet run --project src/LupasReader/LupasReader.csproj -- "ruta/al/archivo.cbz"
+dotnet run --project src/LupasReader/LupasReader.csproj -- "ruta/al/libro.epub"
+```
+
+### Ejecutar las pruebas unitarias
+```bash
+dotnet test
+```
+
+---
+
+## Compilar para distribución
+
+### Scripts rápidos en Windows
+El repositorio incluye tres scripts `.bat` en la raíz para generar compilaciones en `Release` para `win-x64`:
+- **`buildApp.bat`**: genera versión dependiente del runtime de .NET 8 en `publish/win-x64-framework`.
+- **`buildPortable.bat`**: genera versión **portable autocontenida** (no requiere .NET instalado) en `publish/win-x64-portable`.
+- **`buildAppStandAlone.bat`**: genera un **ejecutable único autocontenido** en `publish/win-x64-standalone`.
+
+### Comandos manuales con `dotnet publish`
+
+**Windows (x64, autocontenido):**
+```bash
+dotnet publish src/LupasReader/LupasReader.csproj -c Release -r win-x64 --self-contained true -o publish/win-x64-portable
+```
+
+**Windows (x64, archivo único):**
+```bash
+dotnet publish src/LupasReader/LupasReader.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish/win-x64-standalone
+```
+
+**Linux (x64, autocontenido):**
+```bash
+dotnet publish src/LupasReader/LupasReader.csproj -c Release -r linux-x64 --self-contained true -o publish/linux-x64
+```
+
+**macOS (Apple Silicon / Intel):**
+```bash
+dotnet publish src/LupasReader/LupasReader.csproj -c Release -r osx-arm64 --self-contained true -o publish/osx-arm64
+```
+
+> **Consejo para distribución portable**: si quieres incluir tipografías personalizadas para EPUB junto con tu compilación, crea una carpeta `fonts/` al lado del ejecutable (`LupasReader.exe`) y copia dentro los archivos `.ttf` o `.otf`.

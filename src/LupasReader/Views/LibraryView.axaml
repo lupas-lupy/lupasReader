@@ -1,0 +1,162 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LupasReader.ViewModels"
+             x:Class="LupasReader.Views.LibraryView"
+             x:DataType="vm:MainWindowViewModel"
+             Background="{DynamicResource BgPrimaryBrush}">
+
+  <Grid RowDefinitions="Auto,*">
+    <!-- HEADER BIBLIOTECA -->
+    <Border Grid.Row="0"
+            Background="{DynamicResource BgPrimaryBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}"
+            BorderThickness="0,0,0,1"
+            Padding="28,16">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <!-- Logo y Título -->
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+          <Image Source="avares://LupasReader/Assets/icon.png" Width="32" Height="32" />
+          <TextBlock Text="LupasReader" FontSize="22" FontWeight="Bold"
+                     Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+        </StackPanel>
+
+        <!-- Buscador, Ordenación y Acciones -->
+        <WrapPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBox Text="{Binding Library.SearchQuery}"
+                   Watermark="{Binding Loc[library.search]}"
+                   Width="210" Margin="0,0,8,0"
+                   Background="{DynamicResource BgInputBrush}"
+                   Foreground="{DynamicResource TextPrimaryBrush}"
+                   BorderBrush="{DynamicResource BorderSubtleBrush}"
+                   CornerRadius="6" Padding="10,6" />
+
+          <ComboBox SelectedIndex="{Binding Library.SortIndex}"
+                    ToolTip.Tip="{Binding Loc[library.sortTitle]}"
+                    Width="150" Margin="0,0,10,0"
+                    Background="{DynamicResource BgInputBrush}"
+                    Foreground="{DynamicResource TextPrimaryBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}">
+            <ComboBoxItem Content="{Binding Loc[library.sortRecent]}" />
+            <ComboBoxItem Content="{Binding Loc[library.sortName]}" />
+            <ComboBoxItem Content="{Binding Loc[library.sortProgress]}" />
+          </ComboBox>
+
+          <Button Classes="primary-btn"
+                  Command="{Binding OpenFileDialogCommand}"
+                  Margin="0,0,6,0">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="📂" />
+              <TextBlock Text="{Binding Loc[file.open]}" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+
+          <Button Classes="icon-btn"
+                  Command="{Binding OpenFolderDialogCommand}"
+                  ToolTip.Tip="{Binding Loc[file.openFolder]}"
+                  Content="📁" Margin="0,0,8,0" />
+
+          <Button Classes="icon-btn"
+                  Command="{Binding SettingsVm.ToggleCommand}"
+                  ToolTip.Tip="{Binding Loc[settings.tooltip]}"
+                  Content="⚙" Margin="0,0,6,0" />
+
+          <Button Classes="icon-btn"
+                  Command="{Binding HelpVm.OpenCommand}"
+                  ToolTip.Tip="{Binding Loc[help.tooltip]}"
+                  Content="?" Margin="0,0,6,0" />
+
+          <Button Classes="icon-btn"
+                  Command="{Binding ToggleThemeCommand}"
+                  ToolTip.Tip="{Binding Loc[theme.toggle]}"
+                  Content="🌓" />
+        </WrapPanel>
+      </Grid>
+    </Border>
+
+    <!-- ESTADO VACÍO -->
+    <StackPanel Grid.Row="1"
+                IsVisible="{Binding Library.IsEmpty}"
+                HorizontalAlignment="Center" VerticalAlignment="Center"
+                Spacing="16">
+      <TextBlock Text="📂" FontSize="68" HorizontalAlignment="Center" />
+      <TextBlock Text="{Binding Loc[library.emptyHint]}"
+                 Foreground="{DynamicResource TextMutedBrush}"
+                 FontSize="16" HorizontalAlignment="Center" />
+      <Button Classes="primary-btn"
+              Command="{Binding OpenFileDialogCommand}"
+              Content="{Binding Loc[file.openEllipsis]}"
+              HorizontalAlignment="Center" />
+    </StackPanel>
+
+    <!-- GRID DE TARJETAS -->
+    <ScrollViewer Grid.Row="1"
+                  IsVisible="{Binding !Library.IsEmpty}"
+                  Padding="28,22">
+      <ItemsControl ItemsSource="{Binding Library.Cards}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <WrapPanel Orientation="Horizontal" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:LibraryCardViewModel">
+            <Border Classes="lib-card" Margin="0,0,18,18" ToolTip.Tip="{Binding CardToolTip}"
+                    PointerPressed="Card_PointerPressed">
+              <StackPanel>
+                <!-- Portada -->
+                <Border Height="238" CornerRadius="9,9,0,0" ClipToBounds="True"
+                        Background="{DynamicResource BgSecondaryBrush}">
+                  <Grid>
+                    <Image Source="{Binding CoverImage}" Stretch="UniformToFill"
+                           IsVisible="{Binding HasCover}" />
+                    <TextBlock Text="📚" FontSize="48"
+                               IsVisible="{Binding !HasCover}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+
+                    <!-- Botones de acción en esquina -->
+                    <StackPanel Orientation="Horizontal" Spacing="4"
+                                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6">
+                      <Button Command="{Binding ShowInFolderCommand}"
+                              ToolTip.Tip="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[library.showInFolder]}"
+                              Content="📁" Width="26" Height="26" Padding="0"
+                              FontSize="12" CornerRadius="5"
+                              Background="#B012121a" Foreground="#ffffff"
+                              HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+                      <Button Command="{Binding RemoveCommand}"
+                              ToolTip.Tip="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[library.remove]}"
+                              Content="✕" Width="26" Height="26" Padding="0"
+                              FontSize="12" CornerRadius="5"
+                              Background="#B012121a" Foreground="#ffffff"
+                              HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+                    </StackPanel>
+                  </Grid>
+                </Border>
+
+                <!-- Info -->
+                <StackPanel Margin="10,8,10,10" Spacing="5">
+                  <TextBlock Text="{Binding Title}"
+                             Foreground="{DynamicResource TextPrimaryBrush}"
+                             FontSize="13" FontWeight="SemiBold"
+                             TextTrimming="CharacterEllipsis" MaxLines="1" />
+                  <TextBlock Text="{Binding Subtitle}"
+                             IsVisible="{Binding HasSubtitle}"
+                             Foreground="{DynamicResource AccentLightBrush}"
+                             FontSize="11"
+                             TextTrimming="CharacterEllipsis" MaxLines="1" />
+                  <ProgressBar Value="{Binding ProgressPercent}" Minimum="0" Maximum="100"
+                               MinWidth="0" HorizontalAlignment="Stretch" Margin="4,0"
+                               Height="4" CornerRadius="2"
+                               Foreground="{DynamicResource AccentBrush}"
+                               Background="{DynamicResource ProgressBgBrush}" />
+                  <TextBlock Text="{Binding ProgressLabel}"
+                             Foreground="{DynamicResource TextSecondaryBrush}"
+                             FontSize="11" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

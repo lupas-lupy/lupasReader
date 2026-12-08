@@ -1,0 +1,92 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LupasReader.ViewModels"
+             x:Class="LupasReader.Views.ExportDialog"
+             x:DataType="vm:ExportDialogViewModel">
+
+  <Grid Background="#99000000">
+    <Border Width="460"
+            Background="{DynamicResource BgPanelBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}"
+            BorderThickness="1"
+            CornerRadius="12"
+            Padding="22"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center">
+      <StackPanel Spacing="14">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Text="{Binding Loc[toolbar.export]}" FontSize="17" FontWeight="Bold"
+                     Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CancelOrCloseCommand}"
+                  IsEnabled="{Binding !IsExporting}" Content="✕" />
+        </Grid>
+
+        <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="6" Padding="10,8">
+          <TextBlock Text="{Binding FiltersSummary}" TextWrapping="Wrap"
+                     Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" />
+        </Border>
+
+        <Grid ColumnDefinitions="150,*" IsEnabled="{Binding !IsExporting}">
+          <TextBlock Text="{Binding Loc[export.format]}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+          <ComboBox Grid.Column="1" SelectedIndex="{Binding FormatIndex}" HorizontalAlignment="Stretch">
+            <ComboBoxItem Content="WebP" />
+            <ComboBoxItem Content="PNG" />
+          </ComboBox>
+        </Grid>
+
+        <Grid ColumnDefinitions="150,*,38" IsEnabled="{Binding !IsExporting}">
+          <TextBlock Text="{Binding Loc[export.quality]}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+          <Slider Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding Quality}" />
+          <TextBlock Grid.Column="2" Text="{Binding Quality}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+        </Grid>
+
+        <Grid ColumnDefinitions="150,*" IsEnabled="{Binding !IsExporting}">
+          <TextBlock Text="{Binding Loc[export.size]}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+          <ComboBox Grid.Column="1" SelectedIndex="{Binding ScaleModeIndex}" HorizontalAlignment="Stretch">
+            <ComboBoxItem Content="{Binding Loc[export.scaleOriginal]}" />
+            <ComboBoxItem Content="{Binding Loc[export.scalePercent]}" />
+            <ComboBoxItem Content="{Binding Loc[export.scaleMaxWidth]}" />
+            <ComboBoxItem Content="{Binding Loc[export.scaleMaxHeight]}" />
+          </ComboBox>
+        </Grid>
+
+        <Grid ColumnDefinitions="150,*,Auto" IsVisible="{Binding ShowScaleValue}" IsEnabled="{Binding !IsExporting}">
+          <TextBlock Text="{Binding ScaleLabel}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+          <NumericUpDown Grid.Column="1"
+                         Minimum="{Binding ScaleMin}"
+                         Maximum="{Binding ScaleMax}"
+                         Increment="{Binding ScaleStep}"
+                         Value="{Binding ScaleValue}" />
+          <TextBlock Grid.Column="2" Text="{Binding ScaleUnit}" Margin="8,0,0,0" VerticalAlignment="Center" />
+        </Grid>
+
+        <Grid ColumnDefinitions="150,*,38" IsEnabled="{Binding !IsExporting}">
+          <TextBlock Text="{Binding Loc[export.threads]}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+          <Slider Grid.Column="1" Minimum="1" Maximum="{Binding MaxThreads}" Value="{Binding Threads}" />
+          <TextBlock Grid.Column="2" Text="{Binding Threads}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+        </Grid>
+
+        <StackPanel IsVisible="{Binding IsExporting}" Spacing="6" Margin="0,4,0,0">
+          <ProgressBar Value="{Binding ProgressPercent}" Minimum="0" Maximum="100"
+                       Height="8" CornerRadius="4"
+                       Foreground="{DynamicResource AccentBrush}"
+                       Background="{DynamicResource ProgressBgBrush}" />
+          <TextBlock Text="{Binding ProgressText}" HorizontalAlignment="Center"
+                     Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" />
+        </StackPanel>
+
+        <TextBlock Text="{Binding StatusMessage}"
+                   IsVisible="{Binding StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                   Foreground="#e74c3c" TextWrapping="Wrap" FontSize="12" />
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,6,0,0">
+          <Button Classes="secondary-btn" Command="{Binding CancelOrCloseCommand}"
+                  Content="{Binding Loc[common.cancel]}" />
+          <Button Classes="primary-btn" Command="{Binding StartExportCommand}"
+                  IsEnabled="{Binding !IsExporting}"
+                  Content="{Binding Loc[export.start]}" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+  </Grid>
+</UserControl>

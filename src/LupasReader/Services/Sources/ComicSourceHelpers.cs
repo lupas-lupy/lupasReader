@@ -1,0 +1,117 @@
+using LupasReader.Models;
+using SkiaSharp;
+
+namespace LupasReader.Services.Sources;
+
+public static class ComicSourceHelpers
+{
+    private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".jpg", ".jpeg", ".png", ".webp", ".gif"
+    };
+
+    public static readonly HashSet<string> SupportedArchiveExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".cbz", ".zip", ".cbr", ".rar", ".cb7", ".7z", ".pdf", ".epub"
+    };
+
+    public static bool IsImageFile(string path)
+    {
+        var ext = Path.GetExtension(path);
+        return !string.IsNullOrEmpty(ext) && ImageExtensions.Contains(ext);
+    }
+
+    public static bool IsSupportedComicFile(string path)
+    {
+        var ext = Path.GetExtension(path);
+        return !string.IsNullOrEmpty(ext) && SupportedArchiveExtensions.Contains(ext);
+    }
+
+    public static string? FindSiblingComic(string currentPath, int delta)
+    {
+        if (string.IsNullOrWhiteSpace(currentPath) || delta == 0) return null;
+        try
+        {
+            string normalized = currentPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string? parentDir = Path.GetDirectoryName(normalized);
+            if (string.IsNullOrEmpty(parentDir) || !Directory.Exists(parentDir)) return null;
+
+            var siblings = Directory.EnumerateFiles(parentDir)
+                .Where(IsSupportedComicFile)
+                .OrderBy(p => Path.GetFileName(p) ?? p, NaturalSortComparer.Instance)
+                .ToList();
+
+            int idx = siblings.FindIndex(p => string.Equals(p, normalized, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0) return null;
+
+            int nextIdx = idx + (delta > 0 ? 1 : -1);
+            return nextIdx >= 0 && nextIdx < siblings.Count ? siblings[nextIdx] : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static string NormalizeRelativePath(string rawPath)
+    {
+        return rawPath.Replace('\\', '/').TrimStart('/');
+    }
+
+    public static string GetFolder(string normalizedRelativePath)
+    {
+        var idx = normalizedRelativePath.LastIndexOf('/');
+        return idx <= 0 ? "" : normalizedRelativePath[..idx];
+    }
+
+    public static string GetFileName(string normalizedRelativePath)
+    {
+        var idx = normalizedRelativePath.LastIndexOf('/');
+        return idx < 0 ? normalizedRelativePath : normalizedRelativePath[(idx + 1)..];
+    }
+
+    public static IReadOnlyList<ChapterInfo> BuildChapters(IReadOnlyList<ComicPage> pages)
+    {
+        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+        var result = new List<ChapterInfo>();
+
+        for (int i = 0; i < pages.Count; i++)
+        {
+            var folder = pages[i].Folder;
+            if (!seen.ContainsKey(folder))
+            {
+                seen[folder] = i;
+                result.Add(new ChapterInfo(folder, i, string.IsNullOrEmpty(folder)));
+            }
+        }
+
+        return result;
+    }
+
+    public static SKBitmap? DecodeBitmap(byte[] bytes)
+    {
+        if (bytes.Length == 0) return null;
+        return SKBitmap.Decode(bytes);
+    }
+
+    public static ImageMetadataInfo? IdentifyImage(byte[] bytes)
+    {
+        if (bytes.Length == 0) return null;
+        try
+        {
+            using var ms = new MemoryStream(bytes, writable: false);
+            using var codec = SKCodec.Create(ms);
+            if (codec is null) return null;
+            var info = codec.Info;
+            return new ImageMetadataInfo(
+                info.Width,
+                info.Height,
+                info.BytesPerPixel * 8,
+                codec.EncodedFormat.ToString().ToUpperInvariant());
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}

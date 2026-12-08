@@ -1,0 +1,236 @@
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using LupasReader.Data;
+using LupasReader.Models;
+using LupasReader.Services;
+using LupasReader.Services.Sources;
+
+namespace LupasReader.ViewModels;
+
+public sealed partial class ExportDialogViewModel : ViewModelBase
+{
+    private readonly CbzExportService _exportService;
+    private readonly SettingsRepository _settingsRepo;
+    private readonly LocalizationService _loc;
+    private readonly AppSettings _settings;
+
+    private IComicSource? _source;
+    private ComicImageSettings _filters = new();
+    private string _defaultFileName = "comic_export.cbz";
+    private CancellationTokenSource? _cts;
+
+    public LocalizationService Loc => _loc;
+    public int MaxThreads { get; } = Math.Max(1, Environment.ProcessorCount);
+
+    [ObservableProperty] private bool _isOpen;
+    [ObservableProperty] private bool _isExporting;
+    [ObservableProperty] private int _formatIndex; // 0=webp, 1=png
+    [ObservableProperty] private int _quality = 78;
+    [ObservableProperty] private int _scaleModeIndex; // 0=original, 1=percent, 2=maxWidth, 3=maxHeight
+    [ObservableProperty] private int _scaleValue = 75;
+    [ObservableProperty] private int _threads = 1;
+    [ObservableProperty] private string _filtersSummary = "";
+    [ObservableProperty] private double _progressPercent;
+    [ObservableProperty] private string _progressText = "0 / 0";
+    [ObservableProperty] private string? _statusMessage;
+
+    public bool ShowScaleValue => ScaleModeIndex > 0;
+    public string ScaleLabel => ScaleModeIndex switch
+    {
+        1 => _loc["export.percent"],
+        2 => _loc["export.maxWidth"],
+        3 => _loc["export.maxHeight"],
+        _ => ""
+    };
+    public string ScaleUnit => ScaleModeIndex == 1 ? "%" : "px";
+    public int ScaleMin => ScaleModeIndex == 1 ? 10 : 200;
+    public int ScaleMax => ScaleModeIndex == 1 ? 100 : 8000;
+    public int ScaleStep => ScaleModeIndex == 1 ? 5 : 100;
+
+    public Func<string, Task<string?>>? RequestSaveFilePathAsync { get; set; }
+    public Action<string>? ShowNotification { get; set; }
+
+    public ExportDialogViewModel(
+        CbzExportService exportService,
+        SettingsRepository settingsRepo,
+        LocalizationService loc,
+        AppSettings settings)
+    {
+        _exportService = exportService;
+        _settingsRepo = settingsRepo;
+        _loc = loc;
+        _settings = settings;
+        _loc.PropertyChanged += (_, _) => OnPropertyChanged(nameof(ScaleLabel));
+    }
+
+    public void OpenForComic(IComicSource source, string comicTitle, ComicImageSettings filters)
+    {
+        _source = source;
+        _filters = filters.Clone();
+        _defaultFileName = (string.IsNullOrWhiteSpace(comicTitle) ? "comic" : comicTitle) + "_export.cbz";
+
+        FormatIndex = string.Equals(_settings.ExportFormat, "png", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        Quality = Math.Clamp(_settings.ExportQuality, 1, 100);
+        ScaleModeIndex = _settings.ExportScaleMode switch
+        {
+            "percent" => 1,
+            "maxWidth" => 2,
+            "maxHeight" => 3,
+            _ => 0
+        };
+        ScaleValue = _settings.ExportScaleValue > 0 ? _settings.ExportScaleValue : 75;
+
+        int defThreads = Math.Max(1, Math.Min(MaxThreads, MaxThreads - 1));
+        Threads = _settings.ExportThreads > 0
+            ? Math.Clamp(_settings.ExportThreads, 1, MaxThreads)
+            : defThreads;
+
+        UpdateFiltersSummary();
+        ProgressPercent = 0;
+        ProgressText = $"0 / {source.Pages.Count}";
+        StatusMessage = null;
+        IsExporting = false;
+        IsOpen = true;
+    }
+
+    private void UpdateFiltersSummary()
+    {
+        FiltersSummary = _loc.Translate("export.filters",
+            ("brightness", _filters.Brightness),
+            ("contrast", _filters.Contrast),
+            ("sharp", _filters.Sharp),
+            ("autoLevels", _loc[_filters.AutoLevels ? "common.yes" : "common.no"]));
+    }
+
+    partial void OnFormatIndexChanged(int value)
+    {
+        string fmt = value == 1 ? "png" : "webp";
+        Quality = value == 1 ? 80 : 78;
+        _settings.ExportFormat = fmt;
+        _settings.ExportQuality = Quality;
+        _settingsRepo.Set(nameof(AppSettings.ExportFormat), fmt);
+        _settingsRepo.Set(nameof(AppSettings.ExportQuality), Quality);
+    }
+
+    partial void OnQualityChanged(int value)
+    {
+        _settings.ExportQuality = value;
+        _settingsRepo.Set(nameof(AppSettings.ExportQuality), value);
+    }
+
+    partial void OnScaleModeIndexChanged(int value)
+    {
+        string mode = value switch
+        {
+            1 => "percent",
+            2 => "maxWidth",
+            3 => "maxHeight",
+            _ => "original"
+        };
+        ScaleValue = value switch
+        {
+            1 => 75,
+            2 => 1600,
+            3 => 2160,
+            _ => ScaleValue
+        };
+
+        _settings.ExportScaleMode = mode;
+        _settingsRepo.Set(nameof(AppSettings.ExportScaleMode), mode);
+        OnPropertyChanged(nameof(ShowScaleValue));
+        OnPropertyChanged(nameof(ScaleLabel));
+        OnPropertyChanged(nameof(ScaleUnit));
+        OnPropertyChanged(nameof(ScaleMin));
+        OnPropertyChanged(nameof(ScaleMax));
+        OnPropertyChanged(nameof(ScaleStep));
+    }
+
+    partial void OnScaleValueChanged(int value)
+    {
+        _settings.ExportScaleValue = value;
+        _settingsRepo.Set(nameof(AppSettings.ExportScaleValue), value);
+    }
+
+    partial void OnThreadsChanged(int value)
+    {
+        _settings.ExportThreads = value;
+        _settingsRepo.Set(nameof(AppSettings.ExportThreads), value);
+    }
+
+    [RelayCommand]
+    private async Task StartExportAsync()
+    {
+        if (IsExporting || _source is null || _source.Pages.Count == 0 || RequestSaveFilePathAsync is null)
+            return;
+
+        string? outPath = await RequestSaveFilePathAsync(_defaultFileName);
+        if (string.IsNullOrWhiteSpace(outPath)) return;
+
+        IsExporting = true;
+        StatusMessage = null;
+        ProgressPercent = 0;
+        ProgressText = $"0 / {_source.Pages.Count} (0%)";
+
+        _cts = new CancellationTokenSource();
+        var options = new ExportOptions
+        {
+            OutputPath = outPath,
+            Format = FormatIndex == 1 ? "png" : "webp",
+            Quality = Quality,
+            ScaleMode = ScaleModeIndex switch
+            {
+                1 => "percent",
+                2 => "maxWidth",
+                3 => "maxHeight",
+                _ => "original"
+            },
+            ScaleValue = ScaleValue,
+            Threads = Threads,
+            Filters = _filters.Clone()
+        };
+
+        var progress = new Progress<(int Current, int Total)>(p =>
+        {
+            double pct = p.Total > 0 ? Math.Round(p.Current * 100.0 / p.Total) : 0;
+            ProgressPercent = pct;
+            ProgressText = $"{p.Current} / {p.Total} ({pct:0}%)";
+        });
+
+        try
+        {
+            await _exportService.ExportAsync(_source, options, progress, _cts.Token);
+            IsExporting = false;
+            IsOpen = false;
+            ShowNotification?.Invoke(_loc.Translate("export.done", ("path", outPath)));
+        }
+        catch (OperationCanceledException)
+        {
+            IsExporting = false;
+            ProgressPercent = 0;
+            StatusMessage = _loc["err.exportCancelled"];
+        }
+        catch (Exception ex)
+        {
+            IsExporting = false;
+            StatusMessage = _loc.Translate("err.export", ("error", ex.Message));
+        }
+        finally
+        {
+            _cts?.Dispose();
+            _cts = null;
+        }
+    }
+
+    [RelayCommand]
+    private void CancelOrClose()
+    {
+        if (IsExporting)
+        {
+            _cts?.Cancel();
+        }
+        else
+        {
+            IsOpen = false;
+        }
+    }
+}

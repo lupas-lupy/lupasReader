@@ -1,0 +1,444 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LupasReader.ViewModels"
+             xmlns:ctrl="using:LupasReader.Controls"
+             x:Class="LupasReader.Views.ReaderView"
+             x:DataType="vm:ReaderViewModel"
+             Background="{DynamicResource BgPrimaryBrush}">
+
+  <Grid RowDefinitions="Auto,*,Auto">
+    <!-- TOOLBAR SUPERIOR -->
+    <Border x:Name="TopToolbar"
+            Grid.Row="0"
+            ZIndex="30"
+            Background="{DynamicResource BgToolbarBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}"
+            BorderThickness="0,0,0,1"
+            Padding="10,5">
+      <Border.Transitions>
+        <Transitions>
+          <DoubleTransition Property="Opacity" Duration="0:0:0.15" />
+        </Transitions>
+      </Border.Transitions>
+      <Grid ColumnDefinitions="*,Auto,*">
+        <!-- Centro: Ajuste, Vista, Opciones rápidas, Zoom -->
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
+          <!-- Ajuste -->
+          <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="7" Padding="3">
+            <StackPanel Orientation="Horizontal" Spacing="2">
+              <Button Classes="tb-icon" Classes.active="{Binding IsFitWidth}"
+                      Command="{Binding SetFitModeCommand}" CommandParameter="FitWidth"
+                      ToolTip.Tip="{Binding Loc[toolbar.fitWidth]}" Content="↔" />
+              <Button Classes="tb-icon" Classes.active="{Binding IsFitHeight}"
+                      Command="{Binding SetFitModeCommand}" CommandParameter="FitHeight"
+                      ToolTip.Tip="{Binding Loc[toolbar.fitHeight]}" Content="↕" />
+              <Button Classes="tb-icon" Classes.active="{Binding IsFitOriginal}"
+                      Command="{Binding SetFitModeCommand}" CommandParameter="Original"
+                      ToolTip.Tip="{Binding Loc[toolbar.fitOriginal]}" Content="1:1" />
+            </StackPanel>
+          </Border>
+
+          <!-- Modo de vista -->
+          <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="7" Padding="3">
+            <StackPanel Orientation="Horizontal" Spacing="2">
+              <Button Classes="tb-icon" Classes.active="{Binding IsSingleMode}"
+                      Command="{Binding SetViewModeCommand}" CommandParameter="Single"
+                      ToolTip.Tip="{Binding Loc[toolbar.viewSingle]}" Content="▭" />
+              <Button Classes="tb-icon" Classes.active="{Binding IsDoubleMode}"
+                      Command="{Binding SetViewModeCommand}" CommandParameter="Double"
+                      ToolTip.Tip="{Binding Loc[toolbar.viewDouble]}" Content="▭▭" />
+              <Button Classes="tb-icon" Classes.active="{Binding IsWebtoonMode}"
+                      Command="{Binding SetViewModeCommand}" CommandParameter="Webtoon"
+                      ToolTip.Tip="{Binding Loc[toolbar.viewWebtoon]}" Content="≡" />
+            </StackPanel>
+          </Border>
+
+          <!-- Opciones rápidas -->
+          <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="7" Padding="3">
+            <StackPanel Orientation="Horizontal" Spacing="2">
+              <Button Classes="tb-icon" Classes.active="{Binding MangaMode}"
+                      Command="{Binding ToggleMangaCommand}"
+                      ToolTip.Tip="{Binding Loc[toolbar.manga]}" Content="マ" />
+              <Button Classes="tb-icon" Classes.active="{Binding ThumbsVisible}"
+                      Command="{Binding ToggleThumbsCommand}"
+                      ToolTip.Tip="{Binding Loc[toolbar.thumbs]}" Content="⊞" />
+              <Button Classes="tb-icon" Classes.active="{Binding AutoLevels}"
+                      Command="{Binding ToggleAutoLevelsCommand}"
+                      ToolTip.Tip="{Binding Loc[toolbar.autoLevels]}" Content="◑" />
+              <Button Classes="tb-icon" Classes.active="{Binding AutoCrop}"
+                      Command="{Binding ToggleAutoCropCommand}"
+                      ToolTip.Tip="{Binding Loc[toolbar.autoCrop]}" Content="✂" />
+            </StackPanel>
+          </Border>
+
+          <!-- Zoom -->
+          <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="7" Padding="3">
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <Button Classes="tb-icon" Command="{Binding ZoomOutCommand}"
+                      ToolTip.Tip="{Binding Loc[toolbar.zoomOut]}" Content="−" />
+              <TextBlock Text="{Binding ZoomLabel}" MinWidth="44" TextAlignment="Center"
+                         VerticalAlignment="Center" FontSize="12"
+                         Foreground="{DynamicResource TextSecondaryBrush}" />
+              <Button Classes="tb-icon" Command="{Binding ZoomInCommand}"
+                      ToolTip.Tip="{Binding Loc[toolbar.zoomIn]}" Content="+" />
+            </StackPanel>
+          </Border>
+
+          <!-- Efectos del cómic actual -->
+          <Button Classes="tb-icon" Classes.active="{Binding IsEffectsOpen}"
+                  Command="{Binding ToggleEffectsCommand}"
+                  ToolTip.Tip="{Binding Loc[toolbar.effects]}" Content="🎨" />
+        </StackPanel>
+
+        <!-- Derecha: Info imagen + Exportar + Nocturno + Rotar + Ajustes + Ayuda + Fullscreen -->
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <TextBlock Text="{Binding ImageInfoText}"
+                     ToolTip.Tip="{Binding Loc[toolbar.imageInfo]}"
+                     Foreground="{DynamicResource TextSecondaryBrush}"
+                     FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" />
+          <Button Classes="tb-icon" Command="{Binding RequestExportCommand}"
+                  ToolTip.Tip="{Binding Loc[toolbar.export]}" Content="💾" />
+          <Button Classes="tb-icon" Classes.active="{Binding NightFilter}"
+                  Click="NightBtn_Click"
+                  ToolTip.Tip="{Binding Loc[toolbar.night]}" Content="🌙" />
+          <Button Classes="tb-icon" Command="{Binding Rotate90Command}"
+                  ToolTip.Tip="{Binding Loc[toolbar.rotate]}" Content="↻" />
+          <Button Classes="tb-icon" Command="{Binding RequestSettingsCommand}"
+                  ToolTip.Tip="{Binding Loc[settings.tooltip]}" Content="⚙" />
+          <Button Classes="tb-icon" Command="{Binding RequestHelpCommand}"
+                  ToolTip.Tip="{Binding Loc[help.tooltip]}" Content="?" />
+          <Button Classes="tb-icon" Command="{Binding RequestFullscreenCommand}"
+                  ToolTip.Tip="{Binding Loc[toolbar.fullscreen]}" Content="⛶" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- ÁREA PRINCIPAL: MINIATURAS + VISOR -->
+    <Grid x:Name="MainReaderArea" Grid.Row="1" ColumnDefinitions="Auto,Auto,*">
+      <!-- PANEL DE MINIATURAS -->
+      <Border x:Name="ThumbsPanel"
+              Grid.Column="0"
+              IsVisible="{Binding ThumbsVisible}"
+              Width="{Binding ThumbPanelWidth}"
+              MaxWidth="1040"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}"
+              BorderThickness="0,0,1,0">
+        <Grid RowDefinitions="Auto,Auto,*">
+          <Border Grid.Row="0" Padding="10,8" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[thumbs.header]}" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="tb-icon" Command="{Binding ToggleThumbsCommand}" Content="✕" />
+              </Grid>
+              <ComboBox SelectedIndex="{Binding ThumbSizeIndex}"
+                        ToolTip.Tip="{Binding Loc[thumbs.size]}"
+                        HorizontalAlignment="Stretch" FontSize="12">
+                <ComboBoxItem Content="{Binding Loc[thumbs.small]}" />
+                <ComboBoxItem Content="{Binding Loc[thumbs.normal]}" />
+                <ComboBoxItem Content="{Binding Loc[thumbs.large]}" />
+              </ComboBox>
+            </StackPanel>
+          </Border>
+
+          <!-- Capítulos -->
+          <ScrollViewer Grid.Row="1" MaxHeight="150" IsVisible="{Binding HasMultipleChapters}">
+            <ItemsControl ItemsSource="{Binding Chapters}" Margin="6,4">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ChapterItemViewModel">
+                  <Button Classes="tb-icon" Classes.active="{Binding IsActive}"
+                          HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                          Click="ChapterBtn_Click"
+                          Content="{Binding DisplayName}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+
+          <!-- Grid de miniaturas -->
+          <ScrollViewer x:Name="ThumbsScroll" Grid.Row="2" Padding="6"
+                        HorizontalScrollBarVisibility="Disabled"
+                        Focusable="True"
+                        PointerPressed="ThumbsScroll_PointerPressed"
+                        KeyDown="ThumbsScroll_KeyDown">
+            <ItemsControl ItemsSource="{Binding Thumbnails}" HorizontalAlignment="Center">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ThumbnailItemViewModel">
+                  <Border Classes="thumb-card" Classes.active="{Binding IsActive}"
+                          Margin="4" CornerRadius="6" Padding="3" Cursor="Hand"
+                          Background="{DynamicResource BgSecondaryBrush}"
+                          BorderThickness="2"
+                          PointerPressed="Thumb_PointerPressed"
+                          EffectiveViewportChanged="Thumb_ViewportChanged">
+                    <StackPanel Spacing="3">
+                      <Border Width="{Binding $parent[UserControl].((vm:ReaderViewModel)DataContext).ThumbWidth}"
+                              Height="{Binding $parent[UserControl].((vm:ReaderViewModel)DataContext).ThumbHeight}"
+                              CornerRadius="4" ClipToBounds="True"
+                              Background="{DynamicResource BgPrimaryBrush}">
+                        <Image Source="{Binding ThumbnailBitmap}" Stretch="Uniform" />
+                      </Border>
+                      <TextBlock Text="{Binding DisplayNumber}" FontSize="11" HorizontalAlignment="Center"
+                                 Foreground="{DynamicResource TextSecondaryBrush}" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+
+      <!-- TIRADOR REDIMENSIONABLE HORIZONTAL -->
+      <Border Grid.Column="1"
+              IsVisible="{Binding ThumbsVisible}"
+              Width="5"
+              Background="{DynamicResource BorderSubtleBrush}"
+              Cursor="SizeWestEast"
+              PointerPressed="ThumbSplitter_PointerPressed"
+              PointerMoved="ThumbSplitter_PointerMoved"
+              PointerReleased="ThumbSplitter_PointerReleased" />
+
+      <!-- VISOR PRINCIPAL -->
+      <Panel Grid.Column="2">
+        <!-- Modo Simple / Doble (SkiaSharp GPU) -->
+        <ctrl:ComicCanvasControl x:Name="CanvasControl"
+                                 Focusable="True"
+                                 IsVisible="{Binding !IsWebtoonMode}"
+                                 LeftBitmap="{Binding LeftBitmap}"
+                                 RightBitmap="{Binding RightBitmap}"
+                                 FitMode="{Binding FitMode}"
+                                 ZoomFactor="{Binding ZoomFactor}"
+                                 Rotation="{Binding Rotation}"
+                                 Brightness="{Binding Brightness}"
+                                 Contrast="{Binding Contrast}"
+                                 Sharp="{Binding Sharp}"
+                                 ReaderBgColor="{Binding ReaderBgColor}"
+                                 MagnifierActive="{Binding MagnifierActive}"
+                                 MagnifierSize="{Binding MagnifierSize}"
+                                 MagnifierZoom="{Binding MagnifierZoom}" />
+
+        <!-- Modo Webtoon (scroll vertical continuo) -->
+        <ScrollViewer x:Name="WebtoonScroll"
+                      IsVisible="{Binding IsWebtoonMode}"
+                      Background="{DynamicResource ReaderBgDefaultBrush}">
+          <ItemsControl ItemsSource="{Binding WebtoonPages}" HorizontalAlignment="Stretch" Margin="0,8">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:WebtoonPageViewModel">
+                <Border MinHeight="400" HorizontalAlignment="Stretch" Margin="0,0,0,4"
+                        EffectiveViewportChanged="WebtoonPage_ViewportChanged">
+                  <Image Source="{Binding PageBitmap}" HorizontalAlignment="Center"
+                         Stretch="Uniform" MaxWidth="1100" />
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+
+        <!-- HUD / Toast temporal -->
+        <Border IsVisible="{Binding IsHudVisible}"
+                IsHitTestVisible="False"
+                Background="#CC12121a"
+                BorderBrush="{DynamicResource AccentBrush}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="16,8"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="0,18,0,0">
+          <TextBlock Text="{Binding HudMessage}" Foreground="#ffffff" FontSize="14" FontWeight="SemiBold" />
+        </Border>
+      </Panel>
+    </Grid>
+
+    <!-- BARRA INFERIOR -->
+    <Border x:Name="BottomBar"
+            Grid.Row="2"
+            ZIndex="30"
+            Background="{DynamicResource BgToolbarBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}"
+            BorderThickness="0,1,0,0"
+            Padding="12,6">
+      <Border.Transitions>
+        <Transitions>
+          <DoubleTransition Property="Opacity" Duration="0:0:0.15" />
+        </Transitions>
+      </Border.Transitions>
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2" Margin="0,0,10,0">
+          <Button Classes="tb-icon" Command="{Binding FirstPageCommand}"
+                  ToolTip.Tip="{Binding Loc[nav.first]}" Content="⏮" />
+          <Button Classes="tb-icon" Command="{Binding PrevPageCommand}"
+                  ToolTip.Tip="{Binding Loc[nav.prev]}" Content="◀" />
+          <Button Classes="tb-icon" Command="{Binding NextPageCommand}"
+                  ToolTip.Tip="{Binding Loc[nav.next]}" Content="▶" />
+          <Button Classes="tb-icon" Command="{Binding LastPageCommand}"
+                  ToolTip.Tip="{Binding Loc[nav.last]}" Content="⏭" />
+        </StackPanel>
+
+        <!-- Track de progreso clicable y arrastrable -->
+        <Grid x:Name="ProgressTrack" Grid.Column="1" Height="24" VerticalAlignment="Center" Cursor="Hand"
+              Background="Transparent"
+              PointerPressed="ProgressTrack_PointerPressed"
+              PointerMoved="ProgressTrack_PointerMoved"
+              PointerReleased="ProgressTrack_PointerReleased"
+              PointerExited="ProgressTrack_PointerExited"
+              PointerCaptureLost="ProgressTrack_PointerCaptureLost">
+          <ProgressBar x:Name="ProgressBarControl"
+                       Value="{Binding ProgressPercent}" Minimum="0" Maximum="100"
+                       MinWidth="0" HorizontalAlignment="Stretch"
+                       Height="6" CornerRadius="3"
+                       Foreground="{DynamicResource AccentBrush}"
+                       Background="{DynamicResource ProgressBgBrush}"
+                       VerticalAlignment="Center" />
+          <Ellipse x:Name="ProgressThumb"
+                   Width="14" Height="14"
+                   Fill="{DynamicResource AccentLightBrush}"
+                   Stroke="#ffffff" StrokeThickness="1.5"
+                   HorizontalAlignment="Left" VerticalAlignment="Center"
+                   IsHitTestVisible="False" IsVisible="False">
+            <Ellipse.RenderTransform>
+              <TranslateTransform X="0" />
+            </Ellipse.RenderTransform>
+          </Ellipse>
+        </Grid>
+
+        <!-- Caja de página actual / total -->
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" Margin="12,0,0,0" VerticalAlignment="Center">
+          <TextBox x:Name="PageInputBox"
+                   Text="{Binding PageInputText}"
+                   Width="52" Padding="4,2" TextAlignment="Center"
+                   KeyDown="PageInputBox_KeyDown" />
+          <TextBlock Text="/" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+          <TextBlock Text="{Binding TotalPages}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- PANEL FLOTANTE NO MODAL: EFECTOS DEL CÓMIC ACTUAL -->
+    <Panel Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding IsEffectsOpen}" ZIndex="40">
+      <Border Background="Transparent" PointerPressed="EffectsBackdrop_PointerPressed" />
+      <Border Width="340"
+              HorizontalAlignment="Right"
+              VerticalAlignment="Top"
+              Margin="0,50,14,0"
+              Padding="18"
+              CornerRadius="12"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}"
+              BorderThickness="1">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="{Binding Loc[settings.secComicImage]}" FontWeight="Bold" FontSize="14.5"
+                       Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CloseEffectsCommand}" Content="✕" />
+          </Grid>
+
+          <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+            <TextBlock Text="{Binding Loc[image.autoLevels]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoLevels}" OnContent="" OffContent="" />
+          </Grid>
+
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="{Binding Loc[image.autoCrop]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoCrop}" OnContent="" OffContent="" />
+          </Grid>
+
+          <StackPanel Spacing="0">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[image.brightness]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <TextBlock Grid.Column="1" Text="{Binding Brightness}" FontSize="13" />
+            </Grid>
+            <Grid ColumnDefinitions="*,Auto">
+              <Slider Classes="compact-slider" Minimum="0" Maximum="200" Value="{Binding Brightness}" />
+              <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                      Command="{Binding ResetEffectSliderCommand}" CommandParameter="Brightness" ToolTip.Tip="100" />
+            </Grid>
+          </StackPanel>
+
+          <StackPanel Spacing="0">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[image.contrast]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <TextBlock Grid.Column="1" Text="{Binding Contrast}" FontSize="13" />
+            </Grid>
+            <Grid ColumnDefinitions="*,Auto">
+              <Slider Classes="compact-slider" Minimum="0" Maximum="200" Value="{Binding Contrast}" />
+              <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                      Command="{Binding ResetEffectSliderCommand}" CommandParameter="Contrast" ToolTip.Tip="100" />
+            </Grid>
+          </StackPanel>
+
+          <StackPanel Spacing="0">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[image.sharp]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <TextBlock Grid.Column="1" Text="{Binding Sharp}" FontSize="13" />
+            </Grid>
+            <Grid ColumnDefinitions="*,Auto">
+              <Slider Classes="compact-slider" Minimum="0" Maximum="10" Value="{Binding Sharp}" />
+              <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                      Command="{Binding ResetEffectSliderCommand}" CommandParameter="Sharp" ToolTip.Tip="0" />
+            </Grid>
+          </StackPanel>
+
+          <StackPanel Spacing="3">
+            <TextBlock Text="{Binding Loc[image.readerBg]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <ComboBox Classes="setting-field" SelectedIndex="{Binding ComicReaderBgIndex}" HorizontalAlignment="Stretch">
+              <ComboBoxItem Content="{Binding Loc[bg.default]}" />
+              <ComboBoxItem Content="{Binding Loc[bg.black]}" />
+              <ComboBoxItem Content="{Binding Loc[bg.gray]}" />
+              <ComboBoxItem Content="{Binding Loc[bg.white]}" />
+              <ComboBoxItem Content="{Binding Loc[bg.cream]}" />
+              <ComboBoxItem Content="{Binding Loc[bg.custom]}" />
+            </ComboBox>
+            <ctrl:ColorSwatchButton SelectedColor="{Binding ComicReaderBgColor, Mode=TwoWay}"
+                                    IsVisible="{Binding IsComicReaderBgCustom}"
+                                    Margin="0,0,0,4"
+                                    ToolTip.Tip="{Binding Loc[settings.pickColor]}" />
+          </StackPanel>
+
+          <Button Classes="secondary-btn" Command="{Binding ResetComicEffectsCommand}"
+                  Content="{Binding Loc[image.resetDefaults]}"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Margin="0,4,0,0" />
+        </StackPanel>
+      </Border>
+    </Panel>
+
+    <!-- TOOLTIP FLOTANTE AL ARRASTRAR / PASAR SOBRE LA BARRA DE PROGRESO -->
+    <Border x:Name="ScrubTooltip"
+            Grid.Row="0" Grid.RowSpan="3"
+            HorizontalAlignment="Left" VerticalAlignment="Bottom"
+            Margin="0,0,0,46"
+            MinWidth="68"
+            Background="{DynamicResource BgPanelBrush}"
+            BorderBrush="{DynamicResource AccentBrush}"
+            BorderThickness="1"
+            CornerRadius="6"
+            Padding="10,5"
+            IsHitTestVisible="False"
+            IsVisible="False"
+            ZIndex="50">
+      <Border.RenderTransform>
+        <TranslateTransform X="0" />
+      </Border.RenderTransform>
+      <StackPanel Spacing="1">
+        <TextBlock x:Name="ScrubPageText"
+                   FontSize="12" FontWeight="SemiBold"
+                   TextWrapping="NoWrap"
+                   Foreground="{DynamicResource TextPrimaryBrush}"
+                   HorizontalAlignment="Center" />
+        <TextBlock x:Name="ScrubChapterText"
+                   FontSize="11"
+                   Foreground="{DynamicResource TextSecondaryBrush}"
+                   HorizontalAlignment="Center"
+                   MaxWidth="240"
+                   TextTrimming="CharacterEllipsis"
+                   IsVisible="False" />
+      </StackPanel>
+    </Border>
+  </Grid>
+</UserControl>

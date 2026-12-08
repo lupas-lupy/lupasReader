@@ -1,0 +1,95 @@
+using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Markup.Xaml;
+using Avalonia.Styling;
+using LupasReader.Data;
+using LupasReader.Models;
+using LupasReader.Services;
+using LupasReader.Services.Sources;
+using LupasReader.ViewModels;
+using LupasReader.Views;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace LupasReader;
+
+public partial class App : Application
+{
+    public IServiceProvider? Services { get; private set; }
+
+    public override void Initialize()
+    {
+        AvaloniaXamlLoader.Load(this);
+    }
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        var sc = new ServiceCollection();
+        ConfigureServices(sc);
+        Services = sc.BuildServiceProvider();
+
+        var settings = Services.GetRequiredService<AppSettings>();
+        ApplyTheme(settings.Theme);
+
+        var thumbCacheRepo = Services.GetRequiredService<ThumbnailCacheRepository>();
+        _ = Task.Run(() =>
+        {
+            try { thumbCacheRepo.PurgeOrphansNotInLibrary(); }
+            catch { }
+        });
+
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            string? initialFile = ResolveInitialFileArg(desktop.Args);
+            var vm = Services.GetRequiredService<MainWindowViewModel>();
+            vm.ThemeApplyRequested += ApplyTheme;
+
+            var win = new MainWindow(vm, settings);
+            desktop.MainWindow = win;
+            desktop.ShutdownRequested += (_, _) => vm.SaveAllOnShutdown();
+
+            _ = vm.InitializeSessionAsync(initialFile);
+        }
+
+        base.OnFrameworkInitializationCompleted();
+    }
+
+    public void ApplyTheme(string theme)
+    {
+        RequestedThemeVariant = string.Equals(theme, "light", StringComparison.OrdinalIgnoreCase)
+            ? ThemeVariant.Light
+            : ThemeVariant.Dark;
+    }
+
+    private static string? ResolveInitialFileArg(string[]? args)
+    {
+        if (args is null || args.Length != 1) return null;
+        try
+        {
+            var full = Path.GetFullPath(args[0]);
+            if ((File.Exists(full) && ComicSourceHelpers.IsSupportedComicFile(full)) || Directory.Exists(full))
+                return full;
+        }
+        catch { }
+        return null;
+    }
+
+    private static void ConfigureServices(IServiceCollection services)
+    {
+        services.AddSingleton<AppDatabase>();
+        services.AddSingleton<SettingsRepository>();
+        services.AddSingleton<LibraryRepository>();
+        services.AddSingleton<ThumbnailCacheRepository>();
+        services.AddSingleton<SessionRepository>();
+        services.AddSingleton(sp => sp.GetRequiredService<SettingsRepository>().Load());
+
+        services.AddSingleton<LocalizationService>();
+        services.AddSingleton<ImageProcessingService>();
+        services.AddSingleton<CbzExportService>();
+
+        services.AddSingleton<LibraryViewModel>();
+        services.AddSingleton<SettingsViewModel>();
+        services.AddSingleton<HelpDialogViewModel>();
+        services.AddSingleton<ExportDialogViewModel>();
+        services.AddSingleton<MainWindowViewModel>();
+    }
+}

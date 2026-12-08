@@ -1,0 +1,69 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="LupasReader.App"
+             RequestedThemeVariant="Dark">
+
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="BgPrimaryBrush" Color="#12121a" />
+          <SolidColorBrush x:Key="BgSecondaryBrush" Color="#1a1a2e" />
+          <SolidColorBrush x:Key="BgTertiaryBrush" Color="#22223b" />
+          <SolidColorBrush x:Key="BgPanelBrush" Color="#1e1e30" />
+          <SolidColorBrush x:Key="BgToolbarBrush" Color="#16162a" />
+          <SolidColorBrush x:Key="BgHoverBrush" Color="#2a2a44" />
+          <SolidColorBrush x:Key="BgActiveBrush" Color="#3a3a5c" />
+          <SolidColorBrush x:Key="BgCardBrush" Color="#1e1e30" />
+          <SolidColorBrush x:Key="BgInputBrush" Color="#252540" />
+
+          <SolidColorBrush x:Key="AccentBrush" Color="#7c5cbf" />
+          <SolidColorBrush x:Key="AccentLightBrush" Color="#9d7dd9" />
+          <SolidColorBrush x:Key="AccentDarkBrush" Color="#5a3f9e" />
+
+          <SolidColorBrush x:Key="TextPrimaryBrush" Color="#e8e8f0" />
+          <SolidColorBrush x:Key="TextSecondaryBrush" Color="#9898b8" />
+          <SolidColorBrush x:Key="TextMutedBrush" Color="#5a5a7a" />
+
+          <SolidColorBrush x:Key="BorderSubtleBrush" Color="#14FFFFFF" />
+          <SolidColorBrush x:Key="ReaderBgDefaultBrush" Color="#0d0d16" />
+          <SolidColorBrush x:Key="ProgressBgBrush" Color="#2a2a44" />
+          <SolidColorBrush x:Key="TitlebarBgBrush" Color="#0f0f1e" />
+          <SolidColorBrush x:Key="TitlebarTextBrush" Color="#c0c0d8" />
+        </ResourceDictionary>
+
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="BgPrimaryBrush" Color="#f5f5fa" />
+          <SolidColorBrush x:Key="BgSecondaryBrush" Color="#eeeef5" />
+          <SolidColorBrush x:Key="BgTertiaryBrush" Color="#e4e4ee" />
+          <SolidColorBrush x:Key="BgPanelBrush" Color="#f0f0f8" />
+          <SolidColorBrush x:Key="BgToolbarBrush" Color="#e8e8f2" />
+          <SolidColorBrush x:Key="BgHoverBrush" Color="#d8d8ea" />
+          <SolidColorBrush x:Key="BgActiveBrush" Color="#c8c8e0" />
+          <SolidColorBrush x:Key="BgCardBrush" Color="#ffffff" />
+          <SolidColorBrush x:Key="BgInputBrush" Color="#ffffff" />
+
+          <SolidColorBrush x:Key="AccentBrush" Color="#6b48b8" />
+          <SolidColorBrush x:Key="AccentLightBrush" Color="#8060d0" />
+          <SolidColorBrush x:Key="AccentDarkBrush" Color="#4f30a0" />
+
+          <SolidColorBrush x:Key="TextPrimaryBrush" Color="#1a1a2e" />
+          <SolidColorBrush x:Key="TextSecondaryBrush" Color="#4a4a6a" />
+          <SolidColorBrush x:Key="TextMutedBrush" Color="#8888aa" />
+
+          <SolidColorBrush x:Key="BorderSubtleBrush" Color="#1A000000" />
+          <SolidColorBrush x:Key="ReaderBgDefaultBrush" Color="#d0d0d8" />
+          <SolidColorBrush x:Key="ProgressBgBrush" Color="#d0d0e0" />
+          <SolidColorBrush x:Key="TitlebarBgBrush" Color="#e0e0ee" />
+          <SolidColorBrush x:Key="TitlebarTextBrush" Color="#2a2a4a" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+
+  <Application.Styles>
+    <FluentTheme />
+    <StyleInclude Source="avares://Avalonia.Controls.ColorPicker/Themes/Fluent/Fluent.xaml" />
+    <StyleInclude Source="avares://LupasReader/Styles/AppStyles.axaml" />
+  </Application.Styles>
+</Application>

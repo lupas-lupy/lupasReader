@@ -1,0 +1,198 @@
+using System.Globalization;
+using LupasReader.Models;
+using Microsoft.Data.Sqlite;
+
+namespace LupasReader.Data;
+
+public sealed class SettingsRepository
+{
+    private readonly AppDatabase _db;
+    private readonly object _lock = new();
+
+    public SettingsRepository(AppDatabase db)
+    {
+        _db = db;
+    }
+
+    public AppSettings Load()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT Key, Value FROM Settings;";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                map[reader.GetString(0)] = reader.GetString(1);
+            }
+        }
+
+        var s = new AppSettings();
+        if (map.TryGetValue(nameof(AppSettings.Language), out var v)) s.Language = v;
+        if (map.TryGetValue(nameof(AppSettings.Theme), out v)) s.Theme = v;
+        if (map.TryGetValue(nameof(AppSettings.ReaderBg), out v)) s.ReaderBg = v;
+        if (map.TryGetValue(nameof(AppSettings.ViewMode), out v) && Enum.TryParse<ViewMode>(v, true, out var vm)) s.ViewMode = vm;
+        if (map.TryGetValue(nameof(AppSettings.FitMode), out v) && Enum.TryParse<FitMode>(v, true, out var fm)) s.FitMode = fm;
+        if (map.TryGetValue(nameof(AppSettings.MangaMode), out v) && bool.TryParse(v, out var b)) s.MangaMode = b;
+        if (map.TryGetValue(nameof(AppSettings.DoubleCoverOffset), out v) && bool.TryParse(v, out b)) s.DoubleCoverOffset = b;
+        if (map.TryGetValue(nameof(AppSettings.NightFilter), out v) && bool.TryParse(v, out b)) s.NightFilter = b;
+        if (map.TryGetValue(nameof(AppSettings.NightFilterIntensity), out v) && int.TryParse(v, out var i)) s.NightFilterIntensity = Math.Clamp(i, 5, 80);
+
+        if (map.TryGetValue(nameof(AppSettings.Brightness), out v) && int.TryParse(v, out i)) s.Brightness = Math.Clamp(i, 0, 200);
+        if (map.TryGetValue(nameof(AppSettings.Contrast), out v) && int.TryParse(v, out i)) s.Contrast = Math.Clamp(i, 0, 200);
+        if (map.TryGetValue(nameof(AppSettings.Sharp), out v) && int.TryParse(v, out i)) s.Sharp = Math.Clamp(i, 0, 10);
+        if (map.TryGetValue(nameof(AppSettings.AutoLevels), out v) && bool.TryParse(v, out b)) s.AutoLevels = b;
+        if (map.TryGetValue(nameof(AppSettings.AutoCrop), out v) && bool.TryParse(v, out b)) s.AutoCrop = b;
+        if (map.TryGetValue(nameof(AppSettings.Rotation), out v) && int.TryParse(v, out i)) s.Rotation = ((i % 360) + 360) % 360;
+
+        if (map.TryGetValue(nameof(AppSettings.PrecachePages), out v) && int.TryParse(v, out i)) s.PrecachePages = Math.Clamp(i, 5, 200);
+        if (map.TryGetValue(nameof(AppSettings.EnableThumbnailCache), out v) && bool.TryParse(v, out b)) s.EnableThumbnailCache = b;
+        if (map.TryGetValue(nameof(AppSettings.ThumbnailCacheMinPages), out v) && int.TryParse(v, out i)) s.ThumbnailCacheMinPages = Math.Clamp(i, 1, 500);
+        if (map.TryGetValue(nameof(AppSettings.ThumbSize), out v) && Enum.TryParse<ThumbSizePreset>(v, true, out var ts)) s.ThumbSize = ts;
+        if (map.TryGetValue(nameof(AppSettings.ThumbPanelWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var tw)) s.ThumbPanelWidth = Math.Clamp(tw, 120, 1040);
+
+        if (map.TryGetValue(nameof(AppSettings.MagnifierSize), out v) && int.TryParse(v, out i)) s.MagnifierSize = Math.Clamp(i, 220, 660);
+        if (map.TryGetValue(nameof(AppSettings.MagnifierZoom), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)) s.MagnifierZoom = Math.Clamp(d, 1.5, 8.0);
+        if (map.TryGetValue(nameof(AppSettings.ContinuePrevious), out v) && Enum.TryParse<ContinueBehavior>(v, true, out var cb)) s.ContinuePrevious = cb;
+        if (map.TryGetValue(nameof(AppSettings.EndOfComicAction), out v) && Enum.TryParse<EndOfComicBehavior>(v, true, out var ecb)) s.EndOfComicAction = ecb;
+
+        if (map.TryGetValue(nameof(AppSettings.ExportFormat), out v)) s.ExportFormat = v == "png" ? "png" : "webp";
+        if (map.TryGetValue(nameof(AppSettings.ExportQuality), out v) && int.TryParse(v, out i)) s.ExportQuality = Math.Clamp(i, 1, 100);
+        if (map.TryGetValue(nameof(AppSettings.ExportScaleMode), out v)) s.ExportScaleMode = v;
+        if (map.TryGetValue(nameof(AppSettings.ExportScaleValue), out v) && int.TryParse(v, out i)) s.ExportScaleValue = i;
+        if (map.TryGetValue(nameof(AppSettings.ExportThreads), out v) && int.TryParse(v, out i)) s.ExportThreads = Math.Max(0, i);
+
+        if (map.TryGetValue(nameof(AppSettings.WindowWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.WindowWidth = Math.Max(900, d);
+        if (map.TryGetValue(nameof(AppSettings.WindowHeight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.WindowHeight = Math.Max(600, d);
+        if (map.TryGetValue(nameof(AppSettings.WindowX), out v) && int.TryParse(v, out i)) s.WindowX = i;
+        if (map.TryGetValue(nameof(AppSettings.WindowY), out v) && int.TryParse(v, out i)) s.WindowY = i;
+        if (map.TryGetValue(nameof(AppSettings.WindowMaximized), out v) && bool.TryParse(v, out b)) s.WindowMaximized = b;
+
+        if (map.TryGetValue(nameof(AppSettings.EpubReadingMode), out v) && Enum.TryParse<EpubReadingMode>(v, true, out var erm)) s.EpubReadingMode = erm;
+        if (map.TryGetValue(nameof(AppSettings.EpubTheme), out v) && Enum.TryParse<EpubTheme>(v, true, out var et)) s.EpubTheme = et;
+        if (map.TryGetValue(nameof(AppSettings.EpubFontFamily), out v) && Enum.TryParse<EpubFontFamily>(v, true, out var ef)) s.EpubFontFamily = ef;
+        if (map.TryGetValue(nameof(AppSettings.EpubFontKey), out v) && !string.IsNullOrWhiteSpace(v)) s.EpubFontKey = v;
+        if (map.TryGetValue(nameof(AppSettings.EpubJustify), out v) && bool.TryParse(v, out b)) s.EpubJustify = b;
+        if (map.TryGetValue(nameof(AppSettings.EpubCustomBg), out v) && !string.IsNullOrWhiteSpace(v)) s.EpubCustomBg = v;
+        if (map.TryGetValue(nameof(AppSettings.EpubCustomFg), out v) && !string.IsNullOrWhiteSpace(v)) s.EpubCustomFg = v;
+        if (map.TryGetValue(nameof(AppSettings.EpubFontSize), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubFontSize = Math.Clamp(d, 12, 36);
+        if (map.TryGetValue(nameof(AppSettings.EpubLineHeight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubLineHeight = Math.Clamp(d, 1.2, 2.4);
+        if (map.TryGetValue(nameof(AppSettings.EpubMaxWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMaxWidth = Math.Clamp(d, 480, 4000);
+        if (map.TryGetValue(nameof(AppSettings.EpubMarginTop), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginTop = Math.Clamp(d, 0, 140);
+        if (map.TryGetValue(nameof(AppSettings.EpubMarginBottom), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginBottom = Math.Clamp(d, 0, 140);
+        if (map.TryGetValue(nameof(AppSettings.EpubMarginLeft), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginLeft = Math.Clamp(d, 0, 180);
+        if (map.TryGetValue(nameof(AppSettings.EpubMarginRight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginRight = Math.Clamp(d, 0, 180);
+        if (map.TryGetValue(nameof(AppSettings.EpubTocWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubTocWidth = Math.Clamp(d, 180, 500);
+
+        return s;
+    }
+
+    public void Set(string key, object? value)
+    {
+        var str = value switch
+        {
+            null => "",
+            double d => d.ToString(CultureInfo.InvariantCulture),
+            float f => f.ToString(CultureInfo.InvariantCulture),
+            IFormattable fmt => fmt.ToString(null, CultureInfo.InvariantCulture),
+            _ => value.ToString() ?? ""
+        };
+
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO Settings (Key, Value) VALUES ($k, $v)
+                ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
+                """;
+            cmd.Parameters.AddWithValue("$k", key);
+            cmd.Parameters.AddWithValue("$v", str);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void SaveAll(AppSettings s)
+    {
+        var entries = new (string Key, object? Val)[]
+        {
+            (nameof(AppSettings.Language), s.Language),
+            (nameof(AppSettings.Theme), s.Theme),
+            (nameof(AppSettings.ReaderBg), s.ReaderBg),
+            (nameof(AppSettings.ViewMode), s.ViewMode),
+            (nameof(AppSettings.FitMode), s.FitMode),
+            (nameof(AppSettings.MangaMode), s.MangaMode),
+            (nameof(AppSettings.DoubleCoverOffset), s.DoubleCoverOffset),
+            (nameof(AppSettings.NightFilter), s.NightFilter),
+            (nameof(AppSettings.NightFilterIntensity), s.NightFilterIntensity),
+            (nameof(AppSettings.Brightness), s.Brightness),
+            (nameof(AppSettings.Contrast), s.Contrast),
+            (nameof(AppSettings.Sharp), s.Sharp),
+            (nameof(AppSettings.AutoLevels), s.AutoLevels),
+            (nameof(AppSettings.AutoCrop), s.AutoCrop),
+            (nameof(AppSettings.Rotation), s.Rotation),
+            (nameof(AppSettings.PrecachePages), s.PrecachePages),
+            (nameof(AppSettings.EnableThumbnailCache), s.EnableThumbnailCache),
+            (nameof(AppSettings.ThumbnailCacheMinPages), s.ThumbnailCacheMinPages),
+            (nameof(AppSettings.ThumbSize), s.ThumbSize),
+            (nameof(AppSettings.ThumbPanelWidth), s.ThumbPanelWidth),
+            (nameof(AppSettings.MagnifierSize), s.MagnifierSize),
+            (nameof(AppSettings.MagnifierZoom), s.MagnifierZoom),
+            (nameof(AppSettings.ContinuePrevious), s.ContinuePrevious),
+            (nameof(AppSettings.EndOfComicAction), s.EndOfComicAction),
+            (nameof(AppSettings.ExportFormat), s.ExportFormat),
+            (nameof(AppSettings.ExportQuality), s.ExportQuality),
+            (nameof(AppSettings.ExportScaleMode), s.ExportScaleMode),
+            (nameof(AppSettings.ExportScaleValue), s.ExportScaleValue),
+            (nameof(AppSettings.ExportThreads), s.ExportThreads),
+            (nameof(AppSettings.WindowWidth), s.WindowWidth),
+            (nameof(AppSettings.WindowHeight), s.WindowHeight),
+            (nameof(AppSettings.WindowX), s.WindowX),
+            (nameof(AppSettings.WindowY), s.WindowY),
+            (nameof(AppSettings.WindowMaximized), s.WindowMaximized),
+            (nameof(AppSettings.EpubReadingMode), s.EpubReadingMode),
+            (nameof(AppSettings.EpubTheme), s.EpubTheme),
+            (nameof(AppSettings.EpubFontFamily), s.EpubFontFamily),
+            (nameof(AppSettings.EpubFontKey), s.EpubFontKey),
+            (nameof(AppSettings.EpubJustify), s.EpubJustify),
+            (nameof(AppSettings.EpubCustomBg), s.EpubCustomBg),
+            (nameof(AppSettings.EpubCustomFg), s.EpubCustomFg),
+            (nameof(AppSettings.EpubFontSize), s.EpubFontSize),
+            (nameof(AppSettings.EpubLineHeight), s.EpubLineHeight),
+            (nameof(AppSettings.EpubMaxWidth), s.EpubMaxWidth),
+            (nameof(AppSettings.EpubMarginTop), s.EpubMarginTop),
+            (nameof(AppSettings.EpubMarginBottom), s.EpubMarginBottom),
+            (nameof(AppSettings.EpubMarginLeft), s.EpubMarginLeft),
+            (nameof(AppSettings.EpubMarginRight), s.EpubMarginRight),
+            (nameof(AppSettings.EpubTocWidth), s.EpubTocWidth),
+        };
+
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            using var tx = conn.BeginTransaction();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO Settings (Key, Value) VALUES ($k, $v)
+                ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
+                """;
+            var pK = cmd.Parameters.Add("$k", SqliteType.Text);
+            var pV = cmd.Parameters.Add("$v", SqliteType.Text);
+
+            foreach (var (k, v) in entries)
+            {
+                if (v is null) continue;
+                pK.Value = k;
+                pV.Value = v is IFormattable fmt
+                    ? fmt.ToString(null, CultureInfo.InvariantCulture)
+                    : v.ToString() ?? "";
+                cmd.ExecuteNonQuery();
+            }
+
+            tx.Commit();
+        }
+    }
+}

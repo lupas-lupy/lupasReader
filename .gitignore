@@ -1,0 +1,36 @@
+# Build & publish outputs
+bin/
+obj/
+publish/
+dist/
+out/
+artifacts/
+
+# Test results & coverage
+TestResults/
+coverage/
+*.trx
+*.coverage
+*.coveragexml
+
+# User-specific & IDE files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+
+# Local SQLite databases & logs
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.log
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini

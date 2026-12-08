@@ -1,0 +1,462 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using LupasReader.Models;
+using LupasReader.Services.Sources;
+using LupasReader.ViewModels;
+
+namespace LupasReader.Views;
+
+public partial class MainWindow : Window
+{
+    private readonly MainWindowViewModel _vm = null!;
+    private readonly AppSettings _settings = null!;
+    private WindowState _preFullscreenState = WindowState.Normal;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+    }
+
+    public MainWindow(MainWindowViewModel vm, AppSettings settings)
+    {
+        InitializeComponent();
+        _vm = vm;
+        _settings = settings;
+        DataContext = vm;
+
+        Width = Math.Max(900, settings.WindowWidth);
+        Height = Math.Max(600, settings.WindowHeight);
+        if (settings.WindowX.HasValue && settings.WindowY.HasValue)
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Position = new PixelPoint(settings.WindowX.Value, settings.WindowY.Value);
+        }
+        if (settings.WindowMaximized)
+            WindowState = WindowState.Maximized;
+
+        WireWindowEvents();
+    }
+
+    private void WireWindowEvents()
+    {
+        _vm.RequestOpenFilePathAsync = PickComicFileAsync;
+        _vm.RequestOpenFolderPathAsync = PickComicFolderAsync;
+        _vm.ExportVm.RequestSaveFilePathAsync = PickSaveCbzFileAsync;
+
+        _vm.MinimizeRequested += () => WindowState = WindowState.Minimized;
+        _vm.MaximizeRestoreRequested += ToggleMaximizeRestore;
+        _vm.CloseWindowRequested += Close;
+        _vm.FullscreenToggleRequested += ToggleFullscreen;
+
+        Closing += (_, _) =>
+        {
+            if (WindowState == WindowState.Normal)
+            {
+                _settings.WindowWidth = Width;
+                _settings.WindowHeight = Height;
+                _settings.WindowX = Position.X;
+                _settings.WindowY = Position.Y;
+            }
+            _settings.WindowMaximized = WindowState == WindowState.Maximized;
+            _vm.SaveAllOnShutdown();
+        };
+
+        Deactivated += (_, _) =>
+        {
+            if (_vm.ActiveTab?.Reader is { } reader)
+                reader.MagnifierActive = false;
+        };
+
+        AddHandler(DragDrop.DragOverEvent, OnDragOver);
+        AddHandler(DragDrop.DropEvent, OnDrop);
+
+        _vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MainWindowViewModel.IsAdjacentComicDialogOpen) && _vm.IsAdjacentComicDialogOpen)
+            {
+                Dispatcher.UIThread.Post(() => AdjacentContinueBtn.Focus(), DispatcherPriority.Input);
+            }
+        };
+    }
+
+    private void ToggleMaximizeRestore()
+    {
+        if (WindowState == WindowState.FullScreen)
+        {
+            WindowState = _preFullscreenState;
+            _vm.OnWindowFullscreenChanged(false);
+        }
+
+        WindowState = WindowState == WindowState.Maximized
+            ? WindowState.Normal
+            : WindowState.Maximized;
+    }
+
+    private void ToggleFullscreen()
+    {
+        if (WindowState == WindowState.FullScreen)
+        {
+            WindowState = _preFullscreenState;
+            _vm.OnWindowFullscreenChanged(false);
+        }
+        else
+        {
+            _preFullscreenState = WindowState == WindowState.Maximized ? WindowState.Maximized : WindowState.Normal;
+            WindowState = WindowState.FullScreen;
+            _vm.OnWindowFullscreenChanged(true);
+        }
+    }
+
+    private async Task<string?> PickComicFileAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = _vm.Loc["file.open"],
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType(_vm.Loc["dialog.filterComics"])
+                {
+                    Patterns = ["*.cbz", "*.cbr", "*.cb7", "*.zip", "*.rar", "*.7z", "*.pdf", "*.epub"]
+                },
+                FilePickerFileTypes.All
+            ]
+        });
+
+        return files.Count > 0 ? files[0].TryGetLocalPath() : null;
+    }
+
+    private async Task<string?> PickComicFolderAsync()
+    {
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = _vm.Loc["file.openFolder"],
+            AllowMultiple = false
+        });
+
+        return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
+    }
+
+    private async Task<string?> PickSaveCbzFileAsync(string defaultFileName)
+    {
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = _vm.Loc["toolbar.export"],
+            SuggestedFileName = defaultFileName,
+            DefaultExtension = "cbz",
+            FileTypeChoices =
+            [
+                new FilePickerFileType("Comic Book Archive (CBZ)") { Patterns = ["*.cbz"] }
+            ]
+        });
+
+        return file?.TryGetLocalPath();
+    }
+
+    private void Titlebar_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            BeginMoveDrag(e);
+    }
+
+    private void Titlebar_DoubleTapped(object? sender, TappedEventArgs e)
+    {
+        ToggleMaximizeRestore();
+    }
+
+    private void Tab_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is Border { DataContext: TabViewModel tab } &&
+            e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            _vm.SelectTab(tab);
+        }
+    }
+
+    private void TabClose_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: TabViewModel tab })
+        {
+            _vm.CloseTab(tab);
+            e.Handled = true;
+        }
+    }
+
+    private void SettingsBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        _vm.SettingsVm.Close();
+    }
+
+    private void OnDragOver(object? sender, DragEventArgs e)
+    {
+        if (!e.Data.Contains(DataFormats.Files))
+        {
+            e.DragEffects = DragDropEffects.None;
+            return;
+        }
+        e.DragEffects = DragDropEffects.Copy;
+    }
+
+    private async void OnDrop(object? sender, DragEventArgs e)
+    {
+        if (!e.Data.Contains(DataFormats.Files)) return;
+        var files = e.Data.GetFiles();
+        if (files is null) return;
+
+        foreach (var item in files)
+        {
+            var localPath = item.TryGetLocalPath();
+            if (!string.IsNullOrEmpty(localPath) &&
+                (ComicSourceHelpers.IsSupportedComicFile(localPath) || Directory.Exists(localPath)))
+            {
+                await _vm.OpenComicAsync(localPath, openInNewTabIfReading: true);
+            }
+        }
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled) return;
+
+        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+
+        if (ctrl && e.Key == Key.O)
+        {
+            _ = _vm.OpenFileDialogAsync();
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.T)
+        {
+            _vm.NewTab();
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.W)
+        {
+            _vm.CloseTab(_vm.ActiveTab);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.Tab)
+        {
+            _vm.SwitchRelativeTab(shift ? -1 : 1);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.Right)
+        {
+            _ = _vm.OpenAdjacentComicAsync(1);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.Left)
+        {
+            _ = _vm.OpenAdjacentComicAsync(-1);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && (e.Key == Key.C || e.Key == Key.Insert) && _vm.IsEpubActive)
+        {
+            if (this.FindDescendantOfType<EpubReaderView>() is { } ev)
+                _ = ev.TryCopySelectedTextAsync();
+            e.Handled = true;
+            return;
+        }
+
+        if (_vm.IsAdjacentComicDialogOpen)
+        {
+            if (e.Key is Key.Tab or Key.Left or Key.Right)
+            {
+                if (AdjacentContinueBtn.IsFocused)
+                    AdjacentCancelBtn.Focus();
+                else
+                    AdjacentContinueBtn.Focus();
+            }
+            else if (e.Key is Key.Enter or Key.Return or Key.Space)
+            {
+                if (AdjacentCancelBtn.IsFocused)
+                    _vm.CancelAdjacentComicCommand.Execute(null);
+                else
+                    _vm.ConfirmAdjacentComicCommand.Execute(null);
+            }
+            else if (e.Key == Key.Escape)
+            {
+                _vm.CancelAdjacentComicCommand.Execute(null);
+            }
+            e.Handled = true;
+            return;
+        }
+
+        // Ignorar atajos de letra si hay un TextBox con foco
+        if (FocusManager?.GetFocusedElement() is TextBox)
+            return;
+
+        var reader = _vm.ActiveTab?.Reader;
+        var epub = _vm.ActiveTab?.EpubReader;
+
+        switch (e.Key)
+        {
+            case Key.F11:
+                ToggleFullscreen();
+                e.Handled = true;
+                break;
+
+            case Key.F1:
+                if (_vm.HelpVm.IsOpen) _vm.HelpVm.Close();
+                else _vm.HelpVm.Open();
+                e.Handled = true;
+                break;
+
+            case Key.S:
+                _vm.SettingsVm.Toggle();
+                e.Handled = true;
+                break;
+
+            case Key.Escape:
+                if (this.FindDescendantOfType<ReaderView>() is { } rv && rv.TryCancelProgressScrub())
+                {
+                }
+                else if (reader is not null && reader.MagnifierActive)
+                {
+                    reader.MagnifierActive = false;
+                }
+                else if (_vm.HelpVm.IsOpen) _vm.HelpVm.Close();
+                else if (_vm.SettingsVm.IsOpen) _vm.SettingsVm.Close();
+                else if (reader is not null && reader.IsEffectsOpen) reader.CloseEffects();
+                else if (reader is not null && reader.ThumbsVisible) reader.ToggleThumbs();
+                else if (_vm.IsFullscreen) ToggleFullscreen();
+                else if (_vm.IsReaderActive) _vm.ReturnActiveTabToLibrary();
+                e.Handled = true;
+                break;
+
+            case Key.H when _vm.IsAnyReaderActive && !_vm.IsFullscreen:
+                _vm.ToggleBarsVisibility();
+                e.Handled = true;
+                break;
+
+            case Key.Right:
+            case Key.PageDown:
+            case Key.Space:
+                if (reader is not null)
+                {
+                    if (reader.MangaMode) reader.PrevPage();
+                    else reader.NextPage();
+                    e.Handled = true;
+                }
+                else if (epub is not null)
+                {
+                    epub.NextStep();
+                    e.Handled = true;
+                }
+                break;
+
+            case Key.Left:
+            case Key.PageUp:
+            case Key.Back:
+                if (reader is not null)
+                {
+                    if (reader.MangaMode) reader.NextPage();
+                    else reader.PrevPage();
+                    e.Handled = true;
+                }
+                else if (epub is not null)
+                {
+                    epub.PrevStep();
+                    e.Handled = true;
+                }
+                break;
+
+            case Key.Home:
+                if (reader is not null) { reader.FirstPage(); e.Handled = true; }
+                else if (epub is not null) { epub.FirstChapter(); e.Handled = true; }
+                break;
+
+            case Key.End:
+                if (reader is not null) { reader.LastPage(); e.Handled = true; }
+                else if (epub is not null) { epub.LastChapter(); e.Handled = true; }
+                break;
+
+            case Key.T:
+                if (reader is not null) { reader.ToggleThumbs(); e.Handled = true; }
+                else if (epub is not null) { epub.ToggleToc(); e.Handled = true; }
+                break;
+
+            case Key.M:
+                reader?.ToggleManga();
+                e.Handled = reader is not null;
+                break;
+
+            case Key.D:
+                reader?.CycleViewMode();
+                e.Handled = reader is not null;
+                break;
+
+            case Key.F:
+                reader?.CycleFitMode();
+                e.Handled = reader is not null;
+                break;
+
+            case Key.W:
+                if (reader is not null)
+                {
+                    reader.SetViewModeCommand.Execute("Webtoon");
+                    reader.ShowHud(_vm.Loc["hud.viewWebtoon"]);
+                    e.Handled = true;
+                }
+                break;
+
+            case Key.A:
+                reader?.ToggleAutoLevels();
+                e.Handled = reader is not null;
+                break;
+
+            case Key.R:
+                reader?.Rotate90();
+                e.Handled = reader is not null;
+                break;
+
+            case Key.OemPlus:
+            case Key.Add:
+                if (reader is not null) { reader.ZoomIn(); e.Handled = true; }
+                else if (epub is not null) { epub.IncreaseFont(); e.Handled = true; }
+                break;
+
+            case Key.OemMinus:
+            case Key.Subtract:
+                if (reader is not null) { reader.ZoomOut(); e.Handled = true; }
+                else if (epub is not null) { epub.DecreaseFont(); e.Handled = true; }
+                break;
+
+            case Key.D0:
+            case Key.NumPad0:
+                reader?.ResetZoom();
+                e.Handled = reader is not null;
+                break;
+
+            case Key.Z:
+                if (reader is not null && !reader.MagnifierActive)
+                {
+                    reader.MagnifierActive = true;
+                    e.Handled = true;
+                }
+                break;
+        }
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        base.OnKeyUp(e);
+        if (e.Key == Key.Z && _vm.ActiveTab?.Reader is { } reader)
+        {
+            reader.MagnifierActive = false;
+        }
+    }
+}

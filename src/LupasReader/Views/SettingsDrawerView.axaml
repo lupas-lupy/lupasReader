@@ -1,0 +1,509 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LupasReader.ViewModels"
+             xmlns:epub="using:LupasReader.Services.Epub"
+             xmlns:ctrl="using:LupasReader.Controls"
+             x:Class="LupasReader.Views.SettingsDrawerView"
+             x:DataType="vm:SettingsViewModel">
+
+  <Border Width="660" MaxWidth="700" Height="560" MaxHeight="660"
+          Background="{DynamicResource BgPanelBrush}"
+          BorderBrush="{DynamicResource BorderSubtleBrush}"
+          BorderThickness="1"
+          CornerRadius="12"
+          HorizontalAlignment="Center"
+          VerticalAlignment="Center"
+          ClipToBounds="True">
+    <Grid RowDefinitions="Auto,Auto,*">
+      <!-- Header -->
+      <Border Grid.Row="0" Padding="18,12"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Text="{Binding Loc[settings.title]}" FontSize="16" FontWeight="Bold"
+                     Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CloseCommand}" Content="✕" />
+        </Grid>
+      </Border>
+
+      <!-- Tabs principales -->
+      <Border Grid.Row="1" Background="{DynamicResource BgSecondaryBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1">
+        <StackPanel Orientation="Horizontal" Spacing="2" Margin="10,4">
+          <Button Command="{Binding SelectTabCommand}" CommandParameter="1"
+                  Classes="tb-icon" Classes.active="{Binding IsAppearanceTabSelected}"
+                  Height="32" Padding="12,0"
+                  Content="{Binding Loc[settings.tabAppearance]}" />
+          <Button Command="{Binding SelectTabCommand}" CommandParameter="2"
+                  Classes="tb-icon" Classes.active="{Binding IsReadingTabSelected}"
+                  Height="32" Padding="12,0"
+                  Content="{Binding Loc[settings.tabReading]}" />
+          <Button Command="{Binding SelectTabCommand}" CommandParameter="3"
+                  Classes="tb-icon" Classes.active="{Binding IsEpubTabSelected}"
+                  Height="32" Padding="12,0"
+                  Content="{Binding Loc[settings.tabEpub]}" />
+          <Button Command="{Binding SelectTabCommand}" CommandParameter="4"
+                  Classes="tb-icon" Classes.active="{Binding IsInterfaceTabSelected}"
+                  Height="32" Padding="12,0"
+                  Content="{Binding Loc[settings.tabInterfaceDb]}" />
+        </StackPanel>
+      </Border>
+
+      <!-- Cuerpo: PESTAÑA CÓMIC (con submenú vertical izquierdo) -->
+      <Grid Grid.Row="2" IsVisible="{Binding IsReadingTabSelected}" ColumnDefinitions="150,*">
+        <Border Grid.Column="0"
+                Background="{DynamicResource BgSecondaryBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="0,0,1,0"
+                Padding="8,12">
+          <StackPanel Spacing="4">
+            <Button Command="{Binding SelectComicSubTabCommand}" CommandParameter="0"
+                    Classes="tb-icon" Classes.active="{Binding IsComicSubReading}"
+                    Height="34" Padding="12,0"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Content="{Binding Loc[settings.comicSubReading]}" />
+            <Button Command="{Binding SelectComicSubTabCommand}" CommandParameter="1"
+                    Classes="tb-icon" Classes.active="{Binding IsComicSubPreload}"
+                    Height="34" Padding="12,0"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Content="{Binding Loc[settings.comicSubPreload]}" />
+            <Button Command="{Binding SelectComicSubTabCommand}" CommandParameter="2"
+                    Classes="tb-icon" Classes.active="{Binding IsComicSubEffects}"
+                    Height="34" Padding="12,0"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Content="{Binding Loc[settings.comicSubEffects]}" />
+            <Button Command="{Binding SelectComicSubTabCommand}" CommandParameter="3"
+                    Classes="tb-icon" Classes.active="{Binding IsComicSubMagnifier}"
+                    Height="34" Padding="12,0"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Content="{Binding Loc[settings.comicSubMagnifier]}" />
+          </StackPanel>
+        </Border>
+
+        <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Disabled" Padding="20,14,20,20">
+          <StackPanel Spacing="10">
+
+            <!-- Subsección: Lectura -->
+            <StackPanel IsVisible="{Binding IsComicSubReading}" Spacing="10">
+              <TextBlock Text="{Binding Loc[settings.comicSubReading]}" FontWeight="Bold"
+                         Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,6" />
+
+              <StackPanel Spacing="3">
+                <TextBlock Text="{Binding Loc[settings.onReopen]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox Classes="setting-field" SelectedIndex="{Binding ContinueBehaviorIndex}" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="{Binding Loc[reopen.ask]}" />
+                  <ComboBoxItem Content="{Binding Loc[reopen.auto]}" />
+                  <ComboBoxItem Content="{Binding Loc[reopen.begin]}" />
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Spacing="3">
+                <TextBlock Text="{Binding Loc[settings.endOfComic]}" FontSize="13" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox Classes="setting-field" SelectedIndex="{Binding EndOfComicActionIndex}" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="{Binding Loc[endOfComic.ask]}" />
+                  <ComboBoxItem Content="{Binding Loc[endOfComic.auto]}" />
+                  <ComboBoxItem Content="{Binding Loc[endOfComic.none]}" />
+                </ComboBox>
+              </StackPanel>
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[settings.coverOffset]}" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding DoubleCoverOffset}" OnContent="" OffContent="" />
+              </Grid>
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[settings.manga]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding MangaMode}" OnContent="" OffContent="" />
+              </Grid>
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.autoCrop]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding DefaultAutoCrop}" OnContent="" OffContent="" />
+              </Grid>
+            </StackPanel>
+
+            <!-- Subsección: Precarga -->
+            <StackPanel IsVisible="{Binding IsComicSubPreload}" Spacing="10">
+              <TextBlock Text="{Binding Loc[settings.comicSubPreload]}" FontWeight="Bold"
+                         Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,6" />
+
+              <StackPanel Spacing="3">
+                <TextBlock Text="{Binding Loc[settings.precachePages]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <NumericUpDown Classes="setting-field" Minimum="5" Maximum="200" Increment="5"
+                               FormatString="0" HorizontalContentAlignment="Center"
+                               HorizontalAlignment="Stretch"
+                               Value="{Binding PrecachePages}" />
+              </StackPanel>
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[settings.thumbCache]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableThumbnailCache}" OnContent="" OffContent="" />
+              </Grid>
+
+              <StackPanel Spacing="3" IsVisible="{Binding EnableThumbnailCache}">
+                <TextBlock Text="{Binding Loc[settings.thumbCacheMinPages]}" FontSize="13" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <NumericUpDown Classes="setting-field" Minimum="1" Maximum="500" Increment="5"
+                               FormatString="0" HorizontalContentAlignment="Center"
+                               HorizontalAlignment="Stretch"
+                               Value="{Binding ThumbnailCacheMinPages}" />
+              </StackPanel>
+
+              <StackPanel Spacing="3">
+                <TextBlock Text="{Binding Loc[thumbs.size]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox Classes="setting-field" SelectedIndex="{Binding ThumbSizeIndex}" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="{Binding Loc[thumbs.small]}" />
+                  <ComboBoxItem Content="{Binding Loc[thumbs.normal]}" />
+                  <ComboBoxItem Content="{Binding Loc[thumbs.large]}" />
+                </ComboBox>
+              </StackPanel>
+            </StackPanel>
+
+            <!-- Subsección: Efectos -->
+            <StackPanel IsVisible="{Binding IsComicSubEffects}" Spacing="10">
+              <TextBlock Text="{Binding Loc[settings.comicSubEffects]}" FontWeight="Bold"
+                         Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,6" />
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.autoLevels]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding DefaultAutoLevels}" OnContent="" OffContent="" />
+              </Grid>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[image.brightness]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding DefaultBrightness}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="200" Value="{Binding DefaultBrightness}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="DefaultBrightness" ToolTip.Tip="100" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[image.contrast]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding DefaultContrast}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="200" Value="{Binding DefaultContrast}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="DefaultContrast" ToolTip.Tip="100" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[image.sharp]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding DefaultSharp}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="10" Value="{Binding DefaultSharp}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="DefaultSharp" ToolTip.Tip="0" />
+                </Grid>
+              </StackPanel>
+            </StackPanel>
+
+            <!-- Subsección: Lupa -->
+            <StackPanel IsVisible="{Binding IsComicSubMagnifier}" Spacing="10">
+              <TextBlock Text="{Binding Loc[settings.comicSubMagnifier]}" FontWeight="Bold"
+                         Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,6" />
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[settings.magSize]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding MagnifierSize}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="220" Maximum="660" TickFrequency="10" IsSnapToTickEnabled="True" Value="{Binding MagnifierSize}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="MagnifierSize" ToolTip.Tip="220" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[settings.magZoom]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding MagnifierZoom, StringFormat={}{0:0.0}×}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="1.5" Maximum="8.0" TickFrequency="0.1" IsSnapToTickEnabled="True" Value="{Binding MagnifierZoom}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="MagnifierZoom" ToolTip.Tip="2.5×" />
+                </Grid>
+              </StackPanel>
+            </StackPanel>
+
+            <Border Height="48" Background="Transparent" />
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+
+      <!-- Cuerpo: PESTAÑA EBOOK (con submenú vertical izquierdo) -->
+      <Grid Grid.Row="2" IsVisible="{Binding IsEpubTabSelected}" ColumnDefinitions="150,*">
+        <Border Grid.Column="0"
+                Background="{DynamicResource BgSecondaryBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="0,0,1,0"
+                Padding="8,12">
+          <StackPanel Spacing="4">
+            <Button Command="{Binding SelectEpubSubTabCommand}" CommandParameter="0"
+                    Classes="tb-icon" Classes.active="{Binding IsEpubSubReading}"
+                    Height="34" Padding="12,0"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Content="{Binding Loc[settings.epubSubReading]}" />
+            <Button Command="{Binding SelectEpubSubTabCommand}" CommandParameter="1"
+                    Classes="tb-icon" Classes.active="{Binding IsEpubSubPage}"
+                    Height="34" Padding="12,0"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Content="{Binding Loc[settings.epubSubPage]}" />
+          </StackPanel>
+        </Border>
+
+        <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Disabled" Padding="20,14,20,20">
+          <StackPanel Spacing="10">
+
+            <!-- Subsección eBook: Lectura -->
+            <StackPanel IsVisible="{Binding IsEpubSubReading}" Spacing="10">
+              <TextBlock Text="{Binding Loc[settings.epubSubReading]}" FontWeight="Bold"
+                         Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,6" />
+
+              <StackPanel Spacing="3">
+                <TextBlock Text="{Binding Loc[epub.readingMode]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox Classes="setting-field" SelectedIndex="{Binding EpubReadingModeIndex}" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="{Binding Loc[epub.modeScroll]}" />
+                  <ComboBoxItem Content="{Binding Loc[epub.modePaginated]}" />
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Spacing="3">
+                <TextBlock Text="{Binding Loc[epub.theme]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox Classes="setting-field" SelectedIndex="{Binding EpubThemeIndex}" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="{Binding Loc[epub.themeDark]}" />
+                  <ComboBoxItem Content="{Binding Loc[epub.themeLight]}" />
+                  <ComboBoxItem Content="{Binding Loc[epub.themeSepia]}" />
+                  <ComboBoxItem Content="{Binding Loc[epub.themeCustom]}" />
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Spacing="6" IsVisible="{Binding IsEpubCustomTheme}">
+                <StackPanel Spacing="3">
+                  <TextBlock Text="{Binding Loc[epub.customBg]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <ctrl:ColorSwatchButton SelectedColor="{Binding EpubCustomBgColor, Mode=TwoWay}" Margin="0,0,0,4" />
+                </StackPanel>
+                <StackPanel Spacing="3">
+                  <TextBlock Text="{Binding Loc[epub.customFg]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <ctrl:ColorSwatchButton SelectedColor="{Binding EpubCustomFgColor, Mode=TwoWay}" Margin="0,0,0,6" />
+                </StackPanel>
+              </StackPanel>
+
+              <StackPanel Spacing="3">
+                <TextBlock Text="{Binding Loc[epub.fontFamily]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox Classes="setting-field" ItemsSource="{Binding EpubFonts}" SelectedIndex="{Binding EpubFontChoiceIndex}" HorizontalAlignment="Stretch">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="epub:EpubFontChoice">
+                      <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[epub.fontSize]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding EpubFontSize, StringFormat={}{0:0} pt}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="12" Maximum="36" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding EpubFontSize}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="EpubFontSize" ToolTip.Tip="18" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[epub.lineHeight]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding EpubLineHeight, StringFormat={}{0:0.0}}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="1.2" Maximum="2.4" TickFrequency="0.1" IsSnapToTickEnabled="True" Value="{Binding EpubLineHeight}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="EpubLineHeight" ToolTip.Tip="1.6" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[epub.columnWidth]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding EpubMaxWidth, StringFormat={}{0:0} px}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="480" Maximum="2400" TickFrequency="20" IsSnapToTickEnabled="True" Value="{Binding EpubMaxWidth}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="EpubMaxWidth" ToolTip.Tip="740" />
+                </Grid>
+              </StackPanel>
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[epub.justify]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding EpubJustify}" OnContent="" OffContent="" />
+              </Grid>
+            </StackPanel>
+
+            <!-- Subsección eBook: Página -->
+            <StackPanel IsVisible="{Binding IsEpubSubPage}" Spacing="10">
+              <TextBlock Text="{Binding Loc[settings.epubSubPage]}" FontWeight="Bold"
+                         Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,6" />
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[epub.marginTop]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding EpubMarginTop, StringFormat={}{0:0} px}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="140" TickFrequency="4" IsSnapToTickEnabled="True" Value="{Binding EpubMarginTop}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="EpubMarginTop" ToolTip.Tip="28" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[epub.marginBottom]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding EpubMarginBottom, StringFormat={}{0:0} px}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="140" TickFrequency="4" IsSnapToTickEnabled="True" Value="{Binding EpubMarginBottom}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="EpubMarginBottom" ToolTip.Tip="28" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[epub.marginLeft]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding EpubMarginLeft, StringFormat={}{0:0} px}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="180" TickFrequency="4" IsSnapToTickEnabled="True" Value="{Binding EpubMarginLeft}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="EpubMarginLeft" ToolTip.Tip="36" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[epub.marginRight]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding EpubMarginRight, StringFormat={}{0:0} px}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="180" TickFrequency="4" IsSnapToTickEnabled="True" Value="{Binding EpubMarginRight}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="EpubMarginRight" ToolTip.Tip="36" />
+                </Grid>
+              </StackPanel>
+            </StackPanel>
+
+            <Border Height="48" Background="Transparent" />
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+
+      <!-- Cuerpo: RESTO DE PESTAÑAS (Apariencia / Otros) -->
+      <ScrollViewer Grid.Row="2" IsVisible="{Binding IsSimpleTabSelected}"
+                    HorizontalScrollBarVisibility="Disabled" Padding="20,14,20,20">
+        <StackPanel Spacing="10">
+
+          <!-- PESTAÑA 1: APARIENCIA -->
+          <StackPanel IsVisible="{Binding IsAppearanceTabSelected}" Spacing="8">
+            <TextBlock Text="{Binding Loc[settings.secAppearance]}" FontWeight="Bold"
+                       Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,6" />
+
+            <StackPanel Spacing="3">
+              <TextBlock Text="{Binding Loc[settings.language]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Classes="setting-field" ItemsSource="{Binding Languages}" SelectedIndex="{Binding LanguageIndex}" HorizontalAlignment="Stretch">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:LanguageChoice">
+                    <TextBlock Text="{Binding DisplayName}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
+
+            <StackPanel Spacing="3">
+              <TextBlock Text="{Binding Loc[settings.theme]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Classes="setting-field" SelectedIndex="{Binding ThemeIndex}" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="{Binding Loc[theme.dark]}" />
+                <ComboBoxItem Content="{Binding Loc[theme.light]}" />
+              </ComboBox>
+            </StackPanel>
+
+            <StackPanel Spacing="3">
+              <TextBlock Text="{Binding Loc[image.readerBg]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Classes="setting-field" SelectedIndex="{Binding GlobalReaderBgIndex}" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="{Binding Loc[bg.default]}" />
+                <ComboBoxItem Content="{Binding Loc[bg.black]}" />
+                <ComboBoxItem Content="{Binding Loc[bg.gray]}" />
+                <ComboBoxItem Content="{Binding Loc[bg.white]}" />
+                <ComboBoxItem Content="{Binding Loc[bg.cream]}" />
+                <ComboBoxItem Content="{Binding Loc[bg.custom]}" />
+              </ComboBox>
+              <ctrl:ColorSwatchButton SelectedColor="{Binding GlobalReaderBgColor, Mode=TwoWay}"
+                                      IsVisible="{Binding IsGlobalReaderBgCustom}"
+                                      Margin="0,0,0,6"
+                                      ToolTip.Tip="{Binding Loc[settings.pickColor]}" />
+            </StackPanel>
+
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[toolbar.night]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding NightFilter}" OnContent="" OffContent="" />
+            </Grid>
+
+            <StackPanel Spacing="0" IsVisible="{Binding NightFilter}">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[settings.nightIntensity]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding NightFilterIntensity}" FontSize="13" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="5" Maximum="80" Value="{Binding NightFilterIntensity}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetSliderCommand}" CommandParameter="NightFilterIntensity" ToolTip.Tip="30" />
+              </Grid>
+            </StackPanel>
+          </StackPanel>
+
+          <!-- PESTAÑA 4: OTROS (BASE DE DATOS LOCAL) -->
+          <StackPanel IsVisible="{Binding IsInterfaceTabSelected}" Spacing="8">
+            <TextBlock Text="{Binding Loc[settings.databaseSection]}" FontWeight="Bold"
+                       Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,6" />
+
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[settings.dbCurrentSize]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <TextBlock Grid.Column="1" Text="{Binding DatabaseSizeText}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+            </Grid>
+
+            <Button Classes="secondary-btn" Command="{Binding CompactDatabaseCommand}"
+                    Content="{Binding Loc[settings.dbCompact]}"
+                    IsEnabled="{Binding !IsDatabaseBusy}"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+
+            <Button Classes="secondary-btn" Command="{Binding ClearThumbnailCacheCommand}"
+                    Content="{Binding Loc[settings.dbClearCache]}"
+                    IsEnabled="{Binding !IsDatabaseBusy}"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+
+            <TextBlock Text="{Binding DatabaseStatusMessage}"
+                       FontSize="11"
+                       MaxWidth="560"
+                       HorizontalAlignment="Left"
+                       TextWrapping="WrapWithOverflow"
+                       Foreground="{DynamicResource AccentLightBrush}"
+                       IsVisible="{Binding DatabaseStatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          </StackPanel>
+
+          <Border Height="56" Background="Transparent" />
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
+  </Border>
+</UserControl>
