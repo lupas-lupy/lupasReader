@@ -4,7 +4,7 @@
 
 Ofrece una biblioteca local persistente en SQLite, gestión de múltiples pestañas mixtas (cómics y eBooks abiertos simultáneamente), un visor de cómics con filtros de imagen en tiempo real, lupa, Webtoon y exportación a CBZ, y un lector nativo de EPUB con soporte de paginación, justificado completo de columna y tipografías personalizadas.
 
-Aquí tienes la Web Oficial: http://reader.lupasfreeware.org
+Web Oficial: http://reader.lupasfreeware.org
 
 ### Idiomas soportados
 
