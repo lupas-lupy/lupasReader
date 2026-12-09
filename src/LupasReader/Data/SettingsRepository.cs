@@ -32,6 +32,7 @@ public sealed class SettingsRepository
         var s = new AppSettings();
         if (map.TryGetValue(nameof(AppSettings.Language), out var v)) s.Language = v;
         if (map.TryGetValue(nameof(AppSettings.Theme), out v)) s.Theme = v;
+        if (map.TryGetValue(nameof(AppSettings.LibraryCardScaleIndex), out v) && int.TryParse(v, out var lcs)) s.LibraryCardScaleIndex = Math.Clamp(lcs, 0, 3);
         if (map.TryGetValue(nameof(AppSettings.ReaderBg), out v)) s.ReaderBg = v;
         if (map.TryGetValue(nameof(AppSettings.ViewMode), out v) && Enum.TryParse<ViewMode>(v, true, out var vm)) s.ViewMode = vm;
         if (map.TryGetValue(nameof(AppSettings.FitMode), out v) && Enum.TryParse<FitMode>(v, true, out var fm)) s.FitMode = fm;
@@ -120,6 +121,7 @@ public sealed class SettingsRepository
         {
             (nameof(AppSettings.Language), s.Language),
             (nameof(AppSettings.Theme), s.Theme),
+            (nameof(AppSettings.LibraryCardScaleIndex), s.LibraryCardScaleIndex),
             (nameof(AppSettings.ReaderBg), s.ReaderBg),
             (nameof(AppSettings.ViewMode), s.ViewMode),
             (nameof(AppSettings.FitMode), s.FitMode),

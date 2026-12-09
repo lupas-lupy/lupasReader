@@ -559,6 +559,7 @@ public partial class EpubReaderView : UserControl
         var timer = isTop ? _topHideTimer : _bottomHideTimer;
         timer.Stop();
         if (_vm is null || _vm.ShowBars) return;
+        if (isTop && _vm.IsOptionsOpen) return;
         var bar = isTop ? TopToolbar : BottomBar;
         bar.Opacity = 0;
         bar.IsHitTestVisible = false;
@@ -651,6 +652,8 @@ public partial class EpubReaderView : UserControl
     {
         if (_vm is not null)
             _vm.IsOptionsOpen = false;
+        ReadingHost.Focus();
+        e.Handled = true;
     }
 
     private void NightBtn_Click(object? sender, RoutedEventArgs e)

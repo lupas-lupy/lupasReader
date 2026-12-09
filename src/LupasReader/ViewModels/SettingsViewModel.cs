@@ -42,6 +42,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     // ── Globales ──
     [ObservableProperty] private int _themeIndex; // 0=dark, 1=light
+    [ObservableProperty] private int _libraryCardScaleIndex = 1; // 0=0.75x, 1=1x, 2=1.5x, 3=2x
     [ObservableProperty] private int _globalReaderBgIndex;
     [ObservableProperty] private Color _globalReaderBgColor = Color.Parse("#0d0d16");
     [ObservableProperty] private bool _nightFilter;
@@ -106,6 +107,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public bool IsEpubSubPage => SelectedEpubSubTabIndex == 1;
 
     public event Action<string>? ThemeChanged;
+    public event Action<int>? LibraryCardScaleChanged;
     public event Action? NightFilterChanged;
     public event Action? ThumbLayoutChanged;
     public event Action? ReaderSettingsChanged;
@@ -158,6 +160,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     {
         _suppressSave = true;
         ThemeIndex = _settings.Theme == "light" ? 1 : 0;
+        LibraryCardScaleIndex = Math.Clamp(_settings.LibraryCardScaleIndex, 0, 3);
         GlobalReaderBgIndex = BgKeyToIndex(_settings.ReaderBg);
         GlobalReaderBgColor = BgKeyToColor(_settings.ReaderBg, _settings.Theme);
         NightFilter = _settings.NightFilter;
@@ -366,6 +369,15 @@ public sealed partial class SettingsViewModel : ViewModelBase
     }
 
     // ── Cambios Globales ──
+    partial void OnLibraryCardScaleIndexChanged(int value)
+    {
+        if (_suppressSave) return;
+        int clamped = Math.Clamp(value, 0, 3);
+        _settings.LibraryCardScaleIndex = clamped;
+        _settingsRepo.Set(nameof(AppSettings.LibraryCardScaleIndex), clamped);
+        LibraryCardScaleChanged?.Invoke(clamped);
+    }
+
     partial void OnThemeIndexChanged(int value)
     {
         if (_suppressSave) return;

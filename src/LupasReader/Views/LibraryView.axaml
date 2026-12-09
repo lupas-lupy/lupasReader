@@ -102,10 +102,12 @@
         <ItemsControl.ItemTemplate>
           <DataTemplate x:DataType="vm:LibraryCardViewModel">
             <Border Classes="lib-card" Margin="0,0,18,18" ToolTip.Tip="{Binding CardToolTip}"
+                    Width="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardWidth}"
                     PointerPressed="Card_PointerPressed">
               <StackPanel>
                 <!-- Portada -->
-                <Border Height="238" CornerRadius="9,9,0,0" ClipToBounds="True"
+                <Border Height="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CoverHeight}"
+                        CornerRadius="9,9,0,0" ClipToBounds="True"
                         Background="{DynamicResource BgSecondaryBrush}">
                   <Grid>
                     <Border Background="#000000" IsVisible="{Binding HasCover}">
@@ -138,7 +140,8 @@
                 <StackPanel Margin="10,8,10,10" Spacing="5">
                   <TextBlock Text="{Binding Title}"
                              Foreground="{DynamicResource TextPrimaryBrush}"
-                             FontSize="13" FontWeight="SemiBold"
+                             FontSize="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardTitleFontSize}"
+                             FontWeight="SemiBold"
                              TextTrimming="CharacterEllipsis" MaxLines="1" />
                   <TextBlock Text="{Binding Subtitle}"
                              IsVisible="{Binding HasSubtitle}"

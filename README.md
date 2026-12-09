@@ -4,6 +4,8 @@
 
 Ofrece una biblioteca local persistente en SQLite, gestión de múltiples pestañas mixtas (cómics y eBooks abiertos simultáneamente), un visor de cómics con filtros de imagen en tiempo real, lupa, Webtoon y exportación a CBZ, y un lector nativo de EPUB con soporte de paginación, justificado completo de columna y tipografías personalizadas.
 
+Aquí tienes la Web Oficial: http://reader.lupasfreeware.org
+
 ### Idiomas soportados
 
 La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo **en caliente** (sin reiniciar) desde **Ajustes → Apariencia**:
@@ -163,10 +165,11 @@ dotnet run --project src/LupasReader/LupasReader.csproj
 
 En Windows también puedes ejecutar directamente el script **`runApp.bat`** de la raíz del repositorio.
 
-También puedes abrir un cómic o eBook directamente desde línea de comandos:
+También puedes abrir un cómic o eBook directamente desde línea de comandos, o restablecer todos los datos locales (ajustes, biblioteca y caché) con `--reset`:
 ```bash
 dotnet run --project src/LupasReader/LupasReader.csproj -- "ruta/al/archivo.cbz"
 dotnet run --project src/LupasReader/LupasReader.csproj -- "ruta/al/libro.epub"
+dotnet run --project src/LupasReader/LupasReader.csproj -- --reset
 ```
 
 ### Ejecutar las pruebas unitarias

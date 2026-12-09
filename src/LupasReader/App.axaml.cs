@@ -23,6 +23,11 @@ public partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
+        var args = (ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Args;
+        bool isReset = IsResetArg(args);
+        if (isReset)
+            AppDatabase.DeleteDatabaseFiles();
+
         var sc = new ServiceCollection();
         ConfigureServices(sc);
         Services = sc.BuildServiceProvider();
@@ -39,7 +44,7 @@ public partial class App : Application
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            string? initialFile = ResolveInitialFileArg(desktop.Args);
+            string? initialFile = isReset ? null : ResolveInitialFileArg(desktop.Args);
             var vm = Services.GetRequiredService<MainWindowViewModel>();
             vm.ThemeApplyRequested += ApplyTheme;
 
@@ -60,9 +65,13 @@ public partial class App : Application
             : ThemeVariant.Dark;
     }
 
+    private static bool IsResetArg(string[]? args)
+        => args is { Length: 1 } && string.Equals(args[0], "--reset", StringComparison.OrdinalIgnoreCase);
+
     private static string? ResolveInitialFileArg(string[]? args)
     {
         if (args is null || args.Length != 1) return null;
+        if (IsResetArg(args)) return null;
         try
         {
             var full = Path.GetFullPath(args[0]);

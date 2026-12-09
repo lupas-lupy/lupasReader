@@ -27,13 +27,17 @@ public sealed class CbzExportService
         int total = source.Pages.Count;
         string ext = string.Equals(options.Format, "png", StringComparison.OrdinalIgnoreCase) ? ".png" : ".webp";
 
-        // Calcular rutas internas únicas manteniendo exactamente la estructura de carpetas
+        // Calcular rutas internas únicas manteniendo exactamente la estructura de carpetas,
+        // ignorando metadatos de macOS (__MACOSX / ._)
         var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var tasks = new (int Index, string OutRelPath)[total];
+        var taskList = new List<(int Index, string OutRelPath)>(total);
 
         for (int i = 0; i < total; i++)
         {
             string normalized = source.Pages[i].RelativePath.Replace('\\', '/');
+            if (ComicSourceHelpers.IsMacOsMetadataPath(normalized))
+                continue;
+
             int dotIdx = normalized.LastIndexOf('.');
             int slashIdx = normalized.LastIndexOf('/');
             string baseName = dotIdx > slashIdx ? normalized[..dotIdx] : normalized;
@@ -46,9 +50,13 @@ public sealed class CbzExportService
                 outRel = $"{baseName}_{n}{ext}";
             }
 
-            tasks[i] = (i, outRel);
+            taskList.Add((i, outRel));
         }
 
+        if (taskList.Count == 0)
+            throw new InvalidOperationException("El cómic no tiene páginas de imagen válidas.");
+
+        int exportTotal = taskList.Count;
         int threads = Math.Clamp(options.Threads, 1, Math.Max(1, Environment.ProcessorCount));
         int completed = 0;
         var zipLock = new SemaphoreSlim(1, 1);
@@ -64,13 +72,27 @@ public sealed class CbzExportService
                 CancellationToken = ct
             };
 
-            await Parallel.ForEachAsync(tasks, parallelOpts, async (item, token) =>
+            await Parallel.ForEachAsync(taskList, parallelOpts, async (item, token) =>
             {
                 byte[]? rawBytes = await source.GetPageBytesAsync(item.Index, token).ConfigureAwait(false);
-                if (rawBytes is null || rawBytes.Length == 0)
-                    throw new InvalidOperationException($"No se pudo leer la página {item.Index + 1}.");
+                if (!ComicSourceHelpers.IsValidImageBytes(rawBytes))
+                {
+                    int skippedDone = Interlocked.Increment(ref completed);
+                    progress?.Report((skippedDone, exportTotal));
+                    return;
+                }
 
-                byte[] converted = _imgProc.ProcessForExport(rawBytes, options);
+                byte[] converted;
+                try
+                {
+                    converted = _imgProc.ProcessForExport(rawBytes!, options);
+                }
+                catch
+                {
+                    int failedDone = Interlocked.Increment(ref completed);
+                    progress?.Report((failedDone, exportTotal));
+                    return;
+                }
 
                 await zipLock.WaitAsync(token).ConfigureAwait(false);
                 try
@@ -85,7 +107,7 @@ public sealed class CbzExportService
                 }
 
                 int done = Interlocked.Increment(ref completed);
-                progress?.Report((done, total));
+                progress?.Report((done, exportTotal));
             }).ConfigureAwait(false);
         }
         catch

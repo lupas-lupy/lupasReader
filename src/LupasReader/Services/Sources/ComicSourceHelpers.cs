@@ -27,6 +27,35 @@ public static class ComicSourceHelpers
         return !string.IsNullOrEmpty(ext) && ImageExtensions.Contains(ext);
     }
 
+    public static bool IsMacOsMetadataPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var norm = path.Replace('\\', '/');
+        var segments = norm.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var seg in segments)
+        {
+            if (string.Equals(seg, "__MACOSX", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        var fileName = segments.Length > 0 ? segments[^1] : "";
+        return fileName.StartsWith("._", StringComparison.Ordinal);
+    }
+
+    public static bool IsValidImageBytes(byte[]? bytes)
+    {
+        if (bytes is null || bytes.Length == 0) return false;
+        try
+        {
+            using var ms = new MemoryStream(bytes, writable: false);
+            using var codec = SKCodec.Create(ms);
+            return codec is not null && codec.Info.Width > 0 && codec.Info.Height > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static bool IsSupportedComicFile(string path)
     {
         var ext = Path.GetExtension(path);

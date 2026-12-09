@@ -6,7 +6,7 @@
              x:Class="LupasReader.Views.SettingsDrawerView"
              x:DataType="vm:SettingsViewModel">
 
-  <Border Width="660" MaxWidth="700" Height="560" MaxHeight="660"
+  <Border Width="660" MaxWidth="700" Height="635" MaxHeight="720"
           Background="{DynamicResource BgPanelBrush}"
           BorderBrush="{DynamicResource BorderSubtleBrush}"
           BorderThickness="1"
@@ -61,11 +61,6 @@
                     Height="34" Padding="12,0"
                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                     Content="{Binding Loc[settings.comicSubReading]}" />
-            <Button Command="{Binding SelectComicSubTabCommand}" CommandParameter="1"
-                    Classes="tb-icon" Classes.active="{Binding IsComicSubPreload}"
-                    Height="34" Padding="12,0"
-                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                    Content="{Binding Loc[settings.comicSubPreload]}" />
             <Button Command="{Binding SelectComicSubTabCommand}" CommandParameter="2"
                     Classes="tb-icon" Classes.active="{Binding IsComicSubEffects}"
                     Height="34" Padding="12,0"
@@ -76,6 +71,11 @@
                     Height="34" Padding="12,0"
                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                     Content="{Binding Loc[settings.comicSubMagnifier]}" />
+            <Button Command="{Binding SelectComicSubTabCommand}" CommandParameter="1"
+                    Classes="tb-icon" Classes.active="{Binding IsComicSubPreload}"
+                    Height="34" Padding="12,0"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Content="{Binding Loc[settings.comicSubPreload]}" />
           </StackPanel>
         </Border>
 
@@ -308,6 +308,11 @@
                 </ComboBox>
               </StackPanel>
 
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[epub.justify]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding EpubJustify}" OnContent="" OffContent="" />
+              </Grid>
+
               <StackPanel Spacing="0">
                 <Grid ColumnDefinitions="*,Auto">
                   <TextBlock Text="{Binding Loc[epub.fontSize]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
@@ -343,11 +348,6 @@
                           Command="{Binding ResetSliderCommand}" CommandParameter="EpubMaxWidth" ToolTip.Tip="740" />
                 </Grid>
               </StackPanel>
-
-              <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Text="{Binding Loc[epub.justify]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
-                <ToggleSwitch Grid.Column="1" IsChecked="{Binding EpubJustify}" OnContent="" OffContent="" />
-              </Grid>
             </StackPanel>
 
             <!-- Subsección eBook: Página -->
@@ -435,6 +435,16 @@
               <ComboBox Classes="setting-field" SelectedIndex="{Binding ThemeIndex}" HorizontalAlignment="Stretch">
                 <ComboBoxItem Content="{Binding Loc[theme.dark]}" />
                 <ComboBoxItem Content="{Binding Loc[theme.light]}" />
+              </ComboBox>
+            </StackPanel>
+
+            <StackPanel Spacing="3">
+              <TextBlock Text="{Binding Loc[settings.libraryThumbSize]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Classes="setting-field" SelectedIndex="{Binding LibraryCardScaleIndex}" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="{Binding Loc[library.sizeSmall]}" />
+                <ComboBoxItem Content="{Binding Loc[library.sizeNormal]}" />
+                <ComboBoxItem Content="{Binding Loc[library.sizeLarge]}" />
+                <ComboBoxItem Content="{Binding Loc[library.sizeExtraLarge]}" />
               </ComboBox>
             </StackPanel>
 

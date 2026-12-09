@@ -152,7 +152,7 @@ public sealed class ImageProcessingService
         return cropped;
     }
 
-    public byte[] CreateCoverJpeg(SKBitmap source, int maxW = 300, int maxH = 400, int quality = 65)
+    public byte[] CreateCoverJpeg(SKBitmap source, int maxW = 540, int maxH = 720, int quality = 85)
     {
         float ratio = Math.Min(1f, Math.Min((float)maxW / source.Width, (float)maxH / source.Height));
         int w = Math.Max(1, (int)Math.Round(source.Width * ratio));

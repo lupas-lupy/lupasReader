@@ -118,7 +118,6 @@
     <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="10" />
-    <Setter Property="Width" Value="178" />
     <Setter Property="ClipToBounds" Value="True" />
     <Setter Property="Cursor" Value="Hand" />
   </Style>

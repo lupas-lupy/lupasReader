@@ -15,11 +15,8 @@ public sealed class AppDatabase
         }
         else
         {
-            var appData = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "LupasReader");
-            Directory.CreateDirectory(appData);
-            DatabasePath = Path.Combine(appData, "lupas_reader.db");
+            DatabasePath = GetDefaultDatabasePath();
+            Directory.CreateDirectory(Path.GetDirectoryName(DatabasePath)!);
         }
 
         var dir = Path.GetDirectoryName(DatabasePath);
@@ -34,6 +31,29 @@ public sealed class AppDatabase
         }.ToString();
 
         Initialize();
+    }
+
+    public static string GetDefaultDatabasePath()
+    {
+        var appData = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "LupasReader");
+        return Path.Combine(appData, "lupas_reader.db");
+    }
+
+    public static void DeleteDatabaseFiles(string? dbPath = null)
+    {
+        var target = string.IsNullOrWhiteSpace(dbPath) ? GetDefaultDatabasePath() : dbPath;
+        SqliteConnection.ClearAllPools();
+        foreach (var path in new[] { target, target + "-wal", target + "-shm" })
+        {
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch { }
+        }
     }
 
     public SqliteConnection CreateConnection()

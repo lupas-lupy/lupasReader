@@ -103,6 +103,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             ThemeApplyRequested?.Invoke(theme);
             ActiveTab?.Reader?.ApplyReaderBackground();
         };
+        SettingsVm.LibraryCardScaleChanged += idx => Library.SetCardScaleIndex(idx, persist: false);
+        Library.CardScaleChanged += () => SettingsVm.LoadFromAppSettings();
         SettingsVm.NightFilterChanged += UpdateNightOverlay;
         ExportVm.ShowNotification = ShowAlert;
 

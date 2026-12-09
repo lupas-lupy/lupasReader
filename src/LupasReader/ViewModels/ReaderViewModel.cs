@@ -669,7 +669,10 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private void TrySaveCover(SharedBitmap shared)
     {
         var existing = _libraryRepo.GetByPath(ComicPath);
-        if (existing?.CoverBytes is { Length: > 0 }) return;
+        int existingWidth = existing?.CoverBytes is { Length: > 0 }
+            ? (ComicSourceHelpers.IdentifyImage(existing.CoverBytes)?.Width ?? 0)
+            : 0;
+        if (existingWidth >= 500) return;
 
         if (!shared.TryAddRef()) return;
 
@@ -679,8 +682,13 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             {
                 var bmp = shared.Bitmap;
                 if (bmp is null) return;
+                if (existingWidth > 0 && bmp.Width <= existingWidth) return;
+
                 var coverBytes = _imgProc.CreateCoverJpeg(bmp);
-                _libraryRepo.UpdateCoverIfMissing(ComicPath, coverBytes);
+                if (existingWidth == 0)
+                    _libraryRepo.UpdateCoverIfMissing(ComicPath, coverBytes);
+                else
+                    _libraryRepo.UpdateCover(ComicPath, coverBytes);
             }
             catch { }
             finally

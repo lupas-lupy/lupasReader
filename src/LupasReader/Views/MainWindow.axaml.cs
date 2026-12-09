@@ -270,6 +270,13 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (ctrl && !_vm.IsAnyReaderActive && !_vm.SettingsVm.IsOpen && !_vm.HelpVm.IsOpen &&
+            e.Key is Key.OemPlus or Key.Add or Key.OemMinus or Key.Subtract)
+        {
+            _vm.Library.StepCardScale(e.Key is Key.OemPlus or Key.Add ? 1 : -1);
+            e.Handled = true;
+            return;
+        }
 
         if (_vm.IsAdjacentComicDialogOpen)
         {
@@ -311,7 +318,7 @@ public partial class MainWindow : Window
 
             case Key.F1:
                 if (_vm.HelpVm.IsOpen) _vm.HelpVm.Close();
-                else _vm.HelpVm.Open();
+                else _vm.HelpVm.OpenTab(_vm.IsAnyReaderActive ? 0 : 4);
                 e.Handled = true;
                 break;
 

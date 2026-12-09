@@ -38,6 +38,7 @@ public sealed class AppSettings
 {
     public string Language { get; set; } = "auto";
     public string Theme { get; set; } = "dark";
+    public int LibraryCardScaleIndex { get; set; } = 1; // 0=0.75x, 1=1x, 2=1.5x, 3=2x
     public string ReaderBg { get; set; } = "default";
     public ViewMode ViewMode { get; set; } = ViewMode.Single;
     public FitMode FitMode { get; set; } = FitMode.FitWidth;

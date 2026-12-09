@@ -59,7 +59,7 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
             try
             {
                 using var ms = new MemoryStream(entry.CoverBytes);
-                CoverImage = Bitmap.DecodeToWidth(ms, 220);
+                CoverImage = Bitmap.DecodeToWidth(ms, 600);
             }
             catch
             {
@@ -83,24 +83,71 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
 
 public sealed partial class LibraryViewModel : ViewModelBase
 {
+    public static readonly double[] ScaleSteps = [0.75, 1.0, 1.5, 2.0];
+
     private readonly LibraryRepository _libraryRepo;
+    private readonly SettingsRepository _settingsRepo;
+    private readonly AppSettings _settings;
     private readonly LocalizationService _loc;
     private List<LibraryEntry> _allEntries = [];
 
     [ObservableProperty] private string _searchQuery = "";
     [ObservableProperty] private int _sortIndex = 0; // 0: Recent, 1: Name, 2: Progress
     [ObservableProperty] private bool _isEmpty = true;
+    [ObservableProperty] private int _cardScaleIndex;
+
+    public double CardScale => ScaleSteps[Math.Clamp(CardScaleIndex, 0, ScaleSteps.Length - 1)];
+    public double CardWidth => Math.Round(178.0 * CardScale);
+    public double CoverHeight => Math.Round(238.0 * CardScale);
+    public double CardTitleFontSize => Math.Round(13.0 * Math.Clamp(CardScale, 0.9, 1.25), 1);
 
     public ObservableCollection<LibraryCardViewModel> Cards { get; } = [];
     public LocalizationService Loc => _loc;
 
     public event Action<string>? ComicOpenRequested;
+    public event Action? CardScaleChanged;
 
-    public LibraryViewModel(LibraryRepository libraryRepo, LocalizationService loc)
+    public LibraryViewModel(
+        LibraryRepository libraryRepo,
+        SettingsRepository settingsRepo,
+        AppSettings settings,
+        LocalizationService loc)
     {
         _libraryRepo = libraryRepo;
+        _settingsRepo = settingsRepo;
+        _settings = settings;
         _loc = loc;
+        _cardScaleIndex = Math.Clamp(_settings.LibraryCardScaleIndex, 0, ScaleSteps.Length - 1);
         _loc.PropertyChanged += (_, _) => RebuildCards();
+    }
+
+    partial void OnCardScaleIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(CardScale));
+        OnPropertyChanged(nameof(CardWidth));
+        OnPropertyChanged(nameof(CoverHeight));
+        OnPropertyChanged(nameof(CardTitleFontSize));
+    }
+
+    public void SetCardScaleIndex(int index, bool persist = true)
+    {
+        int clamped = Math.Clamp(index, 0, ScaleSteps.Length - 1);
+        if (CardScaleIndex != clamped)
+            CardScaleIndex = clamped;
+
+        if (persist && _settings.LibraryCardScaleIndex != clamped)
+        {
+            _settings.LibraryCardScaleIndex = clamped;
+            _settingsRepo.Set(nameof(AppSettings.LibraryCardScaleIndex), clamped);
+            CardScaleChanged?.Invoke();
+        }
+    }
+
+    public void StepCardScale(int delta)
+    {
+        if (delta == 0) return;
+        int next = Math.Clamp(CardScaleIndex + (delta > 0 ? 1 : -1), 0, ScaleSteps.Length - 1);
+        SetCardScaleIndex(next, persist: true);
     }
 
     partial void OnSearchQueryChanged(string value) => RebuildCards();

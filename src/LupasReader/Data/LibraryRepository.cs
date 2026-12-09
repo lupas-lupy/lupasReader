@@ -185,6 +185,23 @@ public sealed class LibraryRepository
         }
     }
 
+    public void UpdateCover(string filePath, byte[] coverJpegBytes)
+    {
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE Library
+                SET CoverBlob = $blob
+                WHERE FilePath = $fp;
+                """;
+            cmd.Parameters.AddWithValue("$fp", filePath);
+            cmd.Parameters.Add("$blob", SqliteType.Blob).Value = coverJpegBytes;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     public void SaveImageSettings(string filePath, ComicImageSettings? settings)
     {
         lock (_lock)

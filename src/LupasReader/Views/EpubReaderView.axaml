@@ -209,17 +209,18 @@
       <TextBlock Text="{Binding HudMessage}" Foreground="#ffffff" FontSize="13" FontWeight="SemiBold" />
     </Border>
 
-    <!-- MODAL: OPCIONES DE EBOOK -->
-    <Panel IsVisible="{Binding IsOptionsOpen}">
-      <Border Background="#99000000" PointerPressed="OptionsBackdrop_PointerPressed" />
-      <Border Width="560" MaxWidth="620" MaxHeight="620"
+    <!-- PANEL FLOTANTE NO MODAL: OPCIONES DE EBOOK -->
+    <Panel IsVisible="{Binding IsOptionsOpen}" ZIndex="40">
+      <Border Background="Transparent" PointerPressed="OptionsBackdrop_PointerPressed" />
+      <Border Width="460" MaxHeight="640"
               Background="{DynamicResource BgPanelBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}"
               BorderThickness="1"
               CornerRadius="12"
-              Padding="20"
-              HorizontalAlignment="Center"
-              VerticalAlignment="Center">
+              Padding="18"
+              Margin="0,50,14,14"
+              HorizontalAlignment="Right"
+              VerticalAlignment="Top">
         <ScrollViewer HorizontalScrollBarVisibility="Disabled">
           <StackPanel Spacing="12">
             <Grid ColumnDefinitions="*,Auto">

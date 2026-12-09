@@ -43,6 +43,12 @@ public sealed partial class HelpDialogViewModel : ViewModelBase
         IsOpen = true;
     }
 
+    public void OpenTab(int tabIndex)
+    {
+        SelectedTabIndex = Math.Clamp(tabIndex, 0, 4);
+        Open();
+    }
+
     [RelayCommand]
     public void Close() => IsOpen = false;
 

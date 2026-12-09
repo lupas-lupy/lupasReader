@@ -312,7 +312,11 @@
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" Margin="12,0,0,0" VerticalAlignment="Center">
           <TextBox x:Name="PageInputBox"
                    Text="{Binding PageInputText}"
-                   Width="52" Padding="4,2" TextAlignment="Center"
+                   Width="52" Height="24" MinHeight="24"
+                   Padding="4,0" FontSize="12"
+                   TextAlignment="Center"
+                   VerticalAlignment="Center"
+                   VerticalContentAlignment="Center"
                    KeyDown="PageInputBox_KeyDown" />
           <TextBlock Text="/" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
           <TextBlock Text="{Binding TotalPages}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />

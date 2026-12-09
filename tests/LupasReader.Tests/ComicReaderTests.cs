@@ -795,16 +795,81 @@ public sealed class ComicReaderTests : IDisposable
         var jpegBytes = proc.CreateCoverJpeg(src);
         using var cover = SKBitmap.Decode(jpegBytes)!;
 
-        Assert.Equal(300, cover.Width);
-        Assert.Equal(400, cover.Height);
+        Assert.Equal(540, cover.Width);
+        Assert.Equal(720, cover.Height);
 
-        var topPx = cover.GetPixel(150, 5);
-        var bottomPx = cover.GetPixel(150, 394);
-        var centerPx = cover.GetPixel(150, 200);
+        var topPx = cover.GetPixel(270, 5);
+        var bottomPx = cover.GetPixel(270, 714);
+        var centerPx = cover.GetPixel(270, 360);
 
         Assert.True(topPx.Red < 15 && topPx.Green < 15 && topPx.Blue < 15);
         Assert.True(bottomPx.Red < 15 && bottomPx.Green < 15 && bottomPx.Blue < 15);
         Assert.True(centerPx.Blue > 150);
+    }
+
+    [Fact]
+    public async Task CbzExport_IgnoresMacOsxAndInvalidImageFiles()
+    {
+        var inputCbz = Path.Combine(_tempDir, "with_junk.cbz");
+        var outputCbz = Path.Combine(_tempDir, "clean_out.cbz");
+
+        var valid1 = CreateTestPngBytes(40, 60, new SKColor(200, 40, 40));
+        var valid2 = CreateTestPngBytes(40, 60, new SKColor(40, 200, 40));
+        var fakeBytes = System.Text.Encoding.UTF8.GetBytes("AppleDouble fake metadata not an image");
+
+        using (var fs = File.Create(inputCbz))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            var e1 = zip.CreateEntry("01.png");
+            using (var s = e1.Open()) s.Write(valid1);
+
+            var mac = zip.CreateEntry("__MACOSX/._01.png");
+            using (var s = mac.Open()) s.Write(fakeBytes);
+
+            var bad = zip.CreateEntry("02_corrupt.jpg");
+            using (var s = bad.Open()) s.Write(fakeBytes);
+
+            var e2 = zip.CreateEntry("03.png");
+            using (var s = e2.Open()) s.Write(valid2);
+        }
+
+        var proc = new ImageProcessingService();
+        var exportSvc = new CbzExportService(proc);
+
+        using var source = ComicSourceFactory.Open(inputCbz);
+        await exportSvc.ExportAsync(source, new ExportOptions
+        {
+            OutputPath = outputCbz,
+            Format = "png",
+            Quality = 90,
+            ScaleMode = "original",
+            Threads = 2
+        }, progress: null, ct: CancellationToken.None);
+
+        using var outZip = ZipFile.OpenRead(outputCbz);
+        var names = outZip.Entries.Select(e => e.FullName).OrderBy(n => n).ToArray();
+        Assert.Equal(["01.png", "03.png"], names);
+    }
+
+    [Fact]
+    public void AppDatabase_DeleteDatabaseFiles_RemovesDatabaseAndWalFiles()
+    {
+        var dbPath = Path.Combine(_tempDir, "reset_test.db");
+        var db = new AppDatabase(dbPath);
+        var settingsRepo = new SettingsRepository(db);
+        settingsRepo.Set(nameof(AppSettings.Theme), "light");
+
+        Assert.True(File.Exists(dbPath));
+
+        AppDatabase.DeleteDatabaseFiles(dbPath);
+
+        Assert.False(File.Exists(dbPath));
+        Assert.False(File.Exists(dbPath + "-wal"));
+        Assert.False(File.Exists(dbPath + "-shm"));
+
+        var freshDb = new AppDatabase(dbPath);
+        var freshSettings = new SettingsRepository(freshDb).Load();
+        Assert.Equal("dark", freshSettings.Theme);
     }
 
     private static void WriteZipText(System.IO.Compression.ZipArchive zip, string entryName, string content)
