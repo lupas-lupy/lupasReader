@@ -53,7 +53,13 @@
           <Button Classes="icon-btn"
                   Command="{Binding OpenFolderDialogCommand}"
                   ToolTip.Tip="{Binding Loc[file.openFolder]}"
-                  Content="📁" Margin="0,0,8,0" />
+                  Content="📁" Margin="0,0,6,0" />
+
+          <Button Classes="icon-btn"
+                  Command="{Binding RequestClearLibraryCommand}"
+                  IsVisible="{Binding !Library.IsEmpty}"
+                  ToolTip.Tip="{Binding Loc[library.clearAllTooltip]}"
+                  Content="🗑" Margin="0,0,8,0" />
 
           <Button Classes="icon-btn"
                   Command="{Binding SettingsVm.ToggleCommand}"

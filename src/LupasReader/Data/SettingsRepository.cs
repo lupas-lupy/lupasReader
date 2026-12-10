@@ -70,6 +70,7 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.WindowX), out v) && int.TryParse(v, out i)) s.WindowX = i;
         if (map.TryGetValue(nameof(AppSettings.WindowY), out v) && int.TryParse(v, out i)) s.WindowY = i;
         if (map.TryGetValue(nameof(AppSettings.WindowMaximized), out v) && bool.TryParse(v, out b)) s.WindowMaximized = b;
+        if (map.TryGetValue(nameof(AppSettings.WindowFullscreen), out v) && bool.TryParse(v, out b)) s.WindowFullscreen = b;
 
         if (map.TryGetValue(nameof(AppSettings.EpubReadingMode), out v) && Enum.TryParse<EpubReadingMode>(v, true, out var erm)) s.EpubReadingMode = erm;
         if (map.TryGetValue(nameof(AppSettings.EpubTheme), out v) && Enum.TryParse<EpubTheme>(v, true, out var et)) s.EpubTheme = et;
@@ -154,6 +155,7 @@ public sealed class SettingsRepository
             (nameof(AppSettings.WindowX), s.WindowX),
             (nameof(AppSettings.WindowY), s.WindowY),
             (nameof(AppSettings.WindowMaximized), s.WindowMaximized),
+            (nameof(AppSettings.WindowFullscreen), s.WindowFullscreen),
             (nameof(AppSettings.EpubReadingMode), s.EpubReadingMode),
             (nameof(AppSettings.EpubTheme), s.EpubTheme),
             (nameof(AppSettings.EpubFontFamily), s.EpubFontFamily),

@@ -895,6 +895,52 @@ public sealed class ComicReaderTests : IDisposable
         Assert.Null(await tcs2.Task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
+    [Fact]
+    public void LibraryRepository_ClearAll_RemovesAllEntriesAndThumbnails()
+    {
+        var dbPath = Path.Combine(_tempDir, "clear_lib.db");
+        var db = new AppDatabase(dbPath);
+        var libRepo = new LibraryRepository(db);
+        var thumbRepo = new ThumbnailCacheRepository(db);
+
+        libRepo.TouchOpened(@"C:\a.cbz", 10, new ComicImageSettings(), null);
+        libRepo.TouchOpened(@"C:\b.epub", 5, new ComicImageSettings(), null);
+        thumbRepo.SaveThumbnail(@"C:\a.cbz", 0, [1, 2, 3]);
+
+        Assert.Equal(2, libRepo.GetAll().Count);
+        Assert.NotNull(thumbRepo.GetThumbnail(@"C:\a.cbz", 0));
+
+        libRepo.ClearAll();
+
+        Assert.Empty(libRepo.GetAll());
+        Assert.Null(thumbRepo.GetThumbnail(@"C:\a.cbz", 0));
+    }
+
+    [Fact]
+    public void SettingsRepository_PersistsWindowFullscreenAndBounds()
+    {
+        var dbPath = Path.Combine(_tempDir, "win_state.db");
+        var db = new AppDatabase(dbPath);
+        var repo = new SettingsRepository(db);
+
+        var settings = repo.Load();
+        settings.WindowFullscreen = true;
+        settings.WindowMaximized = false;
+        settings.WindowX = 120;
+        settings.WindowY = 80;
+        settings.WindowWidth = 1400;
+        settings.WindowHeight = 900;
+        repo.SaveAll(settings);
+
+        var reloaded = repo.Load();
+        Assert.True(reloaded.WindowFullscreen);
+        Assert.False(reloaded.WindowMaximized);
+        Assert.Equal(120, reloaded.WindowX);
+        Assert.Equal(80, reloaded.WindowY);
+        Assert.Equal(1400, reloaded.WindowWidth);
+        Assert.Equal(900, reloaded.WindowHeight);
+    }
+
     private static void WriteZipText(System.IO.Compression.ZipArchive zip, string entryName, string content)
     {
         var entry = zip.CreateEntry(entryName);

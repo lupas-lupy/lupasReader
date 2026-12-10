@@ -118,9 +118,11 @@
                      FontSize="15" HorizontalAlignment="Center" TextAlignment="Center"
                      Foreground="{DynamicResource TextPrimaryBrush}" />
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12">
-            <Button Classes="primary-btn" Command="{Binding ContinueFromSavedCommand}"
+            <Button x:Name="ContinueYesBtn" Focusable="True"
+                    Classes="primary-btn" Command="{Binding ContinueFromSavedCommand}"
                     Content="{Binding Loc[continue.yes]}" />
-            <Button Classes="secondary-btn" Command="{Binding ContinueFromBeginningCommand}"
+            <Button x:Name="ContinueNoBtn" Focusable="True"
+                    Classes="secondary-btn" Command="{Binding ContinueFromBeginningCommand}"
                     Content="{Binding Loc[continue.no]}" />
           </StackPanel>
         </StackPanel>
@@ -170,8 +172,53 @@
         <StackPanel Spacing="16">
           <TextBlock Text="{Binding AlertText}" TextWrapping="Wrap"
                      Foreground="{DynamicResource TextPrimaryBrush}" FontSize="14" />
-          <Button Classes="primary-btn" Command="{Binding CloseAlertCommand}"
+          <Button x:Name="AlertCloseBtn" Focusable="True"
+                  Classes="primary-btn" Command="{Binding CloseAlertCommand}"
                   Content="{Binding Loc[common.close]}" HorizontalAlignment="Right" />
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- DIÁLOGO: ARCHIVO NO ENCONTRADO EN LIBRERÍA -->
+    <Grid Background="#99000000" IsVisible="{Binding IsMissingFileDialogOpen}">
+      <Border Width="440" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+              CornerRadius="12" Padding="24"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="18">
+          <TextBlock Text="{Binding MissingFilePromptText}" TextWrapping="Wrap"
+                     FontSize="14.5" HorizontalAlignment="Center" TextAlignment="Center"
+                     Foreground="{DynamicResource TextPrimaryBrush}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12">
+            <Button x:Name="MissingRemoveYesBtn" Focusable="True"
+                    Classes="primary-btn" Command="{Binding ConfirmRemoveMissingCommand}"
+                    Content="{Binding Loc[common.yes]}" />
+            <Button x:Name="MissingRemoveNoBtn" Focusable="True"
+                    Classes="secondary-btn" Command="{Binding CancelRemoveMissingCommand}"
+                    Content="{Binding Loc[common.no]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- DIÁLOGO: VACIAR LIBRERÍA -->
+    <Grid Background="#99000000" IsVisible="{Binding IsClearLibraryDialogOpen}">
+      <Border Width="420" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+              CornerRadius="12" Padding="24"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="18">
+          <TextBlock Text="{Binding Loc[library.clearAllConfirm]}" TextWrapping="Wrap"
+                     FontSize="15" HorizontalAlignment="Center" TextAlignment="Center"
+                     Foreground="{DynamicResource TextPrimaryBrush}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12">
+            <Button x:Name="ClearLibConfirmBtn" Focusable="True"
+                    Classes="primary-btn" Command="{Binding ConfirmClearLibraryCommand}"
+                    Content="{Binding Loc[library.clearAllBtn]}" />
+            <Button x:Name="ClearLibCancelBtn" Focusable="True"
+                    Classes="secondary-btn" Command="{Binding CancelClearLibraryCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+          </StackPanel>
         </StackPanel>
       </Border>
     </Grid>

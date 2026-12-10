@@ -242,4 +242,26 @@ public sealed class LibraryRepository
             tx.Commit();
         }
     }
+
+    public void ClearAll()
+    {
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            using var tx = conn.BeginTransaction();
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = "DELETE FROM Library;";
+                cmd.ExecuteNonQuery();
+            }
+            using (var cmdCache = conn.CreateCommand())
+            {
+                cmdCache.Transaction = tx;
+                cmdCache.CommandText = "DELETE FROM ThumbnailCache;";
+                cmdCache.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
 }

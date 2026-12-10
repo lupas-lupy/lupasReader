@@ -190,9 +190,17 @@ public sealed partial class LibraryViewModel : ViewModelBase
         }
     }
 
+    public void RemoveByPath(string filePath) => RemoveEntry(filePath);
+
     private void RemoveEntry(string filePath)
     {
         _libraryRepo.Remove(filePath);
+        Refresh();
+    }
+
+    public void ClearAll()
+    {
+        _libraryRepo.ClearAll();
         Refresh();
     }
 }

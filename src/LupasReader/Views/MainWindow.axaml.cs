@@ -16,6 +16,10 @@ public partial class MainWindow : Window
     private readonly MainWindowViewModel _vm = null!;
     private readonly AppSettings _settings = null!;
     private WindowState _preFullscreenState = WindowState.Normal;
+    private PixelPoint _lastNormalPosition;
+    private double _lastNormalWidth;
+    private double _lastNormalHeight;
+    private bool _hasNormalBounds;
 
     public MainWindow()
     {
@@ -31,13 +35,25 @@ public partial class MainWindow : Window
 
         Width = Math.Max(900, settings.WindowWidth);
         Height = Math.Max(600, settings.WindowHeight);
+        _lastNormalWidth = Width;
+        _lastNormalHeight = Height;
         if (settings.WindowX.HasValue && settings.WindowY.HasValue)
         {
             WindowStartupLocation = WindowStartupLocation.Manual;
             Position = new PixelPoint(settings.WindowX.Value, settings.WindowY.Value);
+            _lastNormalPosition = Position;
+            _hasNormalBounds = true;
         }
-        if (settings.WindowMaximized)
+        if (settings.WindowFullscreen)
+        {
+            _preFullscreenState = settings.WindowMaximized ? WindowState.Maximized : WindowState.Normal;
+            WindowState = WindowState.FullScreen;
+            _vm.OnWindowFullscreenChanged(true);
+        }
+        else if (settings.WindowMaximized)
+        {
             WindowState = WindowState.Maximized;
+        }
 
         WireWindowEvents();
     }
@@ -53,16 +69,24 @@ public partial class MainWindow : Window
         _vm.CloseWindowRequested += Close;
         _vm.FullscreenToggleRequested += ToggleFullscreen;
 
+        PositionChanged += (_, _) => TrackNormalBounds();
+        SizeChanged += (_, _) => TrackNormalBounds();
+
         Closing += (_, _) =>
         {
-            if (WindowState == WindowState.Normal)
+            TrackNormalBounds();
+            if (_hasNormalBounds)
             {
-                _settings.WindowWidth = Width;
-                _settings.WindowHeight = Height;
-                _settings.WindowX = Position.X;
-                _settings.WindowY = Position.Y;
+                _settings.WindowWidth = Math.Max(900, _lastNormalWidth);
+                _settings.WindowHeight = Math.Max(600, _lastNormalHeight);
+                _settings.WindowX = _lastNormalPosition.X;
+                _settings.WindowY = _lastNormalPosition.Y;
             }
-            _settings.WindowMaximized = WindowState == WindowState.Maximized;
+            bool isFs = WindowState == WindowState.FullScreen;
+            _settings.WindowFullscreen = isFs;
+            _settings.WindowMaximized = isFs
+                ? (_preFullscreenState == WindowState.Maximized)
+                : (WindowState == WindowState.Maximized);
             _vm.SaveAllOnShutdown();
         };
 
@@ -81,7 +105,35 @@ public partial class MainWindow : Window
             {
                 Dispatcher.UIThread.Post(() => AdjacentContinueBtn.Focus(), DispatcherPriority.Input);
             }
+            else if (e.PropertyName == nameof(MainWindowViewModel.IsContinueDialogOpen) && _vm.IsContinueDialogOpen)
+            {
+                Dispatcher.UIThread.Post(() => ContinueYesBtn.Focus(), DispatcherPriority.Input);
+            }
+            else if (e.PropertyName == nameof(MainWindowViewModel.IsAlertOpen) && _vm.IsAlertOpen)
+            {
+                Dispatcher.UIThread.Post(() => AlertCloseBtn.Focus(), DispatcherPriority.Input);
+            }
+            else if (e.PropertyName == nameof(MainWindowViewModel.IsClearLibraryDialogOpen) && _vm.IsClearLibraryDialogOpen)
+            {
+                Dispatcher.UIThread.Post(() => ClearLibCancelBtn.Focus(), DispatcherPriority.Input);
+            }
+            else if (e.PropertyName == nameof(MainWindowViewModel.IsMissingFileDialogOpen) && _vm.IsMissingFileDialogOpen)
+            {
+                Dispatcher.UIThread.Post(() => MissingRemoveYesBtn.Focus(), DispatcherPriority.Input);
+            }
         };
+    }
+
+    private void TrackNormalBounds()
+    {
+        if (WindowState != WindowState.Normal) return;
+        if (Width >= 900 && Height >= 600)
+        {
+            _lastNormalWidth = Width;
+            _lastNormalHeight = Height;
+            _lastNormalPosition = Position;
+            _hasNormalBounds = true;
+        }
     }
 
     private void ToggleMaximizeRestore()
@@ -280,6 +332,100 @@ public partial class MainWindow : Window
             e.Key is Key.OemPlus or Key.Add or Key.OemMinus or Key.Subtract)
         {
             _vm.Library.StepCardScale(e.Key is Key.OemPlus or Key.Add ? 1 : -1);
+            e.Handled = true;
+            return;
+        }
+
+        if (_vm.IsLoading)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (_vm.IsAlertOpen)
+        {
+            if (e.Key is Key.Enter or Key.Return or Key.Space or Key.Escape)
+                _vm.CloseAlertCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
+        if (_vm.IsContinueDialogOpen)
+        {
+            if (e.Key is Key.Tab or Key.Left or Key.Right)
+            {
+                if (ContinueYesBtn.IsFocused)
+                    ContinueNoBtn.Focus();
+                else
+                    ContinueYesBtn.Focus();
+            }
+            else if (e.Key is Key.Enter or Key.Return or Key.Space)
+            {
+                if (ContinueNoBtn.IsFocused)
+                    _vm.ContinueFromBeginningCommand.Execute(null);
+                else
+                    _vm.ContinueFromSavedCommand.Execute(null);
+            }
+            else if (e.Key == Key.Escape)
+            {
+                _vm.ContinueFromBeginningCommand.Execute(null);
+            }
+            e.Handled = true;
+            return;
+        }
+
+        if (_vm.IsClearLibraryDialogOpen)
+        {
+            if (e.Key is Key.Tab or Key.Left or Key.Right)
+            {
+                if (ClearLibConfirmBtn.IsFocused)
+                    ClearLibCancelBtn.Focus();
+                else
+                    ClearLibConfirmBtn.Focus();
+            }
+            else if (e.Key is Key.Enter or Key.Return or Key.Space)
+            {
+                if (ClearLibConfirmBtn.IsFocused)
+                    _vm.ConfirmClearLibraryCommand.Execute(null);
+                else
+                    _vm.CancelClearLibraryCommand.Execute(null);
+            }
+            else if (e.Key == Key.Escape)
+            {
+                _vm.CancelClearLibraryCommand.Execute(null);
+            }
+            e.Handled = true;
+            return;
+        }
+
+        if (_vm.IsMissingFileDialogOpen)
+        {
+            if (e.Key is Key.Tab or Key.Left or Key.Right)
+            {
+                if (MissingRemoveYesBtn.IsFocused)
+                    MissingRemoveNoBtn.Focus();
+                else
+                    MissingRemoveYesBtn.Focus();
+            }
+            else if (e.Key is Key.Enter or Key.Return or Key.Space)
+            {
+                if (MissingRemoveNoBtn.IsFocused)
+                    _vm.CancelRemoveMissingCommand.Execute(null);
+                else
+                    _vm.ConfirmRemoveMissingCommand.Execute(null);
+            }
+            else if (e.Key == Key.Escape)
+            {
+                _vm.CancelRemoveMissingCommand.Execute(null);
+            }
+            e.Handled = true;
+            return;
+        }
+
+        if (_vm.ExportVm.IsOpen)
+        {
+            if (e.Key == Key.Escape && !_vm.ExportVm.IsExporting)
+                _vm.ExportVm.CancelOrCloseCommand.Execute(null);
             e.Handled = true;
             return;
         }

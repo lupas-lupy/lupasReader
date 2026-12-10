@@ -52,6 +52,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty] private bool _isAlertOpen;
     [ObservableProperty] private string _alertText = "";
 
+    [ObservableProperty] private bool _isClearLibraryDialogOpen;
+
+    [ObservableProperty] private bool _isMissingFileDialogOpen;
+    [ObservableProperty] private string _missingFilePromptText = "";
+    private string? _pendingMissingFilePath;
+
     [ObservableProperty] private bool _nightFilterEnabled;
     [ObservableProperty] private double _nightOverlayOpacity = 0.25;
 
@@ -345,7 +351,18 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (!File.Exists(filePath) && !Directory.Exists(filePath))
         {
             if (!silentErrors)
-                ShowAlert(_loc.Translate("err.open", ("error", filePath)));
+            {
+                if (_libraryRepo.GetByPath(filePath) is not null)
+                {
+                    _pendingMissingFilePath = filePath;
+                    MissingFilePromptText = _loc.Translate("library.missingRemovePrompt", ("path", filePath));
+                    IsMissingFileDialogOpen = true;
+                }
+                else
+                {
+                    ShowAlert(_loc.Translate("err.open", ("error", filePath)));
+                }
+            }
             return false;
         }
 
@@ -675,6 +692,40 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     [RelayCommand]
     private void CloseAlert() => IsAlertOpen = false;
+
+    [RelayCommand]
+    private void RequestClearLibrary()
+    {
+        if (!Library.IsEmpty)
+            IsClearLibraryDialogOpen = true;
+    }
+
+    [RelayCommand]
+    private void ConfirmClearLibrary()
+    {
+        IsClearLibraryDialogOpen = false;
+        Library.ClearAll();
+    }
+
+    [RelayCommand]
+    private void CancelClearLibrary() => IsClearLibraryDialogOpen = false;
+
+    [RelayCommand]
+    private void ConfirmRemoveMissing()
+    {
+        IsMissingFileDialogOpen = false;
+        var path = _pendingMissingFilePath;
+        _pendingMissingFilePath = null;
+        if (!string.IsNullOrEmpty(path))
+            Library.RemoveByPath(path);
+    }
+
+    [RelayCommand]
+    private void CancelRemoveMissing()
+    {
+        IsMissingFileDialogOpen = false;
+        _pendingMissingFilePath = null;
+    }
 
     public void ShowAlert(string message)
     {

@@ -76,6 +76,7 @@ public sealed class AppSettings
     public int? WindowX { get; set; }
     public int? WindowY { get; set; }
     public bool WindowMaximized { get; set; } = false;
+    public bool WindowFullscreen { get; set; } = false;
 
     public EpubReadingMode EpubReadingMode { get; set; } = EpubReadingMode.Scroll;
     public EpubTheme EpubTheme { get; set; } = EpubTheme.Dark;
