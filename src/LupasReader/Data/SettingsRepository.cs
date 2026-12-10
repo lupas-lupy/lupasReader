@@ -64,6 +64,9 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.ExportScaleMode), out v)) s.ExportScaleMode = v;
         if (map.TryGetValue(nameof(AppSettings.ExportScaleValue), out v) && int.TryParse(v, out i)) s.ExportScaleValue = i;
         if (map.TryGetValue(nameof(AppSettings.ExportThreads), out v) && int.TryParse(v, out i)) s.ExportThreads = Math.Max(0, i);
+        if (map.TryGetValue(nameof(AppSettings.ExportOutputFolder), out v)) s.ExportOutputFolder = v;
+        if (map.TryGetValue(nameof(AppSettings.ExportFileSuffix), out v)) s.ExportFileSuffix = v;
+        if (map.TryGetValue(nameof(AppSettings.LogFilePath), out v)) s.LogFilePath = v;
 
         if (map.TryGetValue(nameof(AppSettings.WindowWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.WindowWidth = Math.Max(900, d);
         if (map.TryGetValue(nameof(AppSettings.WindowHeight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.WindowHeight = Math.Max(600, d);
@@ -87,6 +90,12 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.EpubMarginLeft), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginLeft = Math.Clamp(d, 0, 180);
         if (map.TryGetValue(nameof(AppSettings.EpubMarginRight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginRight = Math.Clamp(d, 0, 180);
         if (map.TryGetValue(nameof(AppSettings.EpubTocWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubTocWidth = Math.Clamp(d, 180, 500);
+        if (map.TryGetValue(nameof(AppSettings.EpubClickToTurnPage), out v) && bool.TryParse(v, out b)) s.EpubClickToTurnPage = b;
+        if (map.TryGetValue(nameof(AppSettings.EpubShowHighlights), out v) && bool.TryParse(v, out b)) s.EpubShowHighlights = b;
+        if (map.TryGetValue(nameof(AppSettings.TtsVoiceName), out v)) s.TtsVoiceName = v;
+        if (map.TryGetValue(nameof(AppSettings.TtsRate), out v) && int.TryParse(v, out i)) s.TtsRate = Math.Clamp(i, -10, 10);
+        if (map.TryGetValue(nameof(AppSettings.TtsVolume), out v) && int.TryParse(v, out i)) s.TtsVolume = Math.Clamp(i, 0, 100);
+        if (map.TryGetValue(nameof(AppSettings.TtsPitch), out v) && int.TryParse(v, out i)) s.TtsPitch = Math.Clamp(i, -50, 50);
 
         return s;
     }
@@ -150,6 +159,9 @@ public sealed class SettingsRepository
             (nameof(AppSettings.ExportScaleMode), s.ExportScaleMode),
             (nameof(AppSettings.ExportScaleValue), s.ExportScaleValue),
             (nameof(AppSettings.ExportThreads), s.ExportThreads),
+            (nameof(AppSettings.ExportOutputFolder), s.ExportOutputFolder),
+            (nameof(AppSettings.ExportFileSuffix), s.ExportFileSuffix),
+            (nameof(AppSettings.LogFilePath), s.LogFilePath),
             (nameof(AppSettings.WindowWidth), s.WindowWidth),
             (nameof(AppSettings.WindowHeight), s.WindowHeight),
             (nameof(AppSettings.WindowX), s.WindowX),
@@ -171,6 +183,12 @@ public sealed class SettingsRepository
             (nameof(AppSettings.EpubMarginLeft), s.EpubMarginLeft),
             (nameof(AppSettings.EpubMarginRight), s.EpubMarginRight),
             (nameof(AppSettings.EpubTocWidth), s.EpubTocWidth),
+            (nameof(AppSettings.EpubClickToTurnPage), s.EpubClickToTurnPage),
+            (nameof(AppSettings.EpubShowHighlights), s.EpubShowHighlights),
+            (nameof(AppSettings.TtsVoiceName), s.TtsVoiceName),
+            (nameof(AppSettings.TtsRate), s.TtsRate),
+            (nameof(AppSettings.TtsVolume), s.TtsVolume),
+            (nameof(AppSettings.TtsPitch), s.TtsPitch),
         };
 
         lock (_lock)

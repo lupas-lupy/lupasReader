@@ -11,12 +11,25 @@ namespace LupasReader.ViewModels;
 
 public sealed record LanguageChoice(string Code, string DisplayName);
 
+public sealed partial class FileAssociationItem : ObservableObject
+{
+    public string Extension { get; }
+    [ObservableProperty] private bool _isSelected;
+
+    public FileAssociationItem(string extension, bool isSelected)
+    {
+        Extension = extension;
+        IsSelected = isSelected;
+    }
+}
+
 public sealed partial class SettingsViewModel : ViewModelBase
 {
     private readonly SettingsRepository _settingsRepo;
     private readonly LibraryRepository _libraryRepo;
     private readonly AppDatabase _db;
     private readonly ThumbnailCacheRepository _thumbCacheRepo;
+    private readonly LogService _logService;
     private readonly LocalizationService _loc;
     private readonly AppSettings _settings;
 
@@ -26,6 +39,13 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public LocalizationService Loc => _loc;
     public ObservableCollection<LanguageChoice> Languages { get; } = [];
     public ObservableCollection<EpubFontChoice> EpubFonts { get; } = [];
+    public ObservableCollection<FileAssociationItem> FileAssociations { get; } = [];
+
+    public int ExportMaxThreads { get; } = Math.Max(1, Environment.ProcessorCount);
+    public bool IsFileAssocSupported => FileAssociationService.IsSupported;
+
+    public Func<Task<string?>>? RequestPickExportFolderAsync { get; set; }
+    public Func<string, Task<string?>>? RequestPickLogFileAsync { get; set; }
 
     [ObservableProperty] private bool _isOpen;
     [ObservableProperty] private bool _hasActiveComic;
@@ -85,7 +105,35 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private string _databaseStatusMessage = "";
     [ObservableProperty] private bool _isDatabaseBusy;
 
-    [ObservableProperty] private int _selectedComicSubTabIndex; // 0=Lectura, 1=Precarga, 2=Efectos, 3=Lupa
+    // ── Cómic: Convertir ──
+    [ObservableProperty] private int _exportFormatIndex;
+    [ObservableProperty] private int _exportQuality = 78;
+    [ObservableProperty] private int _exportScaleModeIndex;
+    [ObservableProperty] private int _exportScaleValue = 75;
+    [ObservableProperty] private int _exportThreads = 1;
+    [ObservableProperty] private string _exportOutputFolder = "";
+    [ObservableProperty] private string _exportFileSuffix = "_export";
+
+    public bool ShowExportScaleValue => ExportScaleModeIndex > 0;
+    public string ExportScaleLabel => ExportScaleModeIndex switch
+    {
+        1 => _loc["export.percent"],
+        2 => _loc["export.maxWidth"],
+        3 => _loc["export.maxHeight"],
+        _ => ""
+    };
+    public string ExportScaleUnit => ExportScaleModeIndex == 1 ? "%" : "px";
+    public int ExportScaleMin => ExportScaleModeIndex == 1 ? 10 : 200;
+    public int ExportScaleMax => ExportScaleModeIndex == 1 ? 100 : 8000;
+    public int ExportScaleStep => ExportScaleModeIndex == 1 ? 5 : 100;
+
+    // ── Otros: Logs y Asociación de archivos ──
+    [ObservableProperty] private string _logFilePathDisplay = "";
+    [ObservableProperty] private string _logSizeText = "";
+    [ObservableProperty] private string _logStatusMessage = "";
+    [ObservableProperty] private string _fileAssocStatusMessage = "";
+
+    [ObservableProperty] private int _selectedComicSubTabIndex; // 0=Lectura, 1=Precarga, 2=Efectos, 3=Lupa, 4=Convertir
     [ObservableProperty] private int _selectedEpubSubTabIndex; // 0=Lectura, 1=Página
 
     public bool IsComicTabSelected => SelectedTabIndex == 0 && HasActiveComic;
@@ -93,7 +141,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public bool IsReadingTabSelected => SelectedTabIndex == 2;
     public bool IsEpubTabSelected => SelectedTabIndex == 3;
     public bool IsInterfaceTabSelected => SelectedTabIndex == 4;
-    public bool IsSimpleTabSelected => IsAppearanceTabSelected || IsInterfaceTabSelected;
+    public bool IsSystemTabSelected => SelectedTabIndex == 5;
+    public bool IsSimpleTabSelected => IsAppearanceTabSelected || IsInterfaceTabSelected || IsSystemTabSelected;
     public bool IsEpubCustomTheme => EpubThemeIndex == 3;
     public bool IsComicReaderBgCustom => ComicReaderBgIndex == 5;
     public bool IsGlobalReaderBgCustom => GlobalReaderBgIndex == 5;
@@ -102,6 +151,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public bool IsComicSubPreload => SelectedComicSubTabIndex == 1;
     public bool IsComicSubEffects => SelectedComicSubTabIndex == 2;
     public bool IsComicSubMagnifier => SelectedComicSubTabIndex == 3;
+    public bool IsComicSubConvert => SelectedComicSubTabIndex == 4;
 
     public bool IsEpubSubReading => SelectedEpubSubTabIndex == 0;
     public bool IsEpubSubPage => SelectedEpubSubTabIndex == 1;
@@ -117,6 +167,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         LibraryRepository libraryRepo,
         AppDatabase db,
         ThumbnailCacheRepository thumbCacheRepo,
+        LogService logService,
         LocalizationService loc,
         AppSettings settings)
     {
@@ -124,6 +175,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         _libraryRepo = libraryRepo;
         _db = db;
         _thumbCacheRepo = thumbCacheRepo;
+        _logService = logService;
         _loc = loc;
         _settings = settings;
 
@@ -132,7 +184,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
         RebuildLanguageChoices();
         LoadFromAppSettings();
-        _loc.PropertyChanged += (_, _) => RebuildLanguageChoices();
+        _loc.PropertyChanged += (_, _) =>
+        {
+            RebuildLanguageChoices();
+            OnPropertyChanged(nameof(ExportScaleLabel));
+        };
     }
 
     private void RebuildLanguageChoices()
@@ -199,9 +255,33 @@ public sealed partial class SettingsViewModel : ViewModelBase
         EpubMarginRight = _settings.EpubMarginRight;
         EpubJustify = _settings.EpubJustify;
 
+        ExportFormatIndex = string.Equals(_settings.ExportFormat, "png", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        ExportQuality = Math.Clamp(_settings.ExportQuality, 1, 100);
+        ExportScaleModeIndex = _settings.ExportScaleMode switch
+        {
+            "percent" => 1,
+            "maxWidth" => 2,
+            "maxHeight" => 3,
+            _ => 0
+        };
+        ExportScaleValue = _settings.ExportScaleValue > 0 ? _settings.ExportScaleValue : 75;
+        ExportThreads = _settings.ExportThreads > 0
+            ? Math.Clamp(_settings.ExportThreads, 1, ExportMaxThreads)
+            : Math.Max(1, Math.Min(ExportMaxThreads, ExportMaxThreads - 1));
+        ExportOutputFolder = _settings.ExportOutputFolder;
+        ExportFileSuffix = string.IsNullOrEmpty(_settings.ExportFileSuffix) ? "_export" : _settings.ExportFileSuffix;
+
         RefreshDatabaseSize();
+        RefreshLogInfo();
+        RefreshFileAssociations();
         _suppressSave = false;
         OnPropertyChanged(nameof(IsGlobalReaderBgCustom));
+        OnPropertyChanged(nameof(ShowExportScaleValue));
+        OnPropertyChanged(nameof(ExportScaleLabel));
+        OnPropertyChanged(nameof(ExportScaleUnit));
+        OnPropertyChanged(nameof(ExportScaleMin));
+        OnPropertyChanged(nameof(ExportScaleMax));
+        OnPropertyChanged(nameof(ExportScaleStep));
     }
 
     public void AttachReader(ReaderViewModel? reader)
@@ -237,6 +317,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsReadingTabSelected));
         OnPropertyChanged(nameof(IsEpubTabSelected));
         OnPropertyChanged(nameof(IsInterfaceTabSelected));
+        OnPropertyChanged(nameof(IsSystemTabSelected));
         OnPropertyChanged(nameof(IsSimpleTabSelected));
         OnPropertyChanged(nameof(IsComicReaderBgCustom));
     }
@@ -273,11 +354,12 @@ public sealed partial class SettingsViewModel : ViewModelBase
     {
         if (int.TryParse(tabIdx, out int idx))
         {
-            SelectedComicSubTabIndex = Math.Clamp(idx, 0, 3);
+            SelectedComicSubTabIndex = Math.Clamp(idx, 0, 4);
             OnPropertyChanged(nameof(IsComicSubReading));
             OnPropertyChanged(nameof(IsComicSubPreload));
             OnPropertyChanged(nameof(IsComicSubEffects));
             OnPropertyChanged(nameof(IsComicSubMagnifier));
+            OnPropertyChanged(nameof(IsComicSubConvert));
         }
     }
 
@@ -286,7 +368,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     {
         if (int.TryParse(tabIdx, out int idx))
         {
-            SelectedTabIndex = Math.Clamp(idx, 1, 4);
+            SelectedTabIndex = Math.Clamp(idx, 1, 5);
             NotifyTabSelectionChanged();
         }
     }
@@ -637,6 +719,184 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public void RefreshDatabaseSize()
     {
         DatabaseSizeText = $"{_db.GetDatabaseSizeMb():0.##} MB";
+    }
+
+    // ── Cómic: Convertir ──
+    partial void OnExportFormatIndexChanged(int value)
+    {
+        if (_suppressSave) return;
+        string fmt = value == 1 ? "png" : "webp";
+        _settings.ExportFormat = fmt;
+        _settingsRepo.Set(nameof(AppSettings.ExportFormat), fmt);
+        ExportQuality = value == 1 ? 80 : 78;
+    }
+
+    partial void OnExportQualityChanged(int value)
+    {
+        if (_suppressSave) return;
+        int clamped = Math.Clamp(value, 1, 100);
+        _settings.ExportQuality = clamped;
+        _settingsRepo.Set(nameof(AppSettings.ExportQuality), clamped);
+    }
+
+    partial void OnExportScaleModeIndexChanged(int value)
+    {
+        if (_suppressSave) return;
+        string mode = value switch
+        {
+            1 => "percent",
+            2 => "maxWidth",
+            3 => "maxHeight",
+            _ => "original"
+        };
+        ExportScaleValue = value switch
+        {
+            1 => 75,
+            2 => 1600,
+            3 => 2160,
+            _ => ExportScaleValue
+        };
+        _settings.ExportScaleMode = mode;
+        _settingsRepo.Set(nameof(AppSettings.ExportScaleMode), mode);
+        OnPropertyChanged(nameof(ShowExportScaleValue));
+        OnPropertyChanged(nameof(ExportScaleLabel));
+        OnPropertyChanged(nameof(ExportScaleUnit));
+        OnPropertyChanged(nameof(ExportScaleMin));
+        OnPropertyChanged(nameof(ExportScaleMax));
+        OnPropertyChanged(nameof(ExportScaleStep));
+    }
+
+    partial void OnExportScaleValueChanged(int value)
+    {
+        if (_suppressSave) return;
+        _settings.ExportScaleValue = value;
+        _settingsRepo.Set(nameof(AppSettings.ExportScaleValue), value);
+    }
+
+    partial void OnExportThreadsChanged(int value)
+    {
+        if (_suppressSave) return;
+        int clamped = Math.Clamp(value, 1, ExportMaxThreads);
+        _settings.ExportThreads = clamped;
+        _settingsRepo.Set(nameof(AppSettings.ExportThreads), clamped);
+    }
+
+    partial void OnExportOutputFolderChanged(string value)
+    {
+        if (_suppressSave) return;
+        string clean = value?.Trim() ?? "";
+        _settings.ExportOutputFolder = clean;
+        _settingsRepo.Set(nameof(AppSettings.ExportOutputFolder), clean);
+    }
+
+    [RelayCommand]
+    private async Task BrowseExportFolderAsync()
+    {
+        if (RequestPickExportFolderAsync is null) return;
+        string? folder = await RequestPickExportFolderAsync();
+        if (!string.IsNullOrWhiteSpace(folder))
+            ExportOutputFolder = folder;
+    }
+
+    [RelayCommand]
+    private void ResetExportFolder() => ExportOutputFolder = "";
+
+    partial void OnExportFileSuffixChanged(string value)
+    {
+        if (_suppressSave) return;
+        string clean = value ?? "";
+        _settings.ExportFileSuffix = clean;
+        _settingsRepo.Set(nameof(AppSettings.ExportFileSuffix), clean);
+    }
+
+    [RelayCommand]
+    private void ResetExportFileSuffix() => ExportFileSuffix = "_export";
+
+    // ── Otros: Logs ──
+    public void RefreshLogInfo()
+    {
+        LogFilePathDisplay = _logService.GetCurrentLogPath();
+        LogSizeText = $"{_logService.GetLogSizeMb():0.##} MB";
+    }
+
+    [RelayCommand]
+    private async Task BrowseLogFileAsync()
+    {
+        if (RequestPickLogFileAsync is null) return;
+        string? path = await RequestPickLogFileAsync(_logService.GetCurrentLogPath());
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            _logService.SetLogPath(path);
+            RefreshLogInfo();
+            LogStatusMessage = _loc["settings.logPathUpdated"];
+        }
+    }
+
+    [RelayCommand]
+    private void ResetLogPath()
+    {
+        _logService.SetLogPath("");
+        RefreshLogInfo();
+        LogStatusMessage = _loc["settings.logPathReset"];
+    }
+
+    [RelayCommand]
+    private void OpenLogFolder() => _logService.OpenLogFolder();
+
+    [RelayCommand]
+    private void DeleteLog()
+    {
+        _logService.DeleteLog();
+        RefreshLogInfo();
+        LogStatusMessage = _loc["settings.logDeleted"];
+    }
+
+    // ── Otros: Asociación de archivos ──
+    public void RefreshFileAssociations()
+    {
+        if (!FileAssociationService.IsSupported) return;
+        var associated = FileAssociationService.GetCurrentlyAssociatedExtensions(FileAssociationService.AllSupportedExtensions);
+        FileAssociations.Clear();
+        foreach (var ext in FileAssociationService.AllSupportedExtensions)
+            FileAssociations.Add(new FileAssociationItem(ext, associated.Contains(ext)));
+    }
+
+    [RelayCommand]
+    private void SelectComicAssociations()
+    {
+        var comicExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { ".cbz", ".cbr", ".cb7", ".cbt", ".zip", ".rar", ".7z", ".tar", ".pdf" };
+        foreach (var item in FileAssociations)
+            item.IsSelected = comicExts.Contains(item.Extension);
+    }
+
+    [RelayCommand]
+    private void SelectEbookAssociations()
+    {
+        var ebookExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { ".epub", ".fb2", ".md", ".txt" };
+        foreach (var item in FileAssociations)
+            item.IsSelected = ebookExts.Contains(item.Extension);
+    }
+
+    [RelayCommand]
+    private void SelectAllAssociations()
+    {
+        foreach (var item in FileAssociations) item.IsSelected = true;
+    }
+
+    [RelayCommand]
+    private void ClearAllAssociations()
+    {
+        foreach (var item in FileAssociations) item.IsSelected = false;
+    }
+
+    [RelayCommand]
+    private void ApplyFileAssociations()
+    {
+        var selected = FileAssociations.Where(x => x.IsSelected).Select(x => x.Extension).ToList();
+        bool ok = FileAssociationService.ApplyAssociations(selected, FileAssociationService.AllSupportedExtensions);
+        FileAssocStatusMessage = _loc[ok ? "settings.assocApplied" : "settings.assocFailed"];
     }
 
     [RelayCommand]

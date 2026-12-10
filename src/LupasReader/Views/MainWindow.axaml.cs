@@ -63,6 +63,8 @@ public partial class MainWindow : Window
         _vm.RequestOpenFilePathAsync = PickComicFileAsync;
         _vm.RequestOpenFolderPathAsync = PickComicFolderAsync;
         _vm.ExportVm.RequestSaveFilePathAsync = PickSaveCbzFileAsync;
+        _vm.SettingsVm.RequestPickExportFolderAsync = PickExportFolderAsync;
+        _vm.SettingsVm.RequestPickLogFileAsync = PickLogFileAsync;
 
         _vm.MinimizeRequested += () => WindowState = WindowState.Minimized;
         _vm.MaximizeRestoreRequested += ToggleMaximizeRestore;
@@ -196,10 +198,18 @@ public partial class MainWindow : Window
 
     private async Task<string?> PickSaveCbzFileAsync(string defaultFileName)
     {
+        IStorageFolder? startFolder = null;
+        if (!string.IsNullOrWhiteSpace(_settings.ExportOutputFolder) && Directory.Exists(_settings.ExportOutputFolder))
+        {
+            try { startFolder = await StorageProvider.TryGetFolderFromPathAsync(_settings.ExportOutputFolder); }
+            catch { }
+        }
+
         var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = _vm.Loc["toolbar.export"],
             SuggestedFileName = defaultFileName,
+            SuggestedStartLocation = startFolder,
             DefaultExtension = "cbz",
             FileTypeChoices =
             [
@@ -207,6 +217,41 @@ public partial class MainWindow : Window
             ]
         });
 
+        return file?.TryGetLocalPath();
+    }
+
+    private async Task<string?> PickExportFolderAsync()
+    {
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = _vm.Loc["settings.exportDestFolder"],
+            AllowMultiple = false
+        });
+        return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
+    }
+
+    private async Task<string?> PickLogFileAsync(string currentPath)
+    {
+        IStorageFolder? startFolder = null;
+        var dir = Path.GetDirectoryName(currentPath);
+        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+        {
+            try { startFolder = await StorageProvider.TryGetFolderFromPathAsync(dir); }
+            catch { }
+        }
+
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = _vm.Loc["settings.logPath"],
+            SuggestedFileName = Path.GetFileName(currentPath),
+            SuggestedStartLocation = startFolder,
+            DefaultExtension = "log",
+            FileTypeChoices =
+            [
+                new FilePickerFileType("Log files") { Patterns = ["*.log", "*.txt"] },
+                FilePickerFileTypes.All
+            ]
+        });
         return file?.TryGetLocalPath();
     }
 
@@ -328,6 +373,18 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (ctrl && e.Key == Key.F && _vm.IsEpubActive && _vm.ActiveTab?.EpubReader is { } epubSearch)
+        {
+            epubSearch.OpenSearchCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.D && _vm.IsEpubActive && _vm.ActiveTab?.EpubReader is { } epubBm)
+        {
+            epubBm.ToggleBookmarkCurrentPageCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
         if (ctrl && !_vm.IsAnyReaderActive && !_vm.SettingsVm.IsOpen && !_vm.HelpVm.IsOpen &&
             e.Key is Key.OemPlus or Key.Add or Key.OemMinus or Key.Subtract)
         {
@@ -430,6 +487,20 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_vm.IsEpubActive && this.FindDescendantOfType<EpubReaderView>() is { IsNoteModalOpen: true } evNote)
+        {
+            if (e.Key == Key.Escape)
+            {
+                evNote.CloseNoteModal();
+                e.Handled = true;
+                return;
+            }
+            if (FocusManager?.GetFocusedElement() is TextBox)
+                return;
+            e.Handled = true;
+            return;
+        }
+
         if (_vm.IsAdjacentComicDialogOpen)
         {
             if (e.Key is Key.Tab or Key.Left or Key.Right)
@@ -491,6 +562,8 @@ public partial class MainWindow : Window
                 else if (_vm.SettingsVm.IsOpen) _vm.SettingsVm.Close();
                 else if (reader is not null && reader.IsEffectsOpen) reader.CloseEffects();
                 else if (reader is not null && reader.ThumbsVisible) reader.ToggleThumbs();
+                else if (epub is not null && epub.IsSearchOpen) epub.CloseSearch();
+                else if (epub is not null && epub.IsTtsSettingsOpen) epub.IsTtsSettingsOpen = false;
                 else if (epub is not null && epub.IsOptionsOpen) epub.IsOptionsOpen = false;
                 else if (_vm.IsFullscreen) ToggleFullscreen();
                 else if (_vm.IsReaderActive) _vm.ReturnActiveTabToLibrary();

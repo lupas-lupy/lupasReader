@@ -140,6 +140,8 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 | :--- | :--- |
 | `E` | Abrir / cerrar panel de opciones del eBook (`Aa`) |
 | `J` | Activar / desactivar texto justificado |
+| `Ctrl + F` | Buscar texto en el libro (insensible a mayúsculas/minúsculas por defecto) |
+| `Ctrl + D` | Marcar / desmarcar la página actual |
 | `+` / `−` | Aumentar / reducir tamaño de fuente |
 | `Ctrl + C` / `Ctrl + Insert` | Copiar el texto seleccionado al portapapeles |
 | Clic izquierdo en borde izquierdo / derecho | Página anterior / siguiente *(en modo paginado)* |

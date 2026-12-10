@@ -1,0 +1,128 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Microsoft.Win32;
+
+namespace LupasReader.Services;
+
+public static class FileAssociationService
+{
+    private const string ProgId = "LupasReader.Document";
+    private const uint ShcneAssocChanged = 0x08000000;
+    private const uint ShcnfIdList = 0x0000;
+
+    public static readonly string[] AllSupportedExtensions =
+    [
+        ".cbz", ".cbr", ".cb7", ".cbt",
+        ".zip", ".rar", ".7z", ".tar",
+        ".pdf", ".epub", ".fb2", ".md", ".txt"
+    ];
+
+    public static bool IsSupported => OperatingSystem.IsWindows();
+
+    [DllImport("shell32.dll")]
+    private static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+    public static HashSet<string> GetCurrentlyAssociatedExtensions(IEnumerable<string> extensions)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!OperatingSystem.IsWindows()) return result;
+
+        foreach (var ext in extensions)
+        {
+            if (IsExtensionAssociatedWindows(ext))
+                result.Add(ext);
+        }
+        return result;
+    }
+
+    public static bool ApplyAssociations(IEnumerable<string> selectedExtensions, IEnumerable<string> managedExtensions)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+
+        string? exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+            return false;
+
+        var selectedSet = new HashSet<string>(selectedExtensions.Select(NormalizeExt), StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            RegisterProgIdWindows(exePath);
+
+            foreach (var raw in managedExtensions)
+            {
+                var ext = NormalizeExt(raw);
+                if (selectedSet.Contains(ext))
+                    AssociateExtensionWindows(ext);
+                else
+                    UnassociateExtensionWindows(ext);
+            }
+
+            SHChangeNotify(ShcneAssocChanged, ShcnfIdList, IntPtr.Zero, IntPtr.Zero);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void RegisterProgIdWindows(string exePath)
+    {
+        using var progKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ProgId}");
+        progKey.SetValue("", "LupasReader Document");
+
+        using (var iconKey = progKey.CreateSubKey("DefaultIcon"))
+            iconKey.SetValue("", $"\"{exePath}\",0");
+
+        using var cmdKey = progKey.CreateSubKey(@"shell\open\command");
+        cmdKey.SetValue("", $"\"{exePath}\" \"%1\"");
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool IsExtensionAssociatedWindows(string ext)
+    {
+        try
+        {
+            var norm = NormalizeExt(ext);
+            using var key = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{norm}");
+            if (key is null) return false;
+
+            if (string.Equals(key.GetValue("") as string, ProgId, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            using var openWith = key.OpenSubKey("OpenWithProgids");
+            return openWith?.GetValue(ProgId) is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void AssociateExtensionWindows(string ext)
+    {
+        using var extKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ext}");
+        extKey.SetValue("", ProgId);
+        using var openWith = extKey.CreateSubKey("OpenWithProgids");
+        openWith.SetValue(ProgId, "", RegistryValueKind.String);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void UnassociateExtensionWindows(string ext)
+    {
+        using var extKey = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{ext}", writable: true);
+        if (extKey is null) return;
+
+        if (string.Equals(extKey.GetValue("") as string, ProgId, StringComparison.OrdinalIgnoreCase))
+            extKey.DeleteValue("", throwOnMissingValue: false);
+
+        using var openWith = extKey.OpenSubKey("OpenWithProgids", writable: true);
+        openWith?.DeleteValue(ProgId, throwOnMissingValue: false);
+    }
+
+    private static string NormalizeExt(string ext)
+        => ext.StartsWith('.') ? ext.ToLowerInvariant() : "." + ext.ToLowerInvariant();
+}

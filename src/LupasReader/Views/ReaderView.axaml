@@ -181,7 +181,12 @@
                               Height="{Binding $parent[UserControl].((vm:ReaderViewModel)DataContext).ThumbHeight}"
                               CornerRadius="4" ClipToBounds="True"
                               Background="{DynamicResource BgPrimaryBrush}">
-                        <Image Source="{Binding ThumbnailBitmap}" Stretch="Uniform" />
+                        <Grid>
+                          <Image Source="{Binding ThumbnailBitmap}" Stretch="Uniform" />
+                          <TextBlock Text="⚠" FontSize="22" Foreground="#f39c12"
+                                     IsVisible="{Binding IsCorrupt}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
                       </Border>
                       <TextBlock Text="{Binding DisplayNumber}" FontSize="11" HorizontalAlignment="Center"
                                  Foreground="{DynamicResource TextSecondaryBrush}" />
@@ -239,6 +244,24 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
         </ScrollViewer>
+
+        <!-- Aviso de página dañada / ilegible -->
+        <Border IsVisible="{Binding HasCorruptPage}"
+                IsHitTestVisible="False"
+                Background="#D8161424"
+                BorderBrush="#e67e22"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="22,16"
+                MaxWidth="460"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center">
+          <StackPanel Spacing="8" HorizontalAlignment="Center">
+            <TextBlock Text="⚠" FontSize="34" Foreground="#f39c12" HorizontalAlignment="Center" />
+            <TextBlock Text="{Binding CorruptPageMessage}"
+                       Foreground="#ffffff" FontSize="13.5" TextWrapping="Wrap" TextAlignment="Center" />
+          </StackPanel>
+        </Border>
 
         <!-- HUD / Toast temporal -->
         <Border IsVisible="{Binding IsHudVisible}"

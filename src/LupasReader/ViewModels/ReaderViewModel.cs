@@ -28,6 +28,7 @@ public sealed partial class ThumbnailItemViewModel : ViewModelBase
 
     [ObservableProperty] private Bitmap? _thumbnailBitmap;
     [ObservableProperty] private bool _isActive;
+    [ObservableProperty] private bool _isCorrupt;
 
     public ThumbnailItemViewModel(
         int index,
@@ -76,7 +77,11 @@ public sealed partial class ThumbnailItemViewModel : ViewModelBase
                 await _gate.WaitAsync().ConfigureAwait(false);
                 acquired = true;
                 using var bmp = await _source.DecodePageAsync(Index).ConfigureAwait(false);
-                if (bmp is null) return;
+                if (bmp is null)
+                {
+                    Dispatcher.UIThread.Post(() => IsCorrupt = true);
+                    return;
+                }
                 // Cachear siempre al tamaño grande (310x438) para que al cambiar de tamaño se vea nítido al instante
                 using var thumb = _imgProc.CreateThumbnail(bmp, 310, 438);
                 using var img = SKImage.FromBitmap(thumb);
@@ -92,7 +97,7 @@ public sealed partial class ThumbnailItemViewModel : ViewModelBase
             }
             catch
             {
-                // Ignorar error de miniatura individual
+                Dispatcher.UIThread.Post(() => IsCorrupt = true);
             }
             finally
             {
@@ -176,6 +181,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private readonly AppSettings _settings;
     private readonly LocalizationService _loc;
     private readonly Action _onSessionChanged;
+    private readonly LogService? _logService;
 
     private CancellationTokenSource? _renderCts;
     private CancellationTokenSource? _saveDebounceCts;
@@ -246,6 +252,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private string _imageInfoText = "";
     [ObservableProperty] private string _hudMessage = "";
     [ObservableProperty] private bool _isHudVisible;
+    [ObservableProperty] private bool _hasCorruptPage;
+    [ObservableProperty] private string _corruptPageMessage = "";
 
     [ObservableProperty] private bool _nightFilter;
     [ObservableProperty] private bool _isFullscreen;
@@ -279,7 +287,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         LocalizationService loc,
         ComicImageSettings comicImage,
         int initialPage,
-        Action onSessionChanged)
+        Action onSessionChanged,
+        LogService? logService = null)
     {
         _source = source;
         _imgProc = imgProc;
@@ -288,6 +297,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _settings = settings;
         _loc = loc;
         _onSessionChanged = onSessionChanged;
+        _logService = logService;
 
         _cache = new PageCacheManager(source, imgProc);
         ComicTitle = Directory.Exists(source.FilePath)
@@ -600,12 +610,47 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
         SharedBitmap? bmpL = null;
         SharedBitmap? bmpR = null;
+        HasCorruptPage = false;
+        CorruptPageMessage = "";
+        var corruptDetails = new List<string>();
         try
         {
-            bmpL = await _cache.GetPageBitmapAsync(leftIdx, AutoLevels, AutoCrop, ct);
-            bmpR = rightIdx >= 0
-                ? await _cache.GetPageBitmapAsync(rightIdx, AutoLevels, AutoCrop, ct)
-                : null;
+            try
+            {
+                bmpL = await _cache.GetPageBitmapAsync(leftIdx, AutoLevels, AutoCrop, ct);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                _logService?.Error("ComicPage", $"Error decodificando página {leftIdx + 1} ({Source.Pages[leftIdx].RelativePath}) en '{ComicPath}'", ex);
+            }
+
+            if (bmpL is null && !ct.IsCancellationRequested && !_disposed)
+            {
+                string nameL = Source.Pages[leftIdx].RelativePath;
+                corruptDetails.Add($"#{leftIdx + 1} ({nameL})");
+                _logService?.Warn("ComicPage", $"Página ilegible o corrupta #{leftIdx + 1} ({nameL}) en '{ComicPath}'");
+            }
+
+            if (rightIdx >= 0)
+            {
+                try
+                {
+                    bmpR = await _cache.GetPageBitmapAsync(rightIdx, AutoLevels, AutoCrop, ct);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    _logService?.Error("ComicPage", $"Error decodificando página {rightIdx + 1} ({Source.Pages[rightIdx].RelativePath}) en '{ComicPath}'", ex);
+                }
+
+                if (bmpR is null && !ct.IsCancellationRequested && !_disposed)
+                {
+                    string nameR = Source.Pages[rightIdx].RelativePath;
+                    corruptDetails.Add($"#{rightIdx + 1} ({nameR})");
+                    _logService?.Warn("ComicPage", $"Página ilegible o corrupta #{rightIdx + 1} ({nameR}) en '{ComicPath}'");
+                }
+            }
 
             if (ct.IsCancellationRequested || _disposed)
             {
@@ -624,6 +669,12 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
             LeftBitmap = bmpL;
             RightBitmap = bmpR;
+
+            if (corruptDetails.Count > 0)
+            {
+                CorruptPageMessage = _loc.Translate("reader.corruptPage", ("details", string.Join(", ", corruptDetails)));
+                HasCorruptPage = true;
+            }
 
             _ = UpdateImageInfoAsync(leftIdx, rightIdx);
             _cache.StartPrecache(idx, _settings.PrecachePages, AutoLevels, AutoCrop);

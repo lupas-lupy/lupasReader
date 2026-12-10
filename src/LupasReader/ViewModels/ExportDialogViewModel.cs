@@ -18,6 +18,7 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
     private ComicImageSettings _filters = new();
     private string _defaultFileName = "comic_export.cbz";
     private CancellationTokenSource? _cts;
+    private bool _suppressSave;
 
     public LocalizationService Loc => _loc;
     public int MaxThreads { get; } = Math.Max(1, Environment.ProcessorCount);
@@ -67,8 +68,10 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
     {
         _source = source;
         _filters = filters.Clone();
-        _defaultFileName = (string.IsNullOrWhiteSpace(comicTitle) ? "comic" : comicTitle) + "_export.cbz";
+        string suffix = _settings.ExportFileSuffix ?? "_export";
+        _defaultFileName = (string.IsNullOrWhiteSpace(comicTitle) ? "comic" : comicTitle) + suffix + ".cbz";
 
+        _suppressSave = true;
         FormatIndex = string.Equals(_settings.ExportFormat, "png", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         Quality = Math.Clamp(_settings.ExportQuality, 1, 100);
         ScaleModeIndex = _settings.ExportScaleMode switch
@@ -84,6 +87,14 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
         Threads = _settings.ExportThreads > 0
             ? Math.Clamp(_settings.ExportThreads, 1, MaxThreads)
             : defThreads;
+        _suppressSave = false;
+
+        OnPropertyChanged(nameof(ShowScaleValue));
+        OnPropertyChanged(nameof(ScaleLabel));
+        OnPropertyChanged(nameof(ScaleUnit));
+        OnPropertyChanged(nameof(ScaleMin));
+        OnPropertyChanged(nameof(ScaleMax));
+        OnPropertyChanged(nameof(ScaleStep));
 
         UpdateFiltersSummary();
         ProgressPercent = 0;
@@ -104,6 +115,7 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
 
     partial void OnFormatIndexChanged(int value)
     {
+        if (_suppressSave) return;
         string fmt = value == 1 ? "png" : "webp";
         Quality = value == 1 ? 80 : 78;
         _settings.ExportFormat = fmt;
@@ -114,12 +126,14 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
 
     partial void OnQualityChanged(int value)
     {
+        if (_suppressSave) return;
         _settings.ExportQuality = value;
         _settingsRepo.Set(nameof(AppSettings.ExportQuality), value);
     }
 
     partial void OnScaleModeIndexChanged(int value)
     {
+        if (_suppressSave) return;
         string mode = value switch
         {
             1 => "percent",
@@ -147,12 +161,14 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
 
     partial void OnScaleValueChanged(int value)
     {
+        if (_suppressSave) return;
         _settings.ExportScaleValue = value;
         _settingsRepo.Set(nameof(AppSettings.ExportScaleValue), value);
     }
 
     partial void OnThreadsChanged(int value)
     {
+        if (_suppressSave) return;
         _settings.ExportThreads = value;
         _settingsRepo.Set(nameof(AppSettings.ExportThreads), value);
     }

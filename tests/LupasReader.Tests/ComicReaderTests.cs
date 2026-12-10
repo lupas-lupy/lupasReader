@@ -4,6 +4,7 @@ using LupasReader.Models;
 using LupasReader.Services;
 using LupasReader.Services.Epub;
 using LupasReader.Services.Sources;
+using LupasReader.ViewModels;
 using SkiaSharp;
 using Xunit;
 
@@ -939,6 +940,144 @@ public sealed class ComicReaderTests : IDisposable
         Assert.Equal(80, reloaded.WindowY);
         Assert.Equal(1400, reloaded.WindowWidth);
         Assert.Equal(900, reloaded.WindowHeight);
+    }
+
+    [Fact]
+    public void LogService_WritesMeasuresAndDeletesLogFile()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "log_test.db"));
+        var settingsRepo = new SettingsRepository(db);
+        var settings = settingsRepo.Load();
+        var logPath = Path.Combine(_tempDir, "logs", "custom.log");
+        settings.LogFilePath = logPath;
+
+        var log = new LogService(settings, settingsRepo);
+        log.Error("UnitTest", "Fallo simulado", new InvalidOperationException("detalle"));
+
+        Assert.True(File.Exists(logPath));
+        Assert.True(log.GetLogSizeMb() > 0);
+        Assert.Contains("Fallo simulado", File.ReadAllText(logPath));
+
+        log.DeleteLog();
+        Assert.False(File.Exists(logPath));
+        Assert.Equal(0, log.GetLogSizeMb());
+    }
+
+    [Fact]
+    public void EbookAnnotationRepository_ManagesBookmarksAndHighlightsWithNotes()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "annot_test.db"));
+        var repo = new EbookAnnotationRepository(db);
+        string bookPath = Path.Combine(_tempDir, "libro.epub");
+
+        var bm = repo.AddBookmark(bookPath, chapterIndex: 2, pageInChapter: 3, title: "Cap 3 — Inicio");
+        Assert.Single(repo.GetBookmarks(bookPath));
+
+        var hl = repo.AddHighlight(bookPath, chapterIndex: 2, blockIndex: 4, startChar: 5, endChar: 15, "#FFE066", "texto clave", "nota inicial");
+        Assert.Single(repo.GetHighlights(bookPath));
+
+        repo.UpdateHighlightNote(hl.Id, "nota editada");
+        Assert.Equal("nota editada", repo.GetHighlights(bookPath)[0].Note);
+
+        repo.DeleteBookmark(bm.Id);
+        repo.DeleteHighlight(hl.Id);
+        Assert.Empty(repo.GetBookmarks(bookPath));
+        Assert.Empty(repo.GetHighlights(bookPath));
+    }
+
+    [Fact]
+    public void EpubReaderViewModel_SearchIsCaseInsensitiveByDefault()
+    {
+        var mdPath = Path.Combine(_tempDir, "search_book.md");
+        File.WriteAllText(mdPath, """
+            # Capítulo Uno
+
+            El Dragón dormía bajo la montaña.
+
+            # Capítulo Dos
+
+            Nadie volvió a ver al dragón dorado.
+            """);
+
+        var db = new AppDatabase(Path.Combine(_tempDir, "search_test.db"));
+        var settingsRepo = new SettingsRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+
+        using var book = EpubBook.OpenDocument(mdPath);
+        using var vm = new EpubReaderViewModel(book, libRepo, settingsRepo, settings, loc, 0, () => { });
+
+        Assert.False(vm.SearchCaseSensitive);
+        vm.SearchQuery = "DRAGÓN";
+
+        Assert.Equal(2, vm.SearchMatches.Count);
+        Assert.Equal(0, vm.SearchMatches[0].ChapterIndex);
+        Assert.Equal(1, vm.SearchMatches[1].ChapterIndex);
+
+        vm.FindNextCommand.Execute(null);
+        Assert.Equal(1, vm.CurrentChapterIndex);
+    }
+
+    [Fact]
+    public void SettingsRepository_PersistsExportOutputFolder()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "export_cfg.db"));
+        var repo = new SettingsRepository(db);
+        var s = repo.Load();
+        s.ExportFormat = "png";
+        s.ExportQuality = 92;
+        s.ExportOutputFolder = @"C:\Exports\Comics";
+        repo.SaveAll(s);
+
+        var reloaded = repo.Load();
+        Assert.Equal("png", reloaded.ExportFormat);
+        Assert.Equal(92, reloaded.ExportQuality);
+        Assert.Equal(@"C:\Exports\Comics", reloaded.ExportOutputFolder);
+    }
+
+    [Fact]
+    public void SettingsRepository_PersistsExportFileSuffixAndClickToTurnPage()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "suffix_cfg.db"));
+        var repo = new SettingsRepository(db);
+        var s = repo.Load();
+        s.ExportFileSuffix = "_webp";
+        s.EpubClickToTurnPage = false;
+        repo.SaveAll(s);
+
+        var reloaded = repo.Load();
+        Assert.Equal("_webp", reloaded.ExportFileSuffix);
+        Assert.False(reloaded.EpubClickToTurnPage);
+    }
+
+    [Fact]
+    public void TtsServiceFactory_Create_EnumeratesVoicesOnWindows()
+    {
+        using var tts = LupasReader.Services.Epub.TtsServiceFactory.Create();
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.True(tts.IsSupported);
+            var voices = tts.GetVoices();
+            Assert.NotEmpty(voices);
+        }
+        else
+        {
+            Assert.False(tts.IsSupported);
+            Assert.Empty(tts.GetVoices());
+        }
+    }
+
+    [Fact]
+    public void EpubReaderView_BuildTranslationUrl_FormatsGoogleDeepLAndBingUrls()
+    {
+        var google = LupasReader.Views.EpubReaderView.BuildTranslationUrl("google", "Hello world!", "es");
+        var deepl = LupasReader.Views.EpubReaderView.BuildTranslationUrl("deepl", "Hello/world", "es");
+        var bing = LupasReader.Views.EpubReaderView.BuildTranslationUrl("bing", "Hello world!", "fr");
+
+        Assert.Equal("https://translate.google.com/?sl=auto&tl=es&text=Hello%20world%21&op=translate", google);
+        Assert.Equal("https://www.deepl.com/translator#auto/es/Hello%2Fworld", deepl);
+        Assert.Equal("https://www.bing.com/translator?from=auto&to=fr&text=Hello%20world%21", bing);
     }
 
     private static void WriteZipText(System.IO.Compression.ZipArchive zip, string entryName, string content)

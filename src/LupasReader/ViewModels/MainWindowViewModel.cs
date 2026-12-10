@@ -16,7 +16,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private readonly LibraryRepository _libraryRepo;
     private readonly ThumbnailCacheRepository _thumbCacheRepo;
     private readonly SessionRepository _sessionRepo;
+    private readonly EbookAnnotationRepository _annotationRepo;
     private readonly ImageProcessingService _imgProc;
+    private readonly LogService _logService;
+    private readonly ITtsService _ttsService;
     private readonly LocalizationService _loc;
     private readonly AppSettings _settings;
 
@@ -79,7 +82,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         LibraryRepository libraryRepo,
         ThumbnailCacheRepository thumbCacheRepo,
         SessionRepository sessionRepo,
+        EbookAnnotationRepository annotationRepo,
         ImageProcessingService imgProc,
+        LogService logService,
+        ITtsService ttsService,
         LocalizationService loc,
         AppSettings settings,
         LibraryViewModel library,
@@ -91,7 +97,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         _libraryRepo = libraryRepo;
         _thumbCacheRepo = thumbCacheRepo;
         _sessionRepo = sessionRepo;
+        _annotationRepo = annotationRepo;
         _imgProc = imgProc;
+        _logService = logService;
+        _ttsService = ttsService;
         _loc = loc;
         _settings = settings;
         Library = library;
@@ -398,6 +407,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             source?.Dispose();
             epubBook?.Dispose();
             IsLoading = false;
+            _logService.Error("OpenFile", $"Error al abrir '{filePath}'", ex);
             if (!silentErrors)
                 ShowAlert(_loc.Translate("err.open", ("error", ex.Message)));
             return false;
@@ -435,7 +445,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             _loc,
             comicImg,
             initialIdx,
-            PersistSession);
+            PersistSession,
+            _logService);
 
         reader.ExportRequested += () =>
         {
@@ -518,7 +529,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             _settings,
             _loc,
             initialIdx,
-            PersistSession);
+            PersistSession,
+            _annotationRepo,
+            _ttsService);
 
         epubVm.SettingsRequested += () => SettingsVm.Toggle();
         epubVm.HelpRequested += () => HelpVm.Open();

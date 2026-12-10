@@ -37,11 +37,21 @@ public sealed class JustifiedParagraphControl : Control
     private int _selStart;
     private int _selEnd;
     private bool _isSelecting;
+    private IReadOnlyList<(int Start, int End, IBrush Brush)>? _highlights;
 
     public bool HasSelection => _selEnd > _selStart && _selEnd <= _fullText.Length;
+    public int SelectionStart => _selStart;
+    public int SelectionEnd => _selEnd;
     public string SelectedText => HasSelection ? _fullText[_selStart.._selEnd] : "";
 
     public event Action? SelectionStarted;
+    public event Action? SelectionCompleted;
+
+    public void SetHighlights(IReadOnlyList<(int Start, int End, IBrush Brush)>? highlights)
+    {
+        _highlights = highlights;
+        InvalidateVisual();
+    }
 
     public JustifiedParagraphControl(
         IReadOnlyList<EpubInlineSpan> inlines,
@@ -328,6 +338,7 @@ public sealed class JustifiedParagraphControl : Control
             int current = HitTestCharIndex(e.GetPosition(this));
             SetSelection(_selAnchor, current);
             _isSelecting = false;
+            SelectionCompleted?.Invoke();
         }
     }
 
@@ -358,37 +369,14 @@ public sealed class JustifiedParagraphControl : Control
             int lineEnd = lineStart + line.Length;
             var cachedWords = i < _justifiedLines.Count ? _justifiedLines[i] : null;
 
-            if (HasSelection && _selEnd > lineStart && _selStart < lineEnd)
+            if (_highlights is { Count: > 0 })
             {
-                int selLineStart = Math.Max(_selStart, lineStart);
-                int selLineEnd = Math.Min(_selEnd, lineEnd);
-
-                if (cachedWords is { Count: > 0 })
-                {
-                    double? rectLeft = null;
-                    double rectRight = 0;
-                    foreach (var (wl, wx, wStart, wLen) in cachedWords)
-                    {
-                        int wEnd = wStart + wLen;
-                        if (selLineEnd <= wStart || selLineStart >= wEnd) continue;
-                        int localStart = Math.Max(0, selLineStart - wStart);
-                        int localEnd = Math.Min(wLen, selLineEnd - wStart);
-                        var x1 = wx + wl.HitTestTextPosition(localStart).X;
-                        var x2 = wx + wl.HitTestTextPosition(localEnd).X;
-                        rectLeft = rectLeft.HasValue ? Math.Min(rectLeft.Value, x1) : x1;
-                        rectRight = Math.Max(rectRight, x2);
-                    }
-                    if (rectLeft.HasValue && rectRight > rectLeft.Value)
-                        context.FillRectangle(SelectionBrush, new Rect(rectLeft.Value, y, rectRight - rectLeft.Value, line.Height));
-                }
-                else
-                {
-                    double x1 = layout.HitTestTextPosition(selLineStart).X;
-                    double x2 = layout.HitTestTextPosition(selLineEnd).X;
-                    if (x2 > x1)
-                        context.FillRectangle(SelectionBrush, new Rect(x1, y, x2 - x1, line.Height));
-                }
+                foreach (var (hStart, hEnd, hBrush) in _highlights)
+                    DrawCharRangeHighlight(context, layout, line, lineStart, lineEnd, cachedWords, y, hStart, hEnd, hBrush);
             }
+
+            if (HasSelection && _selEnd > lineStart && _selStart < lineEnd)
+                DrawCharRangeHighlight(context, layout, line, lineStart, lineEnd, cachedWords, y, _selStart, _selEnd, SelectionBrush);
 
             if (cachedWords is not null)
             {
@@ -401,6 +389,49 @@ public sealed class JustifiedParagraphControl : Control
             }
 
             y += line.Height;
+        }
+    }
+
+    private static void DrawCharRangeHighlight(
+        DrawingContext context,
+        TextLayout layout,
+        TextLine line,
+        int lineStart,
+        int lineEnd,
+        List<(TextLayout Layout, double X, int StartChar, int Length)>? cachedWords,
+        double y,
+        int rangeStart,
+        int rangeEnd,
+        IBrush brush)
+    {
+        if (rangeEnd <= lineStart || rangeStart >= lineEnd) return;
+        int selLineStart = Math.Max(rangeStart, lineStart);
+        int selLineEnd = Math.Min(rangeEnd, lineEnd);
+
+        if (cachedWords is { Count: > 0 })
+        {
+            double? rectLeft = null;
+            double rectRight = 0;
+            foreach (var (wl, wx, wStart, wLen) in cachedWords)
+            {
+                int wEnd = wStart + wLen;
+                if (selLineEnd <= wStart || selLineStart >= wEnd) continue;
+                int localStart = Math.Max(0, selLineStart - wStart);
+                int localEnd = Math.Min(wLen, selLineEnd - wStart);
+                var x1 = wx + wl.HitTestTextPosition(localStart).X;
+                var x2 = wx + wl.HitTestTextPosition(localEnd).X;
+                rectLeft = rectLeft.HasValue ? Math.Min(rectLeft.Value, x1) : x1;
+                rectRight = Math.Max(rectRight, x2);
+            }
+            if (rectLeft.HasValue && rectRight > rectLeft.Value)
+                context.FillRectangle(brush, new Rect(rectLeft.Value, y, rectRight - rectLeft.Value, line.Height));
+        }
+        else
+        {
+            double x1 = layout.HitTestTextPosition(selLineStart).X;
+            double x2 = layout.HitTestTextPosition(selLineEnd).X;
+            if (x2 > x1)
+                context.FillRectangle(brush, new Rect(x1, y, x2 - x1, line.Height));
         }
     }
 

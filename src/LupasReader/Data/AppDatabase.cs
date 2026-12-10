@@ -123,6 +123,28 @@ public sealed class AppDatabase
                     ThumbBlob BLOB NOT NULL,
                     PRIMARY KEY (FilePath, PageIndex)
                 );
+
+                CREATE TABLE IF NOT EXISTS EbookBookmarks (
+                    Id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    FilePath      TEXT NOT NULL,
+                    ChapterIndex  INTEGER NOT NULL,
+                    PageInChapter INTEGER NOT NULL DEFAULT 0,
+                    Title         TEXT NOT NULL,
+                    CreatedUtc    TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS EbookHighlights (
+                    Id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    FilePath     TEXT NOT NULL,
+                    ChapterIndex INTEGER NOT NULL,
+                    BlockIndex   INTEGER NOT NULL,
+                    StartChar    INTEGER NOT NULL,
+                    EndChar      INTEGER NOT NULL,
+                    ColorHex     TEXT NOT NULL,
+                    SelectedText TEXT NOT NULL,
+                    Note         TEXT NOT NULL DEFAULT '',
+                    CreatedUtc   TEXT NOT NULL
+                );
                 """;
             cmd.ExecuteNonQuery();
         }

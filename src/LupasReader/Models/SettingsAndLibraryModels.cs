@@ -70,6 +70,9 @@ public sealed class AppSettings
     public string ExportScaleMode { get; set; } = "original";
     public int ExportScaleValue { get; set; } = 75;
     public int ExportThreads { get; set; } = 0;
+    public string ExportOutputFolder { get; set; } = "";
+    public string ExportFileSuffix { get; set; } = "_export";
+    public string LogFilePath { get; set; } = "";
 
     public double WindowWidth { get; set; } = 1280;
     public double WindowHeight { get; set; } = 800;
@@ -93,6 +96,13 @@ public sealed class AppSettings
     public double EpubMarginLeft { get; set; } = 36;
     public double EpubMarginRight { get; set; } = 36;
     public double EpubTocWidth { get; set; } = 280;
+    public bool EpubClickToTurnPage { get; set; } = true;
+    public bool EpubShowHighlights { get; set; } = true;
+
+    public string TtsVoiceName { get; set; } = "";
+    public int TtsRate { get; set; } = 0;
+    public int TtsVolume { get; set; } = 100;
+    public int TtsPitch { get; set; } = 0;
 }
 
 public sealed class LibraryEntry

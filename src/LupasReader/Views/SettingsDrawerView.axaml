@@ -41,6 +41,11 @@
                   Classes="tb-icon" Classes.active="{Binding IsEpubTabSelected}"
                   Height="32" Padding="12,0"
                   Content="{Binding Loc[settings.tabEpub]}" />
+          <Button Command="{Binding SelectTabCommand}" CommandParameter="5"
+                  Classes="tb-icon" Classes.active="{Binding IsSystemTabSelected}"
+                  IsVisible="{Binding IsFileAssocSupported}"
+                  Height="32" Padding="12,0"
+                  Content="{Binding Loc[settings.tabSystem]}" />
           <Button Command="{Binding SelectTabCommand}" CommandParameter="4"
                   Classes="tb-icon" Classes.active="{Binding IsInterfaceTabSelected}"
                   Height="32" Padding="12,0"
@@ -76,6 +81,11 @@
                     Height="34" Padding="12,0"
                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                     Content="{Binding Loc[settings.comicSubPreload]}" />
+            <Button Command="{Binding SelectComicSubTabCommand}" CommandParameter="4"
+                    Classes="tb-icon" Classes.active="{Binding IsComicSubConvert}"
+                    Height="34" Padding="12,0"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Content="{Binding Loc[settings.comicSubConvert]}" />
           </StackPanel>
         </Border>
 
@@ -230,6 +240,80 @@
                   <Slider Classes="compact-slider" Minimum="1.5" Maximum="8.0" TickFrequency="0.1" IsSnapToTickEnabled="True" Value="{Binding MagnifierZoom}" />
                   <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
                           Command="{Binding ResetSliderCommand}" CommandParameter="MagnifierZoom" ToolTip.Tip="2.5×" />
+                </Grid>
+              </StackPanel>
+            </StackPanel>
+
+            <!-- Subsección: Convertir -->
+            <StackPanel IsVisible="{Binding IsComicSubConvert}" Spacing="10">
+              <TextBlock Text="{Binding Loc[settings.comicSubConvert]}" FontWeight="Bold"
+                         Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,6" />
+
+              <StackPanel Spacing="3">
+                <TextBlock Text="{Binding Loc[export.format]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox Classes="setting-field" SelectedIndex="{Binding ExportFormatIndex}" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="WebP" />
+                  <ComboBoxItem Content="PNG" />
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[export.quality]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding ExportQuality}" FontSize="13" />
+                </Grid>
+                <Slider Classes="compact-slider" Minimum="1" Maximum="100" Value="{Binding ExportQuality}" />
+              </StackPanel>
+
+              <StackPanel Spacing="3">
+                <TextBlock Text="{Binding Loc[export.size]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox Classes="setting-field" SelectedIndex="{Binding ExportScaleModeIndex}" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="{Binding Loc[export.scaleOriginal]}" />
+                  <ComboBoxItem Content="{Binding Loc[export.scalePercent]}" />
+                  <ComboBoxItem Content="{Binding Loc[export.scaleMaxWidth]}" />
+                  <ComboBoxItem Content="{Binding Loc[export.scaleMaxHeight]}" />
+                </ComboBox>
+              </StackPanel>
+
+              <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding ShowExportScaleValue}">
+                <TextBlock Text="{Binding ExportScaleLabel}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                  <NumericUpDown Minimum="{Binding ExportScaleMin}"
+                                 Maximum="{Binding ExportScaleMax}"
+                                 Increment="{Binding ExportScaleStep}"
+                                 Value="{Binding ExportScaleValue}"
+                                 Width="130" />
+                  <TextBlock Text="{Binding ExportScaleUnit}" VerticalAlignment="Center" FontSize="13" />
+                </StackPanel>
+              </Grid>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[export.threads]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding ExportThreads}" FontSize="13" />
+                </Grid>
+                <Slider Classes="compact-slider" Minimum="1" Maximum="{Binding ExportMaxThreads}" Value="{Binding ExportThreads}" />
+              </StackPanel>
+
+              <StackPanel Spacing="4">
+                <TextBlock Text="{Binding Loc[settings.exportDestFolder]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <Grid ColumnDefinitions="*,Auto,Auto">
+                  <TextBox Text="{Binding ExportOutputFolder}"
+                           Watermark="{Binding Loc[settings.exportDestDefault]}"
+                           IsReadOnly="True" FontSize="12" Margin="0,0,6,0" />
+                  <Button Grid.Column="1" Classes="secondary-btn" Command="{Binding BrowseExportFolderCommand}"
+                          Content="{Binding Loc[settings.browse]}" Padding="10,5" Margin="0,0,4,0" />
+                  <Button Grid.Column="2" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetExportFolderCommand}" ToolTip.Tip="{Binding Loc[settings.exportDestDefault]}" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="4">
+                <TextBlock Text="{Binding Loc[settings.exportFileSuffix]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBox Text="{Binding ExportFileSuffix}" Watermark="_export" FontSize="12" Margin="0,0,6,0" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetExportFileSuffixCommand}" ToolTip.Tip="_export" />
                 </Grid>
               </StackPanel>
             </StackPanel>
@@ -409,7 +493,7 @@
         </ScrollViewer>
       </Grid>
 
-      <!-- Cuerpo: RESTO DE PESTAÑAS (Apariencia / Otros) -->
+      <!-- Cuerpo: RESTO DE PESTAÑAS (Apariencia / Sistema / Otros) -->
       <ScrollViewer Grid.Row="2" IsVisible="{Binding IsSimpleTabSelected}"
                     HorizontalScrollBarVisibility="Disabled" Padding="20,14,20,20">
         <StackPanel Spacing="10">
@@ -509,6 +593,81 @@
                        TextWrapping="WrapWithOverflow"
                        Foreground="{DynamicResource AccentLightBrush}"
                        IsVisible="{Binding DatabaseStatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+
+            <!-- LOGS -->
+            <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,8" />
+            <TextBlock Text="{Binding Loc[settings.logsSection]}" FontWeight="Bold"
+                       Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,4" />
+
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[settings.logCurrentSize]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <TextBlock Grid.Column="1" Text="{Binding LogSizeText}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+            </Grid>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="{Binding Loc[settings.logPath]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <Grid ColumnDefinitions="*,Auto,Auto">
+                <TextBox Text="{Binding LogFilePathDisplay}" IsReadOnly="True" FontSize="12" Margin="0,0,6,0" />
+                <Button Grid.Column="1" Classes="secondary-btn" Command="{Binding BrowseLogFileCommand}"
+                        Content="{Binding Loc[settings.browse]}" Padding="10,5" Margin="0,0,4,0" />
+                <Button Grid.Column="2" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetLogPathCommand}" ToolTip.Tip="{Binding Loc[settings.logDefaultPath]}" />
+              </Grid>
+            </StackPanel>
+
+            <Grid ColumnDefinitions="*,8,*">
+              <Button Grid.Column="0" Classes="secondary-btn" Command="{Binding OpenLogFolderCommand}"
+                      Content="{Binding Loc[settings.logOpenFolder]}"
+                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+              <Button Grid.Column="2" Classes="secondary-btn" Command="{Binding DeleteLogCommand}"
+                      Content="{Binding Loc[settings.logDelete]}"
+                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+            </Grid>
+
+            <TextBlock Text="{Binding LogStatusMessage}" FontSize="11" TextWrapping="WrapWithOverflow"
+                       Foreground="{DynamicResource AccentLightBrush}"
+                       IsVisible="{Binding LogStatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          </StackPanel>
+
+          <!-- PESTAÑA 5: SISTEMA (ASOCIACIÓN DE ARCHIVOS) -->
+          <StackPanel IsVisible="{Binding IsSystemTabSelected}" Spacing="8">
+            <TextBlock Text="{Binding Loc[settings.assocSection]}" FontWeight="Bold"
+                       Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,2" />
+            <TextBlock Text="{Binding Loc[settings.assocDesc]}" FontSize="12" TextWrapping="Wrap"
+                       Foreground="{DynamicResource TextSecondaryBrush}" />
+
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <Button Classes="secondary-btn" Command="{Binding SelectComicAssociationsCommand}"
+                      Content="{Binding Loc[settings.assocComics]}" Padding="8,4" FontSize="11.5" />
+              <Button Classes="secondary-btn" Command="{Binding SelectEbookAssociationsCommand}"
+                      Content="{Binding Loc[settings.assocEbooks]}" Padding="8,4" FontSize="11.5" />
+              <Button Classes="secondary-btn" Command="{Binding SelectAllAssociationsCommand}"
+                      Content="{Binding Loc[settings.assocAll]}" Padding="8,4" FontSize="11.5" />
+              <Button Classes="secondary-btn" Command="{Binding ClearAllAssociationsCommand}"
+                      Content="{Binding Loc[settings.assocNone]}" Padding="8,4" FontSize="11.5" />
+            </StackPanel>
+
+            <ItemsControl ItemsSource="{Binding FileAssociations}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:FileAssociationItem">
+                  <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Extension}"
+                            Width="92" Margin="0,2,8,2" FontSize="12.5" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <Button Classes="primary-btn" Command="{Binding ApplyFileAssociationsCommand}"
+                    Content="{Binding Loc[settings.assocApply]}"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+
+            <TextBlock Text="{Binding FileAssocStatusMessage}" FontSize="11" TextWrapping="WrapWithOverflow"
+                       Foreground="{DynamicResource AccentLightBrush}"
+                       IsVisible="{Binding FileAssocStatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
           </StackPanel>
 
           <Border Height="56" Background="Transparent" />

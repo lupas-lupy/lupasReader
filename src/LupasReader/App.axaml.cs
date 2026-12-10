@@ -35,6 +35,11 @@ public partial class App : Application
         Services = sc.BuildServiceProvider();
 
         var settings = Services.GetRequiredService<AppSettings>();
+        var logService = Services.GetRequiredService<LogService>();
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            logService.Error("AppDomain", "Unhandled exception", e.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+            logService.Error("TaskScheduler", "Unobserved task exception", e.Exception);
         ApplyTheme(settings.Theme);
 
         var thumbCacheRepo = Services.GetRequiredService<ThumbnailCacheRepository>();
@@ -111,8 +116,11 @@ public partial class App : Application
         services.AddSingleton<LibraryRepository>();
         services.AddSingleton<ThumbnailCacheRepository>();
         services.AddSingleton<SessionRepository>();
+        services.AddSingleton<EbookAnnotationRepository>();
         services.AddSingleton(sp => sp.GetRequiredService<SettingsRepository>().Load());
 
+        services.AddSingleton<LogService>();
+        services.AddSingleton(_ => LupasReader.Services.Epub.TtsServiceFactory.Create());
         services.AddSingleton<LocalizationService>();
         services.AddSingleton<ImageProcessingService>();
         services.AddSingleton<CbzExportService>();
