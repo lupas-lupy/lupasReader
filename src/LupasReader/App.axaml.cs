@@ -1,7 +1,9 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using LupasReader.Data;
 using LupasReader.Models;
 using LupasReader.Services;
@@ -50,7 +52,27 @@ public partial class App : Application
 
             var win = new MainWindow(vm, settings);
             desktop.MainWindow = win;
-            desktop.ShutdownRequested += (_, _) => vm.SaveAllOnShutdown();
+            desktop.ShutdownRequested += (_, _) =>
+            {
+                Program.SingleInstance?.Dispose();
+                vm.SaveAllOnShutdown();
+            };
+
+            Program.SingleInstance?.StartListening(incomingPath =>
+            {
+                Dispatcher.UIThread.Post(async () =>
+                {
+                    PlatformService.BringWindowToFront(win);
+
+                    if (!string.IsNullOrWhiteSpace(incomingPath) &&
+                        ((File.Exists(incomingPath) && ComicSourceHelpers.IsSupportedComicFile(incomingPath)) ||
+                         Directory.Exists(incomingPath)))
+                    {
+                        await vm.OpenComicAsync(incomingPath, openInNewTabIfReading: true);
+                        PlatformService.BringWindowToFront(win);
+                    }
+                });
+            });
 
             _ = vm.InitializeSessionAsync(initialFile);
         }
@@ -68,7 +90,7 @@ public partial class App : Application
     private static bool IsResetArg(string[]? args)
         => args is { Length: 1 } && string.Equals(args[0], "--reset", StringComparison.OrdinalIgnoreCase);
 
-    private static string? ResolveInitialFileArg(string[]? args)
+    internal static string? ResolveInitialFileArg(string[]? args)
     {
         if (args is null || args.Length != 1) return null;
         if (IsResetArg(args)) return null;

@@ -872,6 +872,29 @@ public sealed class ComicReaderTests : IDisposable
         Assert.Equal("dark", freshSettings.Theme);
     }
 
+    [Fact]
+    public async Task SingleInstanceService_ForwardsFilePathAndActivationOverPipe()
+    {
+        string pipeName = "LupasReader_Test_" + Guid.NewGuid().ToString("N");
+        var received = new List<string?>();
+        var tcs1 = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs2 = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var server = SingleInstanceService.CreateServerForTest(pipeName);
+        server.StartListening(msg =>
+        {
+            received.Add(msg);
+            if (received.Count == 1) tcs1.TrySetResult(msg);
+            else if (received.Count == 2) tcs2.TrySetResult(msg);
+        });
+
+        Assert.True(SingleInstanceService.SendMessage(pipeName, @"C:\comics\demo.cbz"));
+        Assert.Equal(@"C:\comics\demo.cbz", await tcs1.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.True(SingleInstanceService.SendMessage(pipeName, null));
+        Assert.Null(await tcs2.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     private static void WriteZipText(System.IO.Compression.ZipArchive zip, string entryName, string content)
     {
         var entry = zip.CreateEntry(entryName);
