@@ -171,8 +171,14 @@ public partial class MainWindow : Window
 
     private void Tab_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (sender is Border { DataContext: TabViewModel tab } &&
-            e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        if (sender is not Border { DataContext: TabViewModel tab }) return;
+        var props = e.GetCurrentPoint(this).Properties;
+        if (props.IsMiddleButtonPressed)
+        {
+            _vm.CloseTab(tab);
+            e.Handled = true;
+        }
+        else if (props.IsLeftButtonPressed)
         {
             _vm.SelectTab(tab);
         }
