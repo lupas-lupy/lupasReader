@@ -4,7 +4,9 @@ Registro cronológico de funcionalidades, mejoras y correcciones realizadas en e
 
 ---
 
-## Cambios recientes (posteriores al commit `265507b` · 2026-12-10 / 2026-12-11)
+## Historial de commits Git
+
+### `1449937` · 2026-12-11 — *new config properties, small fixes and small improvements*
 
 ### Lectura en voz alta (TTS)
 - **Voces modernas de Windows (OneCore + SAPI5)**: migrado `WindowsTtsService` en `TtsService.cs` de `System.Speech` a automatización COM (`SAPI.SpVoice` / `SAPI.SpObjectToken`) enumerando `Speech_OneCore\Voices\Tokens` y `Speech\Voices\Tokens` (`HKLM` y `HKCU`), permitiendo usar todas las voces instaladas en Windows (Pablo, Laura, Helena, David, etc.) y eliminando la dependencia `System.Speech` del `.csproj`.
@@ -37,10 +39,6 @@ Registro cronológico de funcionalidades, mejoras y correcciones realizadas en e
 ### Ajustes → Cómic → Miniaturas
 - Creada la nueva subsección **Miniaturas** entre **Efectos** y **Lupa**, moviendo allí las opciones de caché y tamaño de miniaturas desde **Precarga** (que conserva únicamente *Páginas a cachear*).
 - Añadida la opción global **Mostrar carpetas con imágenes** (`ShowThumbFolders`, desactivada por defecto) con actualización en tiempo real sobre las pestañas abiertas y persistencia en SQLite.
-
----
-
-## Historial de commits Git
 
 ### `265507b` · 2026-12-10 — *added lots of features, ebook marks, notes, colorize, texto to voice...*
 - **eBook — Búsqueda y anotaciones**:
