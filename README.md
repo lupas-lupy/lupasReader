@@ -4,11 +4,9 @@
   <img src="src/LupasReader/Assets/icon.png" height="128" alt="Logo">
 </p>
 
-<h1 align="center">Mi LupasReader</h1>
+<h1 align="center">Mi LupasReader</h1><br/>
 
-<p align="center">
-  **LupasReader** es un lector de cómics, manga y libros electrónicos (eBooks) para escritorio, multiplataforma (**Windows**, **macOS** y **Linux**), rápido, ligero y desarrollado de forma nativa en **.NET 8** y **Avalonia UI**.
-</p>
+**LupasReader** es un lector de cómics, manga y libros electrónicos (eBooks) para escritorio, multiplataforma (**Windows**, **macOS** y **Linux**), rápido, ligero y desarrollado de forma nativa en **.NET 8** y **Avalonia UI**.
 
 Ofrece una biblioteca local persistente en SQLite, gestión de múltiples pestañas mixtas (cómics y eBooks abiertos simultáneamente), un visor de cómics con filtros de imagen en tiempo real, lupa, Webtoon y exportación a CBZ, y un lector nativo de EPUB con soporte de paginación, justificado completo de columna y tipografías personalizadas.
 
