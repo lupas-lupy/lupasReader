@@ -106,11 +106,32 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
 
     private void UpdateFiltersSummary()
     {
-        FiltersSummary = _loc.Translate("export.filters",
-            ("brightness", _filters.Brightness),
-            ("contrast", _filters.Contrast),
-            ("sharp", _filters.Sharp),
-            ("autoLevels", _loc[_filters.AutoLevels ? "common.yes" : "common.no"]));
+        FiltersSummary = BuildFiltersSummary(_filters, _loc);
+    }
+
+    public static string BuildFiltersSummary(ComicImageSettings filters, LocalizationService loc)
+    {
+        var active = new List<string>();
+        if (filters.AutoLevels) active.Add(loc["image.autoLevels"]);
+        if (filters.AutoCrop) active.Add(loc["image.autoCrop"]);
+        int rot = ((filters.Rotation % 360) + 360) % 360;
+        if (rot != 0) active.Add($"{loc["toolbar.rotate"]} ({rot}°)");
+        if (filters.Brightness != 100) active.Add($"{loc["image.brightness"]}: {filters.Brightness}");
+        if (filters.Contrast != 100) active.Add($"{loc["image.contrast"]}: {filters.Contrast}");
+        if (filters.Sharp > 0) active.Add($"{loc["image.sharp"]}: {filters.Sharp}");
+        if (filters.Gamma != 100) active.Add($"{loc["image.gamma"]}: {(filters.Gamma / 100.0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}");
+        if (filters.BlackLevel != 0) active.Add($"{loc["image.blackLevel"]}: {(filters.BlackLevel / 100.0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}");
+        if (filters.Exposure != 0) active.Add($"{loc["image.exposure"]}: {(filters.Exposure / 10.0).ToString("+0.0;-0.0;0.0", System.Globalization.CultureInfo.InvariantCulture)} EV");
+        if (filters.TempOriginal != filters.TempIntended)
+            active.Add($"{loc["image.colorTempGroup"]}: {filters.TempOriginal} K → {filters.TempIntended} K");
+        if (filters.Saturation != 100) active.Add($"{loc["image.saturation"]}: {filters.Saturation}%");
+        if (filters.WarmPaperFilter) active.Add(loc["image.warmPaper"]);
+        if (filters.GrayscaleCleanFilter) active.Add(loc["image.grayscaleClean"]);
+        if (filters.InvertColorsFilter) active.Add(loc["image.invertColors"]);
+
+        return active.Count == 0
+            ? loc["export.filtersNone"]
+            : $"{loc["export.filtersPrefix"]} {string.Join(" · ", active)}";
     }
 
     partial void OnFormatIndexChanged(int value)

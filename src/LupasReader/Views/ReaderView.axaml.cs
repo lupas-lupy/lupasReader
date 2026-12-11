@@ -24,6 +24,10 @@ public partial class ReaderView : UserControl
     private int _scrubTargetIndex;
     private readonly DispatcherTimer _topHideTimer;
     private readonly DispatcherTimer _bottomHideTimer;
+    private readonly DispatcherTimer _cursorHideTimer;
+    private readonly DispatcherTimer _smoothScrollTimer;
+    private double _targetWebtoonOffsetY;
+    private bool _hasSmoothWebtoonTarget;
 
     public event Action? NightToggleRequested;
 
@@ -71,9 +75,22 @@ public partial class ReaderView : UserControl
         _bottomHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _bottomHideTimer.Tick += (_, _) => OnHideTimerTick(isTop: false);
 
+        _cursorHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
+        _cursorHideTimer.Tick += (_, _) =>
+        {
+            _cursorHideTimer.Stop();
+            if (_vm is { IsFullscreen: true, IsEffectsOpen: false, IsMetadataOpen: false, ThumbsVisible: false })
+                Cursor = new Cursor(StandardCursorType.None);
+        };
+
+        _smoothScrollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _smoothScrollTimer.Tick += OnSmoothScrollTick;
+
         AddHandler(PointerMovedEvent, OnRootPointerMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
         PointerExited += OnRootPointerExited;
         CanvasControl.AddHandler(PointerPressedEvent, (_, _) => CanvasControl.Focus(), RoutingStrategies.Tunnel);
+        CanvasControl.DoubleTapped += CanvasControl_DoubleTapped;
+        WebtoonScroll.AddHandler(PointerWheelChangedEvent, WebtoonScroll_PointerWheelChanged, RoutingStrategies.Tunnel);
     }
 
     protected override void OnDataContextChanged(EventArgs e)
@@ -99,6 +116,25 @@ public partial class ReaderView : UserControl
             ApplyThumbsCursor();
         else if (e.PropertyName == nameof(ReaderViewModel.IsEffectsOpen) && _vm is { IsEffectsOpen: false })
             Dispatcher.UIThread.Post(() => CanvasControl.Focus(), DispatcherPriority.Input);
+        else if (e.PropertyName == nameof(ReaderViewModel.IsMetadataOpen) && _vm is { IsMetadataOpen: false })
+            Dispatcher.UIThread.Post(() => CanvasControl.Focus(), DispatcherPriority.Input);
+        else if (e.PropertyName == nameof(ReaderViewModel.IsBookmarkDialogOpen))
+        {
+            if (_vm?.IsBookmarkDialogOpen == true)
+                Dispatcher.UIThread.Post(() => BookmarkInputBox.Focus(), DispatcherPriority.Input);
+            else
+                Dispatcher.UIThread.Post(() => CanvasControl.Focus(), DispatcherPriority.Input);
+        }
+        else if (e.PropertyName == nameof(ReaderViewModel.IsFullscreen))
+        {
+            if (_vm?.IsFullscreen == true)
+                _cursorHideTimer.Start();
+            else
+            {
+                _cursorHideTimer.Stop();
+                Cursor = Cursor.Default;
+            }
+        }
     }
 
     private void ApplyThumbsCursor()
@@ -149,9 +185,93 @@ public partial class ReaderView : UserControl
         CanvasControl.Focus();
     }
 
+    private void MetadataBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        _vm?.CloseMetadata();
+        CanvasControl.Focus();
+    }
+
+    private void BookmarkInputBox_KeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_vm is null) return;
+        if (e.Key is Key.Enter or Key.Return)
+        {
+            _vm.ConfirmBookmarkDialogCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            _vm.CancelBookmarkDialogCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void CanvasControl_DoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (_vm is null) return;
+        double oldZoom = _vm.ZoomFactor;
+        if (Math.Abs(oldZoom - 1.0) < 0.05)
+        {
+            double newZoom = 2.0;
+            _vm.SetZoomFromDoubleClick(newZoom);
+            CanvasControl.ZoomAtPoint(e.GetPosition(CanvasControl), oldZoom, newZoom);
+        }
+        else
+        {
+            _vm.SetZoomFromDoubleClick(1.0);
+            CanvasControl.ResetPan();
+        }
+    }
+
+    private void WebtoonScroll_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (_vm is null || !_vm.IsWebtoonMode) return;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control)) return;
+
+        double maxY = Math.Max(0, WebtoonScroll.Extent.Height - WebtoonScroll.Viewport.Height);
+        if (!_hasSmoothWebtoonTarget)
+            _targetWebtoonOffsetY = WebtoonScroll.Offset.Y;
+
+        _targetWebtoonOffsetY = Math.Clamp(_targetWebtoonOffsetY - e.Delta.Y * 140.0, 0, maxY);
+        _hasSmoothWebtoonTarget = true;
+        if (!_smoothScrollTimer.IsEnabled)
+            _smoothScrollTimer.Start();
+        e.Handled = true;
+    }
+
+    private void OnSmoothScrollTick(object? sender, EventArgs e)
+    {
+        if (!_hasSmoothWebtoonTarget || _vm is null || !_vm.IsWebtoonMode)
+        {
+            _smoothScrollTimer.Stop();
+            _hasSmoothWebtoonTarget = false;
+            return;
+        }
+
+        double currentY = WebtoonScroll.Offset.Y;
+        double diff = _targetWebtoonOffsetY - currentY;
+        if (Math.Abs(diff) < 1.0)
+        {
+            WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, _targetWebtoonOffsetY);
+            _hasSmoothWebtoonTarget = false;
+            _smoothScrollTimer.Stop();
+            return;
+        }
+
+        WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, currentY + diff * 0.28);
+    }
+
     private void OnRootPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (_vm is null || _vm.ShowBars) return;
+        if (_vm is null) return;
+        if (_vm.IsFullscreen)
+        {
+            Cursor = Cursor.Default;
+            _cursorHideTimer.Stop();
+            if (!_vm.IsEffectsOpen && !_vm.IsMetadataOpen && !_vm.ThumbsVisible)
+                _cursorHideTimer.Start();
+        }
+        if (_vm.ShowBars) return;
 
         var pos = e.GetPosition(this);
         bool inTopZone = pos.Y <= EdgeRevealZonePx;

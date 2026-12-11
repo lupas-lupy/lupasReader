@@ -7,8 +7,19 @@ public sealed class ComicImageSettings
     public int Brightness { get; set; } = 100;
     public int Contrast { get; set; } = 100;
     public int Sharp { get; set; } = 0;
+    public int Gamma { get; set; } = 100;
+    public int BlackLevel { get; set; } = 0;       // -20..25 -> -0.20..+0.25
+    public int Exposure { get; set; } = 0;         // -30..30 -> -3.0..+3.0 EV
+    public int TempOriginal { get; set; } = 6500;  // 2000..12000 K
+    public int TempIntended { get; set; } = 6500;  // 2000..12000 K
+    public int Saturation { get; set; } = 100;     // 0..200 (%)
     public bool AutoLevels { get; set; } = false;
     public bool AutoCrop { get; set; } = false;
+    public bool WarmPaperFilter { get; set; } = false;
+    public bool GrayscaleCleanFilter { get; set; } = false;
+    public bool InvertColorsFilter { get; set; } = false;
+    public int Rotation { get; set; } = 0;
+    public Dictionary<int, int>? PageRotations { get; set; } = null;
     public string ReaderBg { get; set; } = "default";
     public int? ThumbColumns { get; set; } = null;
 
@@ -17,8 +28,19 @@ public sealed class ComicImageSettings
         Brightness = Brightness,
         Contrast = Contrast,
         Sharp = Sharp,
+        Gamma = Gamma,
+        BlackLevel = BlackLevel,
+        Exposure = Exposure,
+        TempOriginal = TempOriginal,
+        TempIntended = TempIntended,
+        Saturation = Saturation,
         AutoLevels = AutoLevels,
         AutoCrop = AutoCrop,
+        WarmPaperFilter = WarmPaperFilter,
+        GrayscaleCleanFilter = GrayscaleCleanFilter,
+        InvertColorsFilter = InvertColorsFilter,
+        Rotation = Rotation,
+        PageRotations = PageRotations is null ? null : new Dictionary<int, int>(PageRotations),
         ReaderBg = ReaderBg,
         ThumbColumns = ThumbColumns
     };
@@ -30,6 +52,7 @@ public sealed class ComicImageSettings
         Sharp = s.Sharp,
         AutoLevels = s.AutoLevels,
         AutoCrop = s.AutoCrop,
+        Rotation = s.Rotation,
         ReaderBg = string.IsNullOrWhiteSpace(s.ReaderBg) ? "default" : s.ReaderBg
     };
 }
@@ -98,6 +121,7 @@ public sealed class AppSettings
     public double EpubMarginRight { get; set; } = 36;
     public double EpubTocWidth { get; set; } = 280;
     public bool EpubClickToTurnPage { get; set; } = true;
+    public bool ComicClickToTurnPage { get; set; } = true;
     public bool EpubShowHighlights { get; set; } = true;
 
     public string TtsVoiceName { get; set; } = "";

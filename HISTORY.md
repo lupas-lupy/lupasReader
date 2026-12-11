@@ -4,6 +4,29 @@ Registro cronológico de funcionalidades, mejoras y correcciones realizadas en e
 
 ---
 
+## 2026-12-11 — Mejoras en lectura de cómics, documentación y página web
+
+### Visor de Cómics
+- **Control de Gamma, Exposición, Temperatura, Saturación y filtros rápidos** (en el panel flotante de *Efectos* del cómic actual, ampliado a **640 px en 2 columnas** sin scroll):
+  - Deslizadores en tiempo real de **Gamma** (`0.30` a `2.50`, corregido el ciclo de vida del filtro en SkiaSharp), **Exposición** (Nivel de negro `-0.20..+0.25` y Exposición `-3.0..+3.0 EV`), **Temperatura de color** (Temperatura original y deseada en Kelvin `2000–12000 K`) y **Saturación** (`0%–200%`).
+  - Filtros rápidos: **Tono cálido / papel**, **Grises + limpiar fondo** e **Invertir colores**.
+- **Comparativa rápida ("Original")**: manteniendo pulsada la tecla **`O`** se muestran temporalmente las páginas sin filtros para comparar con la imagen original.
+- **Exportación a CBZ con todos los efectos**: `ProcessForExport` comparte el pipeline de filtros SkiaSharp del visor e incluye también autorecorte de bordes, rotación y todos los nuevos ajustes; el diálogo de exportación muestra dinámicamente solo los filtros activos/modificados en formato multilínea sin necesidad de scroll.
+- **Inmersión y navegación**:
+  - **Botón de pasar página con clic** (`👆`) en la barra superior de cómic para activar o desactivar el cambio de página al pulsar en los laterales.
+  - **Ocultación automática del cursor** en pantalla completa tras `2,5 s` de inactividad.
+  - **Desplazamiento suave (*smooth scrolling*)** con la rueda del ratón en modo **Webtoon**.
+  - **Zoom rápido con doble clic**: alterna entre encaje normal y `2.0×` centrado en el punto pulsado.
+  - **Rotación persistente**: `R` guarda la rotación por cómic y **`Shift+R`** guarda la rotación solo para la página actual.
+- **Marcadores y metadatos**:
+  - **Marcadores de página en Cómics** (`Ctrl+D` y botón `★` en la barra superior), con diálogo modal para añadir texto descriptivo opcional (`Página n` o `Página n texto`), persistidos en SQLite (`ComicBookmarks`) y accesibles desde la pestaña *Marcadores* del panel lateral.
+  - **Ficha de metadatos (`ComicInfo.xml`)**: botón `ℹ` y atajo **`I`** para visualizar título, serie, número, año, guion, dibujo, editorial y sinopsis.
+
+### Documentación y Web
+- Actualizados `README.md` y `web/index.php` con las novedades del lector de eBooks (lectura por voz en Windows, marcadores, subrayados, notas, búsqueda y traducción contextual).
+
+---
+
 ## 2026-12-11 — Mejoras en lectura por voz (TTS), traducción, índice y ajustes de miniaturas
 
 ### Lectura en voz alta (TTS)

@@ -133,6 +133,14 @@ public sealed class AppDatabase
                     CreatedUtc    TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS ComicBookmarks (
+                    Id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    FilePath   TEXT NOT NULL,
+                    PageIndex  INTEGER NOT NULL,
+                    Title      TEXT NOT NULL,
+                    CreatedUtc TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS EbookHighlights (
                     Id           INTEGER PRIMARY KEY AUTOINCREMENT,
                     FilePath     TEXT NOT NULL,

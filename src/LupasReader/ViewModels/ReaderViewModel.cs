@@ -182,6 +182,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private readonly LocalizationService _loc;
     private readonly Action _onSessionChanged;
     private readonly LogService? _logService;
+    private readonly EbookAnnotationRepository? _annotationRepo;
+    private readonly SettingsRepository? _settingsRepo;
 
     private CancellationTokenSource? _renderCts;
     private CancellationTokenSource? _saveDebounceCts;
@@ -224,15 +226,49 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private int _brightness = 100;
     [ObservableProperty] private int _contrast = 100;
     [ObservableProperty] private int _sharp = 0;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(GammaLabel))]
+    private int _gamma = 100;
+    public string GammaLabel => $"{Gamma / 100.0:0.00}";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(BlackLevelLabel))]
+    private int _blackLevel;
+    public string BlackLevelLabel => $"{BlackLevel / 100.0:0.00}";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ExposureLabel))]
+    private int _exposure;
+    public string ExposureLabel => $"{Exposure / 10.0:+0.0;-0.0;0.0} EV";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TempOriginalLabel))]
+    private int _tempOriginal = 6500;
+    public string TempOriginalLabel => $"{TempOriginal} K";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TempIntendedLabel))]
+    private int _tempIntended = 6500;
+    public string TempIntendedLabel => $"{TempIntended} K";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SaturationLabel))]
+    private int _saturation = 100;
+    public string SaturationLabel => $"{Saturation}%";
+    [ObservableProperty] private bool _clickToTurnPage = true;
+    [ObservableProperty] private bool _isBookmarkDialogOpen;
+    [ObservableProperty] private string _bookmarkDialogText = "";
     [ObservableProperty] private bool _autoLevels;
     [ObservableProperty] private bool _autoCrop;
+    [ObservableProperty] private bool _warmPaperFilter;
+    [ObservableProperty] private bool _grayscaleCleanFilter;
+    [ObservableProperty] private bool _invertColorsFilter;
+    [ObservableProperty] private bool _isPreviewOriginal;
     [ObservableProperty] private Color _readerBgColor = Color.Parse("#0d0d16");
     [ObservableProperty] private bool _isEffectsOpen;
+    [ObservableProperty] private bool _isMetadataOpen;
     [ObservableProperty] private int _comicReaderBgIndex;
     [ObservableProperty] private Color _comicReaderBgColor = Color.Parse("#0d0d16");
     private bool _suppressEffectsSync;
 
     public bool IsComicReaderBgCustom => ComicReaderBgIndex == 5;
+    public ComicMetadata? Metadata => _source.Metadata;
+    public bool HasMetadata => _source.Metadata is not null;
 
     [ObservableProperty] private bool _magnifierActive;
     [ObservableProperty] private int _magnifierSize = 220;
@@ -246,6 +282,11 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private double _thumbPanelWidth = 220;
     [ObservableProperty] private int _thumbColumns = 3;
     [ObservableProperty] private bool _hasMultipleChapters;
+    [ObservableProperty] private int _sidePanelTabIndex;
+    [ObservableProperty] private bool _isCurrentPageBookmarked;
+
+    public bool IsSideThumbsTab => SidePanelTabIndex == 0;
+    public bool IsSideBookmarksTab => SidePanelTabIndex == 1;
 
     private bool _suppressThumbSync;
 
@@ -270,6 +311,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public ObservableCollection<ThumbnailItemViewModel> Thumbnails { get; } = [];
     public ObservableCollection<ChapterItemViewModel> Chapters { get; } = [];
     public ObservableCollection<WebtoonPageViewModel> WebtoonPages { get; } = [];
+    public ObservableCollection<ComicBookmarkEntry> Bookmarks { get; } = [];
 
     public event Action? ExportRequested;
     public event Action? SettingsRequested;
@@ -288,7 +330,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         ComicImageSettings comicImage,
         int initialPage,
         Action onSessionChanged,
-        LogService? logService = null)
+        LogService? logService = null,
+        EbookAnnotationRepository? annotationRepo = null,
+        SettingsRepository? settingsRepo = null)
     {
         _source = source;
         _imgProc = imgProc;
@@ -298,6 +342,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _loc = loc;
         _onSessionChanged = onSessionChanged;
         _logService = logService;
+        _annotationRepo = annotationRepo;
+        _settingsRepo = settingsRepo;
 
         _cache = new PageCacheManager(source, imgProc);
         ComicTitle = Directory.Exists(source.FilePath)
@@ -309,6 +355,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
         SyncFromSettings();
         BuildChaptersAndThumbnails();
+        LoadBookmarks();
     }
 
     public void SyncFromSettings()
@@ -318,6 +365,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         Rotation = _settings.Rotation;
         MangaMode = _settings.MangaMode;
         NightFilter = _settings.NightFilter;
+        ClickToTurnPage = _settings.ComicClickToTurnPage;
         MagnifierSize = _settings.MagnifierSize;
         MagnifierZoom = _settings.MagnifierZoom;
 
@@ -325,8 +373,20 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         Brightness = ComicImage.Brightness;
         Contrast = ComicImage.Contrast;
         Sharp = ComicImage.Sharp;
+        Gamma = Math.Clamp(ComicImage.Gamma, 30, 250);
+        BlackLevel = Math.Clamp(ComicImage.BlackLevel, -20, 25);
+        Exposure = Math.Clamp(ComicImage.Exposure, -30, 30);
+        TempOriginal = Math.Clamp(ComicImage.TempOriginal, 2000, 12000);
+        TempIntended = Math.Clamp(ComicImage.TempIntended, 2000, 12000);
+        Saturation = Math.Clamp(ComicImage.Saturation, 0, 200);
         AutoLevels = ComicImage.AutoLevels;
         AutoCrop = ComicImage.AutoCrop;
+        WarmPaperFilter = ComicImage.WarmPaperFilter;
+        GrayscaleCleanFilter = ComicImage.GrayscaleCleanFilter;
+        InvertColorsFilter = ComicImage.InvertColorsFilter;
+        Rotation = ComicImage.PageRotations is not null && ComicImage.PageRotations.TryGetValue(CurrentIndex, out int pageRot)
+            ? pageRot
+            : ComicImage.Rotation;
         SyncEffectsBackgroundFields();
         _suppressEffectsSync = false;
 
@@ -553,6 +613,10 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
         UpdateProgressBindings();
         UpdateHighlights();
+        UpdateBookmarkState();
+        Rotation = ComicImage.PageRotations is not null && ComicImage.PageRotations.TryGetValue(CurrentIndex, out int pageRot)
+            ? pageRot
+            : ComicImage.Rotation;
 
         if (ViewMode == ViewMode.Webtoon)
         {
@@ -921,6 +985,135 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public void CloseEffects() => IsEffectsOpen = false;
 
     [RelayCommand]
+    public void ToggleMetadata()
+    {
+        if (!HasMetadata)
+        {
+            ShowHud(_loc["comic.noMetadata"]);
+            return;
+        }
+        IsEffectsOpen = false;
+        IsMetadataOpen = !IsMetadataOpen;
+    }
+
+    [RelayCommand]
+    public void CloseMetadata() => IsMetadataOpen = false;
+
+    [RelayCommand]
+    private void SelectSidePanelTab(string tabIdx)
+    {
+        if (int.TryParse(tabIdx, out int idx))
+        {
+            SidePanelTabIndex = Math.Clamp(idx, 0, 1);
+            OnPropertyChanged(nameof(IsSideThumbsTab));
+            OnPropertyChanged(nameof(IsSideBookmarksTab));
+        }
+    }
+
+    private void LoadBookmarks()
+    {
+        Bookmarks.Clear();
+        if (_annotationRepo is null) return;
+        foreach (var bm in _annotationRepo.GetComicBookmarks(ComicPath))
+            Bookmarks.Add(bm);
+        UpdateBookmarkState();
+    }
+
+    private void UpdateBookmarkState()
+        => IsCurrentPageBookmarked = Bookmarks.Any(b => b.PageIndex == CurrentIndex);
+
+    [RelayCommand]
+    private void ToggleClickToTurnPage()
+    {
+        ClickToTurnPage = !ClickToTurnPage;
+        _settings.ComicClickToTurnPage = ClickToTurnPage;
+        _settingsRepo?.Set(nameof(AppSettings.ComicClickToTurnPage), ClickToTurnPage);
+    }
+
+    [RelayCommand]
+    public void ToggleBookmarkCurrentPage()
+    {
+        if (_annotationRepo is null || TotalPages == 0) return;
+        var existing = Bookmarks.FirstOrDefault(b => b.PageIndex == CurrentIndex);
+        if (existing is not null)
+        {
+            _annotationRepo.DeleteComicBookmark(existing.Id);
+            Bookmarks.Remove(existing);
+            IsCurrentPageBookmarked = false;
+            ShowHud(_loc["epub.bookmarkRemoved"]);
+            return;
+        }
+
+        BookmarkDialogText = "";
+        IsEffectsOpen = false;
+        IsMetadataOpen = false;
+        IsBookmarkDialogOpen = true;
+    }
+
+    [RelayCommand]
+    private void ConfirmBookmarkDialog()
+    {
+        AddBookmarkWithDescription(BookmarkDialogText);
+        IsBookmarkDialogOpen = false;
+        BookmarkDialogText = "";
+    }
+
+    [RelayCommand]
+    private void CancelBookmarkDialog()
+    {
+        IsBookmarkDialogOpen = false;
+        BookmarkDialogText = "";
+    }
+
+    public ComicBookmarkEntry? AddBookmarkWithDescription(string? description)
+    {
+        if (_annotationRepo is null || TotalPages == 0) return null;
+        string title = FormatBookmarkTitle(_loc["reader.page"], CurrentIndex, description);
+        var added = _annotationRepo.AddComicBookmark(ComicPath, CurrentIndex, title);
+        Bookmarks.Add(added);
+        IsCurrentPageBookmarked = true;
+        ShowHud(_loc["epub.bookmarkAdded"]);
+        return added;
+    }
+
+    public static string FormatBookmarkTitle(string pageWord, int pageIndex, string? description)
+    {
+        string baseTitle = $"{pageWord} {pageIndex + 1}";
+        string desc = (description ?? "").Trim();
+        return string.IsNullOrEmpty(desc) ? baseTitle : $"{baseTitle} {desc}";
+    }
+
+    [RelayCommand]
+    private void GoToBookmark(ComicBookmarkEntry? entry)
+    {
+        if (entry is null) return;
+        GoToPage(entry.PageIndex);
+    }
+
+    [RelayCommand]
+    private void DeleteBookmark(ComicBookmarkEntry? entry)
+    {
+        if (entry is null || _annotationRepo is null) return;
+        _annotationRepo.DeleteComicBookmark(entry.Id);
+        Bookmarks.Remove(entry);
+        UpdateBookmarkState();
+    }
+
+    public void SetPreviewOriginal(bool active)
+    {
+        if (IsPreviewOriginal == active) return;
+        IsPreviewOriginal = active;
+        if (active)
+            ShowHud(_loc["image.previewOriginal"]);
+    }
+
+    public void SetZoomFromDoubleClick(double zoom)
+    {
+        ZoomFactor = Math.Clamp(zoom, 0.25, 4.0);
+        ShowHud(_loc.Translate("hud.zoom", ("pct", Math.Round(ZoomFactor * 100))));
+    }
+
+    [RelayCommand]
     private void ResetEffectSlider(string key)
     {
         switch (key)
@@ -928,6 +1121,12 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             case nameof(Brightness): Brightness = 100; break;
             case nameof(Contrast): Contrast = 100; break;
             case nameof(Sharp): Sharp = 0; break;
+            case nameof(Gamma): Gamma = 100; break;
+            case nameof(BlackLevel): BlackLevel = 0; break;
+            case nameof(Exposure): Exposure = 0; break;
+            case nameof(TempOriginal): TempOriginal = 6500; break;
+            case nameof(TempIntended): TempIntended = 6500; break;
+            case nameof(Saturation): Saturation = 100; break;
         }
     }
 
@@ -957,6 +1156,69 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     {
         if (_suppressEffectsSync) return;
         ComicImage.Sharp = value;
+        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+    }
+
+    partial void OnGammaChanged(int value)
+    {
+        if (_suppressEffectsSync) return;
+        ComicImage.Gamma = Math.Clamp(value, 30, 250);
+        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+    }
+
+    partial void OnBlackLevelChanged(int value)
+    {
+        if (_suppressEffectsSync) return;
+        ComicImage.BlackLevel = Math.Clamp(value, -20, 25);
+        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+    }
+
+    partial void OnExposureChanged(int value)
+    {
+        if (_suppressEffectsSync) return;
+        ComicImage.Exposure = Math.Clamp(value, -30, 30);
+        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+    }
+
+    partial void OnTempOriginalChanged(int value)
+    {
+        if (_suppressEffectsSync) return;
+        ComicImage.TempOriginal = Math.Clamp(value, 2000, 12000);
+        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+    }
+
+    partial void OnTempIntendedChanged(int value)
+    {
+        if (_suppressEffectsSync) return;
+        ComicImage.TempIntended = Math.Clamp(value, 2000, 12000);
+        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+    }
+
+    partial void OnSaturationChanged(int value)
+    {
+        if (_suppressEffectsSync) return;
+        ComicImage.Saturation = Math.Clamp(value, 0, 200);
+        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+    }
+
+    partial void OnWarmPaperFilterChanged(bool value)
+    {
+        if (_suppressEffectsSync) return;
+        ComicImage.WarmPaperFilter = value;
+        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+    }
+
+    partial void OnGrayscaleCleanFilterChanged(bool value)
+    {
+        if (_suppressEffectsSync) return;
+        ComicImage.GrayscaleCleanFilter = value;
+        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+    }
+
+    partial void OnInvertColorsFilterChanged(bool value)
+    {
+        if (_suppressEffectsSync) return;
+        ComicImage.InvertColorsFilter = value;
         _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
     }
 
@@ -1069,8 +1331,20 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public void Rotate90()
     {
         Rotation = (Rotation + 90) % 360;
-        _settings.Rotation = Rotation;
+        ComicImage.Rotation = Rotation;
+        ComicImage.PageRotations?.Remove(CurrentIndex);
+        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
         ShowHud(_loc.Translate("hud.rotation", ("deg", Rotation)));
+    }
+
+    [RelayCommand]
+    public void RotatePage90()
+    {
+        Rotation = (Rotation + 90) % 360;
+        ComicImage.PageRotations ??= new Dictionary<int, int>();
+        ComicImage.PageRotations[CurrentIndex] = Rotation;
+        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        ShowHud(_loc.Translate("hud.rotationPage", ("deg", Rotation)));
     }
 
     [RelayCommand]
@@ -1128,8 +1402,20 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         Brightness = updated.Brightness;
         Contrast = updated.Contrast;
         Sharp = updated.Sharp;
+        Gamma = Math.Clamp(updated.Gamma, 30, 250);
+        BlackLevel = Math.Clamp(updated.BlackLevel, -20, 25);
+        Exposure = Math.Clamp(updated.Exposure, -30, 30);
+        TempOriginal = Math.Clamp(updated.TempOriginal, 2000, 12000);
+        TempIntended = Math.Clamp(updated.TempIntended, 2000, 12000);
+        Saturation = Math.Clamp(updated.Saturation, 0, 200);
         AutoLevels = updated.AutoLevels;
         AutoCrop = updated.AutoCrop;
+        WarmPaperFilter = updated.WarmPaperFilter;
+        GrayscaleCleanFilter = updated.GrayscaleCleanFilter;
+        InvertColorsFilter = updated.InvertColorsFilter;
+        Rotation = updated.PageRotations is not null && updated.PageRotations.TryGetValue(CurrentIndex, out int pageRot)
+            ? pageRot
+            : updated.Rotation;
         SyncEffectsBackgroundFields();
         _suppressEffectsSync = false;
         ApplyReaderBackground();

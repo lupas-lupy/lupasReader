@@ -1128,6 +1128,159 @@ public sealed class ComicReaderTests : IDisposable
         Assert.True(reloaded.ShowThumbFolders);
     }
 
+    [Fact]
+    public void ComicImageSettings_ClonesNewFiltersAndPerPageRotations()
+    {
+        var orig = new ComicImageSettings
+        {
+            Gamma = 140,
+            WarmPaperFilter = true,
+            GrayscaleCleanFilter = true,
+            InvertColorsFilter = true,
+            Rotation = 90,
+            PageRotations = new Dictionary<int, int> { [3] = 270 }
+        };
+
+        var copy = orig.Clone();
+        copy.PageRotations![3] = 180;
+
+        Assert.Equal(140, copy.Gamma);
+        Assert.True(copy.WarmPaperFilter);
+        Assert.True(copy.GrayscaleCleanFilter);
+        Assert.True(copy.InvertColorsFilter);
+        Assert.Equal(90, copy.Rotation);
+        Assert.Equal(270, orig.PageRotations[3]);
+    }
+
+    [Fact]
+    public void EbookAnnotationRepository_CrudComicBookmarks()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "comic_bookmarks.db"));
+        var repo = new EbookAnnotationRepository(db);
+        const string comicPath = @"C:\comics\sample.cbz";
+
+        var added = repo.AddComicBookmark(comicPath, 14, "Página 15 / 40");
+        var list = repo.GetComicBookmarks(comicPath);
+        Assert.Single(list);
+        Assert.Equal(14, list[0].PageIndex);
+        Assert.Equal("Página 15 / 40", list[0].Title);
+
+        repo.DeleteComicBookmark(added.Id);
+        Assert.Empty(repo.GetComicBookmarks(comicPath));
+    }
+
+    [Fact]
+    public void SkiaGammaTableColorFilter_DrawsWithoutThrowing()
+    {
+        var alphaLut = new byte[256];
+        var lut = new byte[256];
+        float invG = 1f / 1.4f;
+        for (int i = 0; i < 256; i++)
+        {
+            alphaLut[i] = (byte)i;
+            lut[i] = (byte)Math.Clamp((int)Math.Round(Math.Pow(i / 255.0, invG) * 255.0), 0, 255);
+        }
+
+        using var cf = SkiaSharp.SKColorFilter.CreateTable(alphaLut, lut, lut, lut);
+        Assert.NotNull(cf);
+
+        using var src = new SkiaSharp.SKBitmap(8, 8);
+        using var dst = new SkiaSharp.SKBitmap(8, 8);
+        using var canvas = new SkiaSharp.SKCanvas(dst);
+        using var paint = new SkiaSharp.SKPaint { ColorFilter = cf };
+        canvas.DrawBitmap(src, 0, 0, paint);
+    }
+
+    [Fact]
+    public void ReaderViewModel_FormatBookmarkTitle_OmitsTotalPagesAndAppendsOptionalText()
+    {
+        Assert.Equal("Página 5", LupasReader.ViewModels.ReaderViewModel.FormatBookmarkTitle("Página", 4, null));
+        Assert.Equal("Página 5", LupasReader.ViewModels.ReaderViewModel.FormatBookmarkTitle("Página", 4, "   "));
+        Assert.Equal("Página 5 Batalla final", LupasReader.ViewModels.ReaderViewModel.FormatBookmarkTitle("Página", 4, "  Batalla final  "));
+    }
+
+    [Fact]
+    public void SettingsRepository_PersistsComicClickToTurnPage()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "comic_click_turn.db"));
+        var repo = new SettingsRepository(db);
+        var s = repo.Load();
+        Assert.True(s.ComicClickToTurnPage);
+
+        s.ComicClickToTurnPage = false;
+        repo.SaveAll(s);
+
+        var reloaded = repo.Load();
+        Assert.False(reloaded.ComicClickToTurnPage);
+    }
+
+    [Fact]
+    public void ComicImageSettings_ClonesExposureTempAndSaturation()
+    {
+        var orig = new ComicImageSettings
+        {
+            BlackLevel = 8,
+            Exposure = 15,
+            TempOriginal = 4500,
+            TempIntended = 7500,
+            Saturation = 135
+        };
+
+        var copy = orig.Clone();
+        Assert.Equal(8, copy.BlackLevel);
+        Assert.Equal(15, copy.Exposure);
+        Assert.Equal(4500, copy.TempOriginal);
+        Assert.Equal(7500, copy.TempIntended);
+        Assert.Equal(135, copy.Saturation);
+    }
+
+    [Fact]
+    public void ImageProcessingService_ProcessForExport_AppliesNewFiltersAndRotation()
+    {
+        var imgProc = new ImageProcessingService();
+        var raw = CreateSamplePngBytes(8, 4);
+        var opts = new ExportOptions
+        {
+            Format = "png",
+            Quality = 90,
+            Filters = new ComicImageSettings
+            {
+                Gamma = 140,
+                InvertColorsFilter = true,
+                Rotation = 90
+            }
+        };
+
+        var outBytes = imgProc.ProcessForExport(raw, opts);
+        using var outBmp = SkiaSharp.SKBitmap.Decode(outBytes);
+        Assert.NotNull(outBmp);
+        Assert.Equal(4, outBmp!.Width);
+        Assert.Equal(8, outBmp.Height);
+    }
+
+    [Fact]
+    public void ExportDialogViewModel_BuildFiltersSummary_ListsOnlyModifiedFilters()
+    {
+        var loc = new LupasReader.Services.LocalizationService();
+        loc.SetLanguage("es");
+
+        var defaults = new ComicImageSettings();
+        string none = LupasReader.ViewModels.ExportDialogViewModel.BuildFiltersSummary(defaults, loc);
+        Assert.Contains("ninguno", none, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Página", loc["reader.page"]);
+
+        var modified = new ComicImageSettings
+        {
+            AutoCrop = true,
+            Gamma = 140,
+            Saturation = 120
+        };
+        string summary = LupasReader.ViewModels.ExportDialogViewModel.BuildFiltersSummary(modified, loc);
+        Assert.Contains("1.40", summary);
+        Assert.Contains("120%", summary);
+        Assert.DoesNotContain("Brillo", summary);
+    }
+
     private static void WriteZipText(System.IO.Compression.ZipArchive zip, string entryName, string content)
     {
         var entry = zip.CreateEntry(entryName);

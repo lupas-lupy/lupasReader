@@ -451,7 +451,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             comicImg,
             initialIdx,
             PersistSession,
-            _logService);
+            _logService,
+            _annotationRepo,
+            _settingsRepo);
 
         reader.ExportRequested += () =>
         {

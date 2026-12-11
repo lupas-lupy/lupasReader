@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:LupasReader.ViewModels"
+             xmlns:data="using:LupasReader.Data"
              xmlns:ctrl="using:LupasReader.Controls"
              x:Class="LupasReader.Views.ReaderView"
              x:DataType="vm:ReaderViewModel"
@@ -90,6 +91,16 @@
           <Button Classes="tb-icon" Classes.active="{Binding IsEffectsOpen}"
                   Command="{Binding ToggleEffectsCommand}"
                   ToolTip.Tip="{Binding Loc[toolbar.effects]}" Content="🎨" />
+          <Button Classes="tb-icon" Classes.active="{Binding IsCurrentPageBookmarked}"
+                  Command="{Binding ToggleBookmarkCurrentPageCommand}"
+                  ToolTip.Tip="{Binding Loc[epub.bookmarkPage]}" Content="★" />
+          <Button Classes="tb-icon" Classes.active="{Binding ClickToTurnPage}"
+                  Command="{Binding ToggleClickToTurnPageCommand}"
+                  ToolTip.Tip="{Binding Loc[epub.clickToTurn]}" Content="👆" />
+          <Button Classes="tb-icon" Classes.active="{Binding IsMetadataOpen}"
+                  Command="{Binding ToggleMetadataCommand}"
+                  IsVisible="{Binding HasMetadata}"
+                  ToolTip.Tip="{Binding Loc[comic.metadata]}" Content="ℹ" />
         </StackPanel>
 
         <!-- Derecha: Info imagen + Exportar + Nocturno + Rotar + Ajustes + Ayuda + Fullscreen -->
@@ -128,11 +139,20 @@
           <Border Grid.Row="0" Padding="10,8" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1">
             <StackPanel Spacing="6">
               <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Text="{Binding Loc[thumbs.header]}" FontWeight="SemiBold"
-                           Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <Button Command="{Binding SelectSidePanelTabCommand}" CommandParameter="0"
+                          Classes="tb-icon" Classes.active="{Binding IsSideThumbsTab}"
+                          Height="28" Padding="10,0" FontSize="12.5"
+                          Content="{Binding Loc[thumbs.header]}" />
+                  <Button Command="{Binding SelectSidePanelTabCommand}" CommandParameter="1"
+                          Classes="tb-icon" Classes.active="{Binding IsSideBookmarksTab}"
+                          Height="28" Padding="10,0" FontSize="12.5"
+                          Content="{Binding Loc[comic.bookmarks]}" />
+                </StackPanel>
                 <Button Grid.Column="1" Classes="tb-icon" Command="{Binding ToggleThumbsCommand}" Content="✕" />
               </Grid>
               <ComboBox SelectedIndex="{Binding ThumbSizeIndex}"
+                        IsVisible="{Binding IsSideThumbsTab}"
                         ToolTip.Tip="{Binding Loc[thumbs.size]}"
                         HorizontalAlignment="Stretch" FontSize="12">
                 <ComboBoxItem Content="{Binding Loc[thumbs.small]}" />
@@ -158,6 +178,7 @@
 
           <!-- Grid de miniaturas -->
           <ScrollViewer x:Name="ThumbsScroll" Grid.Row="2" Padding="6"
+                        IsVisible="{Binding IsSideThumbsTab}"
                         HorizontalScrollBarVisibility="Disabled"
                         Focusable="True"
                         PointerPressed="ThumbsScroll_PointerPressed"
@@ -196,6 +217,32 @@
               </ItemsControl.ItemTemplate>
             </ItemsControl>
           </ScrollViewer>
+
+          <!-- Lista de marcadores del cómic -->
+          <ScrollViewer Grid.Row="2" Padding="8"
+                        IsVisible="{Binding IsSideBookmarksTab}"
+                        HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding Bookmarks}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="data:ComicBookmarkEntry">
+                  <Border Margin="0,0,0,6" Padding="8,6" CornerRadius="6"
+                          Background="{DynamicResource BgSecondaryBrush}"
+                          BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <Button Grid.Column="0" Classes="tb-icon"
+                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                              Command="{Binding $parent[UserControl].((vm:ReaderViewModel)DataContext).GoToBookmarkCommand}"
+                              CommandParameter="{Binding}"
+                              Content="{Binding Title}" FontSize="12.5" />
+                      <Button Grid.Column="1" Classes="tb-icon" Content="✕" Width="24" Height="24" FontSize="10"
+                              Command="{Binding $parent[UserControl].((vm:ReaderViewModel)DataContext).DeleteBookmarkCommand}"
+                              CommandParameter="{Binding}" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
         </Grid>
       </Border>
 
@@ -223,6 +270,17 @@
                                  Brightness="{Binding Brightness}"
                                  Contrast="{Binding Contrast}"
                                  Sharp="{Binding Sharp}"
+                                 Gamma="{Binding Gamma}"
+                                 BlackLevel="{Binding BlackLevel}"
+                                 Exposure="{Binding Exposure}"
+                                 TempOriginal="{Binding TempOriginal}"
+                                 TempIntended="{Binding TempIntended}"
+                                 Saturation="{Binding Saturation}"
+                                 ClickToTurnPage="{Binding ClickToTurnPage}"
+                                 WarmPaper="{Binding WarmPaperFilter}"
+                                 GrayscaleClean="{Binding GrayscaleCleanFilter}"
+                                 InvertColors="{Binding InvertColorsFilter}"
+                                 PreviewOriginal="{Binding IsPreviewOriginal}"
                                  ReaderBgColor="{Binding ReaderBgColor}"
                                  MagnifierActive="{Binding MagnifierActive}"
                                  MagnifierSize="{Binding MagnifierSize}"
@@ -350,7 +408,7 @@
     <!-- PANEL FLOTANTE NO MODAL: EFECTOS DEL CÓMIC ACTUAL -->
     <Panel Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding IsEffectsOpen}" ZIndex="40">
       <Border Background="Transparent" PointerPressed="EffectsBackdrop_PointerPressed" />
-      <Border Width="340"
+      <Border Width="640"
               HorizontalAlignment="Right"
               VerticalAlignment="Top"
               Margin="0,50,14,0"
@@ -366,71 +424,262 @@
             <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CloseEffectsCommand}" Content="✕" />
           </Grid>
 
-          <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
-            <TextBlock Text="{Binding Loc[image.autoLevels]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoLevels}" OnContent="" OffContent="" />
+          <Grid ColumnDefinitions="*,20,*">
+            <!-- Columna izquierda: Niveles, Recorte, Brillo, Contraste, Nitidez, Gamma, Saturación -->
+            <StackPanel Grid.Column="0" Spacing="8">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.autoLevels]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoLevels}" OnContent="" OffContent="" />
+              </Grid>
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.autoCrop]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoCrop}" OnContent="" OffContent="" />
+              </Grid>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[image.brightness]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding Brightness}" FontSize="12.5" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="200" Value="{Binding Brightness}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetEffectSliderCommand}" CommandParameter="Brightness" ToolTip.Tip="100" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[image.contrast]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding Contrast}" FontSize="12.5" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="200" Value="{Binding Contrast}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetEffectSliderCommand}" CommandParameter="Contrast" ToolTip.Tip="100" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[image.sharp]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding Sharp}" FontSize="12.5" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="10" Value="{Binding Sharp}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetEffectSliderCommand}" CommandParameter="Sharp" ToolTip.Tip="0" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[image.gamma]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding GammaLabel}" FontSize="12.5" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="30" Maximum="250" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding Gamma}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetEffectSliderCommand}" CommandParameter="Gamma" ToolTip.Tip="1.00" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[image.saturation]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding SaturationLabel}" FontSize="12.5" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="200" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding Saturation}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetEffectSliderCommand}" CommandParameter="Saturation" ToolTip.Tip="100%" />
+                </Grid>
+              </StackPanel>
+            </StackPanel>
+
+            <!-- Columna derecha: Exposición, Temperatura de Color, Filtros rápidos, Fondo, Reset -->
+            <StackPanel Grid.Column="2" Spacing="8">
+              <TextBlock Text="{Binding Loc[image.exposureGroup]}" FontSize="12.5" FontWeight="SemiBold"
+                         Foreground="{DynamicResource AccentLightBrush}" />
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[image.blackLevel]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding BlackLevelLabel}" FontSize="12.5" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="-20" Maximum="25" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding BlackLevel}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetEffectSliderCommand}" CommandParameter="BlackLevel" ToolTip.Tip="0.00" />
+                </Grid>
+              </StackPanel>
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[image.exposure]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding ExposureLabel}" FontSize="12.5" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="-30" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding Exposure}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetEffectSliderCommand}" CommandParameter="Exposure" ToolTip.Tip="0.0 EV" />
+                </Grid>
+              </StackPanel>
+
+              <TextBlock Text="{Binding Loc[image.colorTempGroup]}" FontSize="12.5" FontWeight="SemiBold"
+                         Foreground="{DynamicResource AccentLightBrush}" Margin="0,2,0,0" />
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[image.tempOriginal]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding TempOriginalLabel}" FontSize="12.5" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="2000" Maximum="12000" TickFrequency="100" IsSnapToTickEnabled="True" Value="{Binding TempOriginal}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetEffectSliderCommand}" CommandParameter="TempOriginal" ToolTip.Tip="6500 K" />
+                </Grid>
+              </StackPanel>
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[image.tempIntended]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding TempIntendedLabel}" FontSize="12.5" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="2000" Maximum="12000" TickFrequency="100" IsSnapToTickEnabled="True" Value="{Binding TempIntended}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetEffectSliderCommand}" CommandParameter="TempIntended" ToolTip.Tip="6500 K" />
+                </Grid>
+              </StackPanel>
+
+              <TextBlock Text="{Binding Loc[image.quickFilters]}" FontSize="12.5" FontWeight="SemiBold"
+                         Foreground="{DynamicResource AccentLightBrush}" Margin="0,2,0,0" />
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.warmPaper]}" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding WarmPaperFilter}" OnContent="" OffContent="" />
+              </Grid>
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.grayscaleClean]}" FontSize="12.5" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding GrayscaleCleanFilter}" OnContent="" OffContent="" />
+              </Grid>
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.invertColors]}" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding InvertColorsFilter}" OnContent="" OffContent="" />
+              </Grid>
+
+              <StackPanel Spacing="3" Margin="0,2,0,0">
+                <TextBlock Text="{Binding Loc[image.readerBg]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox Classes="setting-field" SelectedIndex="{Binding ComicReaderBgIndex}" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="{Binding Loc[bg.default]}" />
+                  <ComboBoxItem Content="{Binding Loc[bg.black]}" />
+                  <ComboBoxItem Content="{Binding Loc[bg.gray]}" />
+                  <ComboBoxItem Content="{Binding Loc[bg.white]}" />
+                  <ComboBoxItem Content="{Binding Loc[bg.cream]}" />
+                  <ComboBoxItem Content="{Binding Loc[bg.custom]}" />
+                </ComboBox>
+                <ctrl:ColorSwatchButton SelectedColor="{Binding ComicReaderBgColor, Mode=TwoWay}"
+                                        IsVisible="{Binding IsComicReaderBgCustom}"
+                                        Margin="0,0,0,2"
+                                        ToolTip.Tip="{Binding Loc[settings.pickColor]}" />
+              </StackPanel>
+
+              <TextBlock Text="{Binding Loc[image.previewHint]}" FontSize="11" FontStyle="Italic"
+                         Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+
+              <Button Classes="secondary-btn" Command="{Binding ResetComicEffectsCommand}"
+                      Content="{Binding Loc[image.resetDefaults]}"
+                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+            </StackPanel>
           </Grid>
+        </StackPanel>
+      </Border>
+    </Panel>
 
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="{Binding Loc[image.autoCrop]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoCrop}" OnContent="" OffContent="" />
-          </Grid>
+    <!-- FICHA DE METADATOS (ComicInfo.xml) -->
+    <Panel Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding IsMetadataOpen}" ZIndex="46">
+      <Border Background="#66000000" PointerPressed="MetadataBackdrop_PointerPressed" />
+      <Border Width="440" MaxHeight="520"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              Padding="20"
+              CornerRadius="12"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}"
+              BorderThickness="1">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[comic.metadata]}" FontWeight="Bold" FontSize="15"
+                         Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CloseMetadataCommand}" Content="✕" />
+            </Grid>
 
-          <StackPanel Spacing="0">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="{Binding Loc[image.brightness]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
-              <TextBlock Grid.Column="1" Text="{Binding Brightness}" FontSize="13" />
-            </Grid>
-            <Grid ColumnDefinitions="*,Auto">
-              <Slider Classes="compact-slider" Minimum="0" Maximum="200" Value="{Binding Brightness}" />
-              <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
-                      Command="{Binding ResetEffectSliderCommand}" CommandParameter="Brightness" ToolTip.Tip="100" />
-            </Grid>
+            <StackPanel Spacing="6" IsVisible="{Binding HasMetadata}">
+              <TextBlock Text="{Binding Metadata.Title}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"
+                         IsVisible="{Binding Metadata.Title, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              <WrapPanel Orientation="Horizontal">
+                <TextBlock Text="{Binding Metadata.Series}" FontSize="13" Foreground="{DynamicResource AccentLightBrush}" Margin="0,0,8,0"
+                           IsVisible="{Binding Metadata.Series, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock Text="{Binding Metadata.Number, StringFormat=#\{0\}}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,8,0"
+                           IsVisible="{Binding Metadata.Number, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock Text="{Binding Metadata.Year}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}"
+                           IsVisible="{Binding Metadata.Year, Converter={x:Static ObjectConverters.IsNotNull}}" />
+              </WrapPanel>
+
+              <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" Margin="0,4,0,0">
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding Loc[comic.metaWriter]}" FontSize="12.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,10,4"
+                           IsVisible="{Binding Metadata.Writer, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Metadata.Writer}" FontSize="12.5" TextWrapping="Wrap" Margin="0,0,0,4"
+                           IsVisible="{Binding Metadata.Writer, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding Loc[comic.metaPenciller]}" FontSize="12.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,10,4"
+                           IsVisible="{Binding Metadata.Penciller, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Metadata.Penciller}" FontSize="12.5" TextWrapping="Wrap" Margin="0,0,0,4"
+                           IsVisible="{Binding Metadata.Penciller, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="{Binding Loc[comic.metaPublisher]}" FontSize="12.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,10,4"
+                           IsVisible="{Binding Metadata.Publisher, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Metadata.Publisher}" FontSize="12.5" TextWrapping="Wrap" Margin="0,0,0,4"
+                           IsVisible="{Binding Metadata.Publisher, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              </Grid>
+
+              <TextBlock Text="{Binding Metadata.Summary}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"
+                         Foreground="{DynamicResource TextPrimaryBrush}"
+                         IsVisible="{Binding Metadata.Summary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            </StackPanel>
           </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Panel>
 
-          <StackPanel Spacing="0">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="{Binding Loc[image.contrast]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
-              <TextBlock Grid.Column="1" Text="{Binding Contrast}" FontSize="13" />
-            </Grid>
-            <Grid ColumnDefinitions="*,Auto">
-              <Slider Classes="compact-slider" Minimum="0" Maximum="200" Value="{Binding Contrast}" />
-              <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
-                      Command="{Binding ResetEffectSliderCommand}" CommandParameter="Contrast" ToolTip.Tip="100" />
-            </Grid>
+    <!-- DIÁLOGO MODAL: MARCADOR DE PÁGINA EN CÓMIC -->
+    <Panel Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding IsBookmarkDialogOpen}" ZIndex="47">
+      <Border Background="#80000000" />
+      <Border Width="380"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              Padding="18"
+              CornerRadius="12"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}"
+              BorderThickness="1">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{Binding Loc[comic.addBookmarkTitle]}" FontWeight="Bold" FontSize="15"
+                     Foreground="{DynamicResource AccentLightBrush}" />
+          <TextBox x:Name="BookmarkInputBox"
+                   Text="{Binding BookmarkDialogText, Mode=TwoWay}"
+                   Watermark="{Binding Loc[comic.bookmarkDescPlaceholder]}"
+                   KeyDown="BookmarkInputBox_KeyDown" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Classes="secondary-btn" Command="{Binding CancelBookmarkDialogCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+            <Button Classes="primary-btn" Command="{Binding ConfirmBookmarkDialogCommand}"
+                    Content="{Binding Loc[epub.saveNote]}" />
           </StackPanel>
-
-          <StackPanel Spacing="0">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="{Binding Loc[image.sharp]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
-              <TextBlock Grid.Column="1" Text="{Binding Sharp}" FontSize="13" />
-            </Grid>
-            <Grid ColumnDefinitions="*,Auto">
-              <Slider Classes="compact-slider" Minimum="0" Maximum="10" Value="{Binding Sharp}" />
-              <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
-                      Command="{Binding ResetEffectSliderCommand}" CommandParameter="Sharp" ToolTip.Tip="0" />
-            </Grid>
-          </StackPanel>
-
-          <StackPanel Spacing="3">
-            <TextBlock Text="{Binding Loc[image.readerBg]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
-            <ComboBox Classes="setting-field" SelectedIndex="{Binding ComicReaderBgIndex}" HorizontalAlignment="Stretch">
-              <ComboBoxItem Content="{Binding Loc[bg.default]}" />
-              <ComboBoxItem Content="{Binding Loc[bg.black]}" />
-              <ComboBoxItem Content="{Binding Loc[bg.gray]}" />
-              <ComboBoxItem Content="{Binding Loc[bg.white]}" />
-              <ComboBoxItem Content="{Binding Loc[bg.cream]}" />
-              <ComboBoxItem Content="{Binding Loc[bg.custom]}" />
-            </ComboBox>
-            <ctrl:ColorSwatchButton SelectedColor="{Binding ComicReaderBgColor, Mode=TwoWay}"
-                                    IsVisible="{Binding IsComicReaderBgCustom}"
-                                    Margin="0,0,0,4"
-                                    ToolTip.Tip="{Binding Loc[settings.pickColor]}" />
-          </StackPanel>
-
-          <Button Classes="secondary-btn" Command="{Binding ResetComicEffectsCommand}"
-                  Content="{Binding Loc[image.resetDefaults]}"
-                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Margin="0,4,0,0" />
         </StackPanel>
       </Border>
     </Panel>

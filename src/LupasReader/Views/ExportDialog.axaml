@@ -5,7 +5,7 @@
              x:DataType="vm:ExportDialogViewModel">
 
   <Grid Background="#99000000">
-    <Border Width="460"
+    <Border Width="540"
             Background="{DynamicResource BgPanelBrush}"
             BorderBrush="{DynamicResource BorderSubtleBrush}"
             BorderThickness="1"
@@ -22,7 +22,7 @@
         </Grid>
 
         <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="6" Padding="10,8">
-          <TextBlock Text="{Binding FiltersSummary}" TextWrapping="Wrap"
+          <TextBlock Text="{Binding FiltersSummary}" TextWrapping="Wrap" LineHeight="18"
                      Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" />
         </Border>
 

@@ -92,6 +92,7 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.EpubMarginRight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginRight = Math.Clamp(d, 0, 180);
         if (map.TryGetValue(nameof(AppSettings.EpubTocWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubTocWidth = Math.Clamp(d, 160, 1600);
         if (map.TryGetValue(nameof(AppSettings.EpubClickToTurnPage), out v) && bool.TryParse(v, out b)) s.EpubClickToTurnPage = b;
+        if (map.TryGetValue(nameof(AppSettings.ComicClickToTurnPage), out v) && bool.TryParse(v, out b)) s.ComicClickToTurnPage = b;
         if (map.TryGetValue(nameof(AppSettings.EpubShowHighlights), out v) && bool.TryParse(v, out b)) s.EpubShowHighlights = b;
         if (map.TryGetValue(nameof(AppSettings.TtsVoiceName), out v)) s.TtsVoiceName = v;
         if (map.TryGetValue(nameof(AppSettings.TtsLanguageFilter), out v)) s.TtsLanguageFilter = v;
@@ -192,6 +193,7 @@ public sealed class SettingsRepository
             (nameof(AppSettings.EpubMarginRight), s.EpubMarginRight),
             (nameof(AppSettings.EpubTocWidth), s.EpubTocWidth),
             (nameof(AppSettings.EpubClickToTurnPage), s.EpubClickToTurnPage),
+            (nameof(AppSettings.ComicClickToTurnPage), s.ComicClickToTurnPage),
             (nameof(AppSettings.EpubShowHighlights), s.EpubShowHighlights),
             (nameof(AppSettings.TtsVoiceName), s.TtsVoiceName),
             (nameof(AppSettings.TtsLanguageFilter), s.TtsLanguageFilter),

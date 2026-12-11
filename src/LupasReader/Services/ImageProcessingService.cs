@@ -202,11 +202,10 @@ public sealed class ImageProcessingService
             ? decoded.Copy()
             : decoded.Copy(SKColorType.Bgra8888);
 
+        var ownedFilters = new List<SKColorFilter>();
         try
         {
             var filters = options.Filters;
-            int brightness = Math.Clamp(filters.Brightness, 0, 200);
-            int contrast = Math.Clamp(filters.Contrast, 0, 200);
             int sharpLevel = Math.Clamp(filters.Sharp, 0, 10);
 
             // 1. Niveles automáticos (0.5% por canal)
@@ -217,7 +216,24 @@ public sealed class ImageProcessingService
                 current = next;
             }
 
-            // 2. Escalado (CatmullRom / bicúbico de alta calidad, sin agrandar en maxWidth/maxHeight)
+            // 2. Autorecorte de bordes
+            if (filters.AutoCrop)
+            {
+                var next = ApplyAutoCrop(current);
+                current.Dispose();
+                current = next;
+            }
+
+            // 3. Rotación por cómic (90 / 180 / 270)
+            int rot = ((filters.Rotation % 360) + 360) % 360;
+            if (rot != 0)
+            {
+                var rotated = ApplyRotation(current, rot);
+                current.Dispose();
+                current = rotated;
+            }
+
+            // 4. Escalado (CatmullRom / bicúbico de alta calidad, sin agrandar en maxWidth/maxHeight)
             var (targetW, targetH) = ComputeExportSize(current.Width, current.Height, options.ScaleMode, options.ScaleValue);
             if (targetW != current.Width || targetH != current.Height)
             {
@@ -230,13 +246,21 @@ public sealed class ImageProcessingService
                 }
             }
 
-            // 3. Brillo y contraste (preservando canal alfa)
-            if (brightness != 100 || contrast != 100)
+            // 5. Filtros de color (Brillo, Contraste, Exposición, Gamma, Temperatura, Saturación, Filtros rápidos)
+            var colorFilter = BuildColorFilter(filters, ownedFilters);
+            if (colorFilter is not null)
             {
-                ApplyBrightnessContrastInPlace(current, brightness, contrast);
+                var filtered = new SKBitmap(current.Width, current.Height, current.ColorType, current.AlphaType);
+                using (var canvas = new SKCanvas(filtered))
+                using (var paint = new SKPaint { IsAntialias = true, ColorFilter = colorFilter })
+                {
+                    canvas.DrawBitmap(current, 0, 0, paint);
+                }
+                current.Dispose();
+                current = filtered;
             }
 
-            // 4. Filtro Sharp 3x3 después del escalado
+            // 6. Filtro Sharp 3x3 después del escalado
             if (sharpLevel > 0)
             {
                 var sharpened = ApplyConvolveSharp(current, sharpLevel);
@@ -244,7 +268,7 @@ public sealed class ImageProcessingService
                 current = sharpened;
             }
 
-            // 5. Codificación de salida (WebP o PNG)
+            // 7. Codificación de salida (WebP o PNG)
             int quality = Math.Clamp(options.Quality, 1, 100);
             var outFormat = string.Equals(options.Format, "png", StringComparison.OrdinalIgnoreCase)
                 ? SKEncodedImageFormat.Png
@@ -256,8 +280,187 @@ public sealed class ImageProcessingService
         }
         finally
         {
+            foreach (var f in ownedFilters)
+                f.Dispose();
             current.Dispose();
         }
+    }
+
+    public static SKColorFilter? BuildColorFilter(ComicImageSettings filters, List<SKColorFilter> ownedFilters)
+    {
+        SKColorFilter? colorFilter = null;
+        SKColorFilter? Compose(SKColorFilter? inner, SKColorFilter? outer)
+        {
+            if (outer is null) return inner;
+            ownedFilters.Add(outer);
+            if (inner is null) return outer;
+            var composed = SKColorFilter.CreateCompose(outer, inner);
+            if (composed is not null)
+                ownedFilters.Add(composed);
+            return composed ?? outer;
+        }
+
+        if (filters.Brightness != 100 || filters.Contrast != 100)
+        {
+            float b = filters.Brightness / 100f;
+            float c = filters.Contrast / 100f;
+            float slope = b * c;
+            float intercept = 0.5f * (1f - c);
+            float[] matrix =
+            [
+                slope, 0, 0, 0, intercept,
+                0, slope, 0, 0, intercept,
+                0, 0, slope, 0, intercept,
+                0, 0, 0, 1, 0
+            ];
+            colorFilter = Compose(colorFilter, SKColorFilter.CreateColorMatrix(matrix));
+        }
+
+        if (filters.BlackLevel != 0 || filters.Exposure != 0)
+        {
+            float black = filters.BlackLevel / 100f;
+            float gain = MathF.Pow(2f, filters.Exposure / 10f);
+            float intercept = -black * gain;
+            float[] expMatrix =
+            [
+                gain, 0, 0, 0, intercept,
+                0, gain, 0, 0, intercept,
+                0, 0, gain, 0, intercept,
+                0, 0, 0, 1, 0
+            ];
+            colorFilter = Compose(colorFilter, SKColorFilter.CreateColorMatrix(expMatrix));
+        }
+
+        if (filters.Gamma != 100)
+        {
+            float g = Math.Clamp(filters.Gamma / 100f, 0.3f, 2.5f);
+            float invG = 1f / g;
+            var alphaLut = new byte[256];
+            var lut = new byte[256];
+            for (int i = 0; i < 256; i++)
+            {
+                alphaLut[i] = (byte)i;
+                lut[i] = (byte)Math.Clamp((int)Math.Round(Math.Pow(i / 255.0, invG) * 255.0), 0, 255);
+            }
+            colorFilter = Compose(colorFilter, SKColorFilter.CreateTable(alphaLut, lut, lut, lut));
+        }
+
+        if (filters.TempOriginal != filters.TempIntended)
+        {
+            var (or, og, ob) = KelvinToRgb(filters.TempOriginal);
+            var (ir, ig, ib) = KelvinToRgb(filters.TempIntended);
+            float sr = ir / MathF.Max(0.05f, or);
+            float sg = ig / MathF.Max(0.05f, og);
+            float sb = ib / MathF.Max(0.05f, ob);
+            float lum = 0.299f * sr + 0.587f * sg + 0.114f * sb;
+            if (lum > 0.01f)
+            {
+                sr /= lum;
+                sg /= lum;
+                sb /= lum;
+            }
+            float[] tempMatrix =
+            [
+                sr, 0, 0, 0, 0,
+                0, sg, 0, 0, 0,
+                0, 0, sb, 0, 0,
+                0, 0, 0, 1, 0
+            ];
+            colorFilter = Compose(colorFilter, SKColorFilter.CreateColorMatrix(tempMatrix));
+        }
+
+        if (filters.Saturation != 100)
+        {
+            float s = Math.Clamp(filters.Saturation / 100f, 0f, 2f);
+            float inv = 1f - s;
+            float rw = 0.2126f * inv;
+            float gw = 0.7152f * inv;
+            float bw = 0.0722f * inv;
+            float[] satMatrix =
+            [
+                rw + s, gw,     bw,     0, 0,
+                rw,     gw + s, bw,     0, 0,
+                rw,     gw,     bw + s, 0, 0,
+                0,      0,      0,      1, 0
+            ];
+            colorFilter = Compose(colorFilter, SKColorFilter.CreateColorMatrix(satMatrix));
+        }
+
+        if (filters.GrayscaleCleanFilter)
+        {
+            float[] grayClean =
+            [
+                0.299f * 1.15f, 0.587f * 1.15f, 0.114f * 1.15f, 0, -0.03f,
+                0.299f * 1.15f, 0.587f * 1.15f, 0.114f * 1.15f, 0, -0.03f,
+                0.299f * 1.15f, 0.587f * 1.15f, 0.114f * 1.15f, 0, -0.03f,
+                0, 0, 0, 1, 0
+            ];
+            colorFilter = Compose(colorFilter, SKColorFilter.CreateColorMatrix(grayClean));
+        }
+
+        if (filters.WarmPaperFilter)
+        {
+            float[] warm =
+            [
+                1.00f, 0, 0, 0, 0,
+                0, 0.95f, 0, 0, 0,
+                0, 0, 0.84f, 0, 0,
+                0, 0, 0, 1, 0
+            ];
+            colorFilter = Compose(colorFilter, SKColorFilter.CreateColorMatrix(warm));
+        }
+
+        if (filters.InvertColorsFilter)
+        {
+            float[] invert =
+            [
+                -1, 0, 0, 0, 1,
+                0, -1, 0, 0, 1,
+                0, 0, -1, 0, 1,
+                0, 0, 0, 1, 0
+            ];
+            colorFilter = Compose(colorFilter, SKColorFilter.CreateColorMatrix(invert));
+        }
+
+        return colorFilter;
+    }
+
+    private static (float R, float G, float B) KelvinToRgb(int kelvin)
+    {
+        double temp = Math.Clamp(kelvin, 1000, 40000) / 100.0;
+        double r, g, b;
+
+        if (temp <= 66.0)
+        {
+            r = 255.0;
+            g = 99.4708025861 * Math.Log(temp) - 161.1195681661;
+            b = temp <= 19.0 ? 0.0 : 138.5177312231 * Math.Log(temp - 10.0) - 305.0447927307;
+        }
+        else
+        {
+            r = 329.698727446 * Math.Pow(temp - 60.0, -0.1332047592);
+            g = 288.1221695283 * Math.Pow(temp - 60.0, -0.0755148492);
+            b = 255.0;
+        }
+
+        return (
+            (float)(Math.Clamp(r, 0, 255) / 255.0),
+            (float)(Math.Clamp(g, 0, 255) / 255.0),
+            (float)(Math.Clamp(b, 0, 255) / 255.0));
+    }
+
+    private static SKBitmap ApplyRotation(SKBitmap source, int degrees)
+    {
+        bool swap = degrees is 90 or 270;
+        int w = swap ? source.Height : source.Width;
+        int h = swap ? source.Width : source.Height;
+        var rotated = new SKBitmap(w, h, source.ColorType, source.AlphaType);
+        using var canvas = new SKCanvas(rotated);
+        canvas.Translate(w / 2f, h / 2f);
+        canvas.RotateDegrees(degrees);
+        canvas.Translate(-source.Width / 2f, -source.Height / 2f);
+        canvas.DrawBitmap(source, 0, 0);
+        return rotated;
     }
 
     private static (int W, int H) ComputeExportSize(int origW, int origH, string scaleMode, int scaleValue)

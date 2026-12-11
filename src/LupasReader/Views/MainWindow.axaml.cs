@@ -424,11 +424,20 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.D && _vm.IsEpubActive && _vm.ActiveTab?.EpubReader is { } epubBm)
+        if (ctrl && e.Key == Key.D)
         {
-            epubBm.ToggleBookmarkCurrentPageCommand.Execute(null);
-            e.Handled = true;
-            return;
+            if (_vm.IsEpubActive && _vm.ActiveTab?.EpubReader is { } epubBm)
+            {
+                epubBm.ToggleBookmarkCurrentPageCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+            if (_vm.IsReaderActive && _vm.ActiveTab?.Reader is { } comicBm)
+            {
+                comicBm.ToggleBookmarkCurrentPageCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
         }
         if (ctrl && !_vm.IsAnyReaderActive && !_vm.SettingsVm.IsOpen && !_vm.HelpVm.IsOpen &&
             e.Key is Key.OemPlus or Key.Add or Key.OemMinus or Key.Subtract)
@@ -532,6 +541,20 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_vm.IsReaderActive && _vm.ActiveTab?.Reader is { IsBookmarkDialogOpen: true } rBm)
+        {
+            if (e.Key == Key.Escape)
+            {
+                rBm.CancelBookmarkDialogCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+            if (FocusManager?.GetFocusedElement() is TextBox)
+                return;
+            e.Handled = true;
+            return;
+        }
+
         if (_vm.IsEpubActive && GetActiveEpubReaderView() is { IsNoteModalOpen: true } evNote)
         {
             if (e.Key == Key.Escape)
@@ -605,6 +628,7 @@ public partial class MainWindow : Window
                 }
                 else if (_vm.HelpVm.IsOpen) _vm.HelpVm.Close();
                 else if (_vm.SettingsVm.IsOpen) _vm.SettingsVm.Close();
+                else if (reader is not null && reader.IsMetadataOpen) reader.CloseMetadata();
                 else if (reader is not null && reader.IsEffectsOpen) reader.CloseEffects();
                 else if (reader is not null && reader.ThumbsVisible) reader.ToggleThumbs();
                 else if (epub is not null && epub.IsSearchOpen) epub.CloseSearch();
@@ -706,8 +730,30 @@ public partial class MainWindow : Window
                 break;
 
             case Key.R:
-                reader?.Rotate90();
-                e.Handled = reader is not null;
+                if (reader is not null)
+                {
+                    if (e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+                        reader.RotatePage90();
+                    else
+                        reader.Rotate90();
+                    e.Handled = true;
+                }
+                break;
+
+            case Key.I:
+                if (reader is not null)
+                {
+                    reader.ToggleMetadata();
+                    e.Handled = true;
+                }
+                break;
+
+            case Key.O:
+                if (reader is not null)
+                {
+                    reader.SetPreviewOriginal(true);
+                    e.Handled = true;
+                }
                 break;
 
             case Key.OemPlus:
@@ -741,9 +787,12 @@ public partial class MainWindow : Window
     protected override void OnKeyUp(KeyEventArgs e)
     {
         base.OnKeyUp(e);
-        if (e.Key == Key.Z && _vm.ActiveTab?.Reader is { } reader)
+        if (_vm.ActiveTab?.Reader is { } reader)
         {
-            reader.MagnifierActive = false;
+            if (e.Key == Key.Z)
+                reader.MagnifierActive = false;
+            else if (e.Key == Key.O)
+                reader.SetPreviewOriginal(false);
         }
     }
 }

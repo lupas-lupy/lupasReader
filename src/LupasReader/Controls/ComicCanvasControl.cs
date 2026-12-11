@@ -37,6 +37,39 @@ public sealed class ComicCanvasControl : Control
     public static readonly StyledProperty<int> SharpProperty =
         AvaloniaProperty.Register<ComicCanvasControl, int>(nameof(Sharp), 0);
 
+    public static readonly StyledProperty<int> GammaProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, int>(nameof(Gamma), 100);
+
+    public static readonly StyledProperty<bool> WarmPaperProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, bool>(nameof(WarmPaper), false);
+
+    public static readonly StyledProperty<bool> GrayscaleCleanProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, bool>(nameof(GrayscaleClean), false);
+
+    public static readonly StyledProperty<bool> InvertColorsProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, bool>(nameof(InvertColors), false);
+
+    public static readonly StyledProperty<bool> PreviewOriginalProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, bool>(nameof(PreviewOriginal), false);
+
+    public static readonly StyledProperty<int> BlackLevelProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, int>(nameof(BlackLevel), 0);
+
+    public static readonly StyledProperty<int> ExposureProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, int>(nameof(Exposure), 0);
+
+    public static readonly StyledProperty<int> TempOriginalProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, int>(nameof(TempOriginal), 6500);
+
+    public static readonly StyledProperty<int> TempIntendedProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, int>(nameof(TempIntended), 6500);
+
+    public static readonly StyledProperty<int> SaturationProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, int>(nameof(Saturation), 100);
+
+    public static readonly StyledProperty<bool> ClickToTurnPageProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, bool>(nameof(ClickToTurnPage), true);
+
     public static readonly StyledProperty<Color> ReaderBgColorProperty =
         AvaloniaProperty.Register<ComicCanvasControl, Color>(nameof(ReaderBgColor), Color.Parse("#0d0d16"));
 
@@ -97,6 +130,72 @@ public sealed class ComicCanvasControl : Control
         set => SetValue(SharpProperty, value);
     }
 
+    public int Gamma
+    {
+        get => GetValue(GammaProperty);
+        set => SetValue(GammaProperty, value);
+    }
+
+    public bool WarmPaper
+    {
+        get => GetValue(WarmPaperProperty);
+        set => SetValue(WarmPaperProperty, value);
+    }
+
+    public bool GrayscaleClean
+    {
+        get => GetValue(GrayscaleCleanProperty);
+        set => SetValue(GrayscaleCleanProperty, value);
+    }
+
+    public bool InvertColors
+    {
+        get => GetValue(InvertColorsProperty);
+        set => SetValue(InvertColorsProperty, value);
+    }
+
+    public bool PreviewOriginal
+    {
+        get => GetValue(PreviewOriginalProperty);
+        set => SetValue(PreviewOriginalProperty, value);
+    }
+
+    public int BlackLevel
+    {
+        get => GetValue(BlackLevelProperty);
+        set => SetValue(BlackLevelProperty, value);
+    }
+
+    public int Exposure
+    {
+        get => GetValue(ExposureProperty);
+        set => SetValue(ExposureProperty, value);
+    }
+
+    public int TempOriginal
+    {
+        get => GetValue(TempOriginalProperty);
+        set => SetValue(TempOriginalProperty, value);
+    }
+
+    public int TempIntended
+    {
+        get => GetValue(TempIntendedProperty);
+        set => SetValue(TempIntendedProperty, value);
+    }
+
+    public int Saturation
+    {
+        get => GetValue(SaturationProperty);
+        set => SetValue(SaturationProperty, value);
+    }
+
+    public bool ClickToTurnPage
+    {
+        get => GetValue(ClickToTurnPageProperty);
+        set => SetValue(ClickToTurnPageProperty, value);
+    }
+
     public Color ReaderBgColor
     {
         get => GetValue(ReaderBgColorProperty);
@@ -148,6 +247,16 @@ public sealed class ComicCanvasControl : Control
             BrightnessProperty,
             ContrastProperty,
             SharpProperty,
+            GammaProperty,
+            BlackLevelProperty,
+            ExposureProperty,
+            TempOriginalProperty,
+            TempIntendedProperty,
+            SaturationProperty,
+            WarmPaperProperty,
+            GrayscaleCleanProperty,
+            InvertColorsProperty,
+            PreviewOriginalProperty,
             ReaderBgColorProperty,
             MagnifierActiveProperty,
             MagnifierSizeProperty,
@@ -178,6 +287,30 @@ public sealed class ComicCanvasControl : Control
     {
         _panX = 0;
         _panY = 0;
+        InvalidateVisual();
+    }
+
+    public void ZoomAtPoint(Point clickPos, double oldScale, double newScale)
+    {
+        if (oldScale <= 0 || newScale <= 0 || Bounds.Width <= 0 || Bounds.Height <= 0)
+        {
+            ResetPan();
+            return;
+        }
+        double dx = clickPos.X - Bounds.Width * 0.5;
+        double dy = clickPos.Y - Bounds.Height * 0.5;
+        double ratio = newScale / oldScale;
+        _panX = dx - (dx - _panX) * ratio;
+        _panY = dy - (dy - _panY) * ratio;
+        ClampPan();
+        InvalidateVisual();
+    }
+
+    public void NudgePan(double dx, double dy)
+    {
+        _panX += dx;
+        _panY += dy;
+        ClampPan();
         InvalidateVisual();
     }
 
@@ -278,7 +411,7 @@ public sealed class ComicCanvasControl : Control
         Cursor = Cursor.Default;
         e.Pointer.Capture(null);
 
-        if (!moved && e.InitialPressMouseButton == MouseButton.Left)
+        if (!moved && e.InitialPressMouseButton == MouseButton.Left && ClickToTurnPage)
         {
             var pos = e.GetPosition(this);
             double xRatio = Bounds.Width > 0 ? pos.X / Bounds.Width : 0.5;
@@ -348,6 +481,16 @@ public sealed class ComicCanvasControl : Control
             Brightness,
             Contrast,
             Sharp,
+            Gamma,
+            BlackLevel,
+            Exposure,
+            TempOriginal,
+            TempIntended,
+            Saturation,
+            WarmPaper,
+            GrayscaleClean,
+            InvertColors,
+            PreviewOriginal,
             ReaderBgColor,
             _panX,
             _panY,
@@ -371,6 +514,16 @@ public sealed class ComicCanvasControl : Control
         private readonly int _brightness;
         private readonly int _contrast;
         private readonly int _sharp;
+        private readonly int _gamma;
+        private readonly int _blackLevel;
+        private readonly int _exposure;
+        private readonly int _tempOriginal;
+        private readonly int _tempIntended;
+        private readonly int _saturation;
+        private readonly bool _warmPaper;
+        private readonly bool _grayscaleClean;
+        private readonly bool _invertColors;
+        private readonly bool _previewOriginal;
         private readonly SKColor _bgColor;
         private readonly double _panX;
         private readonly double _panY;
@@ -390,6 +543,16 @@ public sealed class ComicCanvasControl : Control
             int brightness,
             int contrast,
             int sharp,
+            int gamma,
+            int blackLevel,
+            int exposure,
+            int tempOriginal,
+            int tempIntended,
+            int saturation,
+            bool warmPaper,
+            bool grayscaleClean,
+            bool invertColors,
+            bool previewOriginal,
             Color bgColor,
             double panX,
             double panY,
@@ -406,6 +569,16 @@ public sealed class ComicCanvasControl : Control
             _brightness = brightness;
             _contrast = contrast;
             _sharp = sharp;
+            _gamma = gamma;
+            _blackLevel = blackLevel;
+            _exposure = exposure;
+            _tempOriginal = tempOriginal;
+            _tempIntended = tempIntended;
+            _saturation = saturation;
+            _warmPaper = warmPaper;
+            _grayscaleClean = grayscaleClean;
+            _invertColors = invertColors;
+            _previewOriginal = previewOriginal;
             _bgColor = new SKColor(bgColor.R, bgColor.G, bgColor.B, bgColor.A);
             _panX = panX;
             _panY = panY;
@@ -443,42 +616,57 @@ public sealed class ComicCanvasControl : Control
                 return;
             }
 
-            using var paint = CreateFilteredPaint();
-            DrawPages(canvas, paint, leftBmp, rightBmp);
-
-            if (_magnifierActive &&
-                _pointerPos.X >= 0 && _pointerPos.Y >= 0 &&
-                _pointerPos.X <= Bounds.Width && _pointerPos.Y <= Bounds.Height)
+            var ownedFilters = new List<SKColorFilter>();
+            using var paint = CreateFilteredPaint(ownedFilters);
+            try
             {
-                DrawMagnifier(canvas, paint, leftBmp, rightBmp);
+                DrawPages(canvas, paint, leftBmp, rightBmp);
+
+                if (_magnifierActive &&
+                    _pointerPos.X >= 0 && _pointerPos.Y >= 0 &&
+                    _pointerPos.X <= Bounds.Width && _pointerPos.Y <= Bounds.Height)
+                {
+                    DrawMagnifier(canvas, paint, leftBmp, rightBmp);
+                }
+            }
+            finally
+            {
+                foreach (var f in ownedFilters)
+                    f.Dispose();
             }
 
             canvas.Restore();
         }
 
-        private SKPaint CreateFilteredPaint()
+        private SKPaint CreateFilteredPaint(List<SKColorFilter> ownedFilters)
         {
             var paint = new SKPaint
             {
                 IsAntialias = true
             };
 
-            if (_brightness != 100 || _contrast != 100)
-            {
-                float b = _brightness / 100f;
-                float c = _contrast / 100f;
-                float slope = b * c;
-                float intercept = 0.5f * (1f - c);
+            if (_previewOriginal)
+                return paint;
 
-                float[] matrix =
-                [
-                    slope, 0, 0, 0, intercept,
-                    0, slope, 0, 0, intercept,
-                    0, 0, slope, 0, intercept,
-                    0, 0, 0, 1, 0
-                ];
-                paint.ColorFilter = SKColorFilter.CreateColorMatrix(matrix);
-            }
+            var settings = new ComicImageSettings
+            {
+                Brightness = _brightness,
+                Contrast = _contrast,
+                Sharp = _sharp,
+                Gamma = _gamma,
+                BlackLevel = _blackLevel,
+                Exposure = _exposure,
+                TempOriginal = _tempOriginal,
+                TempIntended = _tempIntended,
+                Saturation = _saturation,
+                GrayscaleCleanFilter = _grayscaleClean,
+                WarmPaperFilter = _warmPaper,
+                InvertColorsFilter = _invertColors
+            };
+
+            var colorFilter = Services.ImageProcessingService.BuildColorFilter(settings, ownedFilters);
+            if (colorFilter is not null)
+                paint.ColorFilter = colorFilter;
 
             if (_sharp > 0)
             {

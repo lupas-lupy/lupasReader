@@ -11,6 +11,13 @@ public sealed record EbookBookmarkEntry(
     string Title,
     DateTime CreatedUtc);
 
+public sealed record ComicBookmarkEntry(
+    long Id,
+    string FilePath,
+    int PageIndex,
+    string Title,
+    DateTime CreatedUtc);
+
 public sealed record EbookHighlightEntry(
     long Id,
     string FilePath,
@@ -185,6 +192,68 @@ public sealed class EbookAnnotationRepository
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "DELETE FROM EbookHighlights WHERE Id = $id;";
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<ComicBookmarkEntry> GetComicBookmarks(string filePath)
+    {
+        var list = new List<ComicBookmarkEntry>();
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT Id, FilePath, PageIndex, Title, CreatedUtc
+                FROM ComicBookmarks
+                WHERE FilePath = $fp
+                ORDER BY PageIndex ASC, Id ASC;
+                """;
+            cmd.Parameters.AddWithValue("$fp", filePath);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                list.Add(new ComicBookmarkEntry(
+                    r.GetInt64(0),
+                    r.GetString(1),
+                    r.GetInt32(2),
+                    r.GetString(3),
+                    DateTime.TryParse(r.GetString(4), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)
+                        ? dt : DateTime.UtcNow));
+            }
+        }
+        return list;
+    }
+
+    public ComicBookmarkEntry AddComicBookmark(string filePath, int pageIndex, string title)
+    {
+        var now = DateTime.UtcNow;
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO ComicBookmarks (FilePath, PageIndex, Title, CreatedUtc)
+                VALUES ($fp, $pi, $title, $now);
+                SELECT last_insert_rowid();
+                """;
+            cmd.Parameters.AddWithValue("$fp", filePath);
+            cmd.Parameters.AddWithValue("$pi", pageIndex);
+            cmd.Parameters.AddWithValue("$title", title);
+            cmd.Parameters.AddWithValue("$now", now.ToString("O", CultureInfo.InvariantCulture));
+            long id = (long)(cmd.ExecuteScalar() ?? 0L);
+            return new ComicBookmarkEntry(id, filePath, pageIndex, title, now);
+        }
+    }
+
+    public void DeleteComicBookmark(long id)
+    {
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM ComicBookmarks WHERE Id = $id;";
             cmd.Parameters.AddWithValue("$id", id);
             cmd.ExecuteNonQuery();
         }
