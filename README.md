@@ -63,12 +63,22 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 - **Navegación entre cómics de la misma carpeta**: avanza o retrocede al cómic adyacente con `Ctrl+→` / `Ctrl+←`, y configura qué hacer al llegar al principio o al final de un cómic (*Preguntar*, *Automático* o *No hacer nada*).
 - **Exportación a CBZ**: convierte y exporta cómics a `.cbz` con compresión **WebP** o **PNG**, escalado opcional, procesamiento multihilo y cancelación en cualquier momento mediante **SkiaSharp**.
 
-### Lector nativo de eBooks (EPUB)
-- **Motor EPUB 2 y EPUB 3 sin dependencias externas**: lectura de metadatos, portada, *spine* y tabla de contenidos jerárquica (`nav.xhtml` / `toc.ncx`), además de apertura automática en el visor de cómics cuando un EPUB contiene únicamente imágenes.
-- **Índice lateral (TOC)**: panel lateral redimensionable con árbol jerárquico de capítulos y resaltado automático del capítulo activo.
+### Lector nativo de eBooks (EPUB, FB2, MD, TXT)
+- **Motor EPUB 2 y EPUB 3 sin dependencias externas**: lectura de metadatos, portada, *spine* y tabla de contenidos jerárquica (`nav.xhtml` / `toc.ncx`), además de apertura automática en el visor de cómics cuando un EPUB contiene únicamente imágenes. Compatible también con **FB2 / FB2.ZIP**, **Markdown** y **TXT**.
+- **Índice lateral (TOC)**: panel lateral redimensionable libremente con árbol jerárquico de capítulos y subsecciones (navegación precisa por anclas HTML `#fragment` y respaldo por título) y resaltado del capítulo activo.
 - **Dos modos de lectura**:
   - **Scroll continuo por capítulo**, respetando los cuatro márgenes configurados.
-  - **Modo paginado**, con cálculo exacto de altura por página sin cortes de línea, cambio de página pulsando en los laterales izquierdo/derecho, selección de texto arrastrando con el ratón y copia al portapapeles con `Ctrl+C` / `Ctrl+Insert`.
+  - **Modo paginado**, con cálculo exacto de altura por página sin cortes de línea, paso de página opcional pulsando en los laterales izquierdo/derecho (activable/desactivable desde la barra superior), selección de texto arrastrando con el ratón y copia al portapapeles con `Ctrl+C` / `Ctrl+Insert`.
+- **Marcadores, subrayados y notas**:
+  - **Marcadores de página** (`Ctrl+D`) y acceso rápido desde la pestaña lateral *Marcadores y Notas*.
+  - **Subrayado multicolor** (amarillo, verde, azul, rosa y rojo claro) y **notas sobre el texto** desde la barra flotante de selección, con botón en la barra superior para **mostrar u ocultar subrayados y notas** al instante.
+- **Búsqueda y traducción**:
+  - **Búsqueda en todo el libro** (`Ctrl+F`) con contador de coincidencias, navegación anterior/siguiente y opción de coincidencia de mayúsculas/minúsculas.
+  - **Traducción rápida en menú contextual**: clic derecho sobre cualquier selección para copiar o **traducir** en el navegador del sistema con **Google Translate**, **DeepL** o **Bing Translator**.
+- **Lectura en voz alta (TTS en Windows)**:
+  - **Reproductor flotante movible** con controles de párrafo anterior/siguiente, reproducir/pausar y detener, inicio desde el texto seleccionado y pausa automática al pasar de página manualmente.
+  - **Soporte completo de voces de Windows**: compatible con voces modernas **OneCore** y **SAPI5** clásicas (sin duplicados), agrupadas y filtrables por idioma.
+  - **Panel de configuración de voz**: selección de **idioma**, **voz**, **dispositivo de salida de audio**, **velocidad**, **tono (*pitch*)**, **volumen**, **pausa entre párrafos** (`0–1000 ms`), **temporizador de apagado** (15, 30, 60, 90, 120, 180, 240 min o fin del capítulo actual), resaltado del párrafo activo, avance automático de capítulo y seguimiento automático en modo scroll.
 - **Justificado real de columna completa**: alinea todos los párrafos al mismo ancho horizontal manteniendo la última línea alineada a la izquierda (o justificada cuando el párrafo continúa en la página siguiente).
 - **Personalización completa** (desde el botón `Aa`, la barra superior y *Ajustes → eBook*):
   - **Temas**: *Oscuro*, *Claro*, *Sepia* y *Personalizado* (con selector de color completo para fondo y texto).
