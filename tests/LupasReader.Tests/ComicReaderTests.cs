@@ -1080,6 +1080,54 @@ public sealed class ComicReaderTests : IDisposable
         Assert.Equal("https://www.bing.com/translator?from=auto&to=fr&text=Hello%20world%21", bing);
     }
 
+    [Fact]
+    public void EpubHtmlParser_PreservesAnchorIdsForTocSubItems()
+    {
+        const string html = """
+            <html><body>
+              <h1>Chapter 1</h1>
+              <section id="sec-2"><h2 id="sub-title">Subsection</h2></section>
+              <p><a id="para-anchor"></a>Paragraph text</p>
+            </body></html>
+            """;
+
+        var blocks = LupasReader.Services.Epub.EpubHtmlParser.Parse(html, "Text/ch1.xhtml");
+
+        Assert.Equal(3, blocks.Count);
+        Assert.NotNull(blocks[1].AnchorIds);
+        Assert.Contains("sec-2", blocks[1].AnchorIds!);
+        Assert.Contains("sub-title", blocks[1].AnchorIds!);
+        Assert.NotNull(blocks[2].AnchorIds);
+        Assert.Contains("para-anchor", blocks[2].AnchorIds!);
+    }
+
+    [Fact]
+    public void WindowsTtsService_BuildVoiceDeduplicationKey_NormalizesDesktopSuffix()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string k1 = LupasReader.Services.Epub.WindowsTtsService.BuildVoiceDeduplicationKey("Microsoft Helena - Spanish (Spain)", "es-ES");
+        string k2 = LupasReader.Services.Epub.WindowsTtsService.BuildVoiceDeduplicationKey("Microsoft Helena Desktop", "es-ES");
+        string k3 = LupasReader.Services.Epub.WindowsTtsService.BuildVoiceDeduplicationKey("Microsoft Pablo - Spanish (Spain)", "es-ES");
+
+        Assert.Equal(k1, k2);
+        Assert.NotEqual(k1, k3);
+    }
+
+    [Fact]
+    public void SettingsRepository_PersistsShowThumbFoldersWithFalseDefault()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "thumb_folders_cfg.db"));
+        var repo = new SettingsRepository(db);
+        var initial = repo.Load();
+        Assert.False(initial.ShowThumbFolders);
+
+        initial.ShowThumbFolders = true;
+        repo.SaveAll(initial);
+
+        var reloaded = repo.Load();
+        Assert.True(reloaded.ShowThumbFolders);
+    }
+
     private static void WriteZipText(System.IO.Compression.ZipArchive zip, string entryName, string content)
     {
         var entry = zip.CreateEntry(entryName);

@@ -475,12 +475,15 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         ThumbSettingsChanged?.Invoke();
     }
 
+    public void RefreshThumbFolderVisibility()
+        => HasMultipleChapters = _settings.ShowThumbFolders && Chapters.Count > 1;
+
     private void BuildChaptersAndThumbnails()
     {
         Chapters.Clear();
         foreach (var ch in _source.Chapters)
             Chapters.Add(new ChapterItemViewModel(ch, _loc));
-        HasMultipleChapters = Chapters.Count > 1;
+        RefreshThumbFolderVisibility();
 
         Thumbnails.Clear();
         for (int i = 0; i < TotalPages; i++)

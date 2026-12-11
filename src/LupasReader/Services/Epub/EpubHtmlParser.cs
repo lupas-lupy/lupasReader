@@ -24,7 +24,8 @@ public sealed record EpubContentBlock(
     IReadOnlyList<EpubInlineSpan> Inlines,
     string? ImagePath = null,
     string? AltText = null,
-    bool ContinuesOnNextPage = false);
+    bool ContinuesOnNextPage = false,
+    IReadOnlyList<string>? AnchorIds = null);
 
 public static partial class EpubHtmlParser
 {
@@ -61,7 +62,8 @@ public static partial class EpubHtmlParser
             var body = doc.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("body", StringComparison.OrdinalIgnoreCase))
                        ?? doc.Root;
             var blocks = new List<EpubContentBlock>();
-            ExtractBlocks(body, chapterHref, blocks, inQuote: false);
+            var pendingAnchors = new List<string>();
+            ExtractBlocks(body, chapterHref, blocks, inQuote: false, pendingAnchors);
             if (blocks.Count > 0)
                 return blocks;
         }
@@ -335,16 +337,46 @@ public static partial class EpubHtmlParser
         return html;
     }
 
-    private static void ExtractBlocks(XElement parent, string chapterHref, List<EpubContentBlock> blocks, bool inQuote)
+    private static void CollectElementAnchor(XElement el, List<string> anchors)
     {
+        var id = (string?)el.Attribute("id") ?? (string?)el.Attribute("name");
+        if (!string.IsNullOrWhiteSpace(id) && !anchors.Contains(id, StringComparer.OrdinalIgnoreCase))
+            anchors.Add(id.Trim());
+    }
+
+    private static void CollectSubtreeAnchors(XElement root, List<string> anchors)
+    {
+        CollectElementAnchor(root, anchors);
+        foreach (var desc in root.Descendants())
+            CollectElementAnchor(desc, anchors);
+    }
+
+    private static void ExtractBlocks(
+        XElement parent,
+        string chapterHref,
+        List<EpubContentBlock> blocks,
+        bool inQuote,
+        List<string> pendingAnchors)
+    {
+        CollectElementAnchor(parent, pendingAnchors);
         var pendingInlines = new List<EpubInlineSpan>();
+
+        void AddBlock(EpubContentBlock block)
+        {
+            if (pendingAnchors.Count > 0)
+            {
+                block = block with { AnchorIds = pendingAnchors.ToArray() };
+                pendingAnchors.Clear();
+            }
+            blocks.Add(block);
+        }
 
         void FlushPending()
         {
             if (pendingInlines.Count == 0) return;
             var cleaned = TrimInlines(pendingInlines);
             if (cleaned.Count > 0)
-                blocks.Add(new EpubContentBlock(inQuote ? EpubBlockKind.Quote : EpubBlockKind.Paragraph, cleaned));
+                AddBlock(new EpubContentBlock(inQuote ? EpubBlockKind.Quote : EpubBlockKind.Paragraph, cleaned));
             pendingInlines.Clear();
         }
 
@@ -375,49 +407,54 @@ public static partial class EpubHtmlParser
                 case "h5":
                 case "h6":
                     FlushPending();
+                    CollectSubtreeAnchors(el, pendingAnchors);
                     var hInlines = CollectInlines(el);
                     if (hInlines.Count > 0)
                     {
                         var kind = name == "h1" ? EpubBlockKind.Heading1
                             : name == "h2" ? EpubBlockKind.Heading2
                             : EpubBlockKind.Heading3;
-                        blocks.Add(new EpubContentBlock(kind, hInlines));
+                        AddBlock(new EpubContentBlock(kind, hInlines));
                     }
                     break;
 
                 case "blockquote":
                     FlushPending();
-                    ExtractBlocks(el, chapterHref, blocks, inQuote: true);
+                    ExtractBlocks(el, chapterHref, blocks, inQuote: true, pendingAnchors);
                     break;
 
                 case "li":
                     FlushPending();
+                    CollectSubtreeAnchors(el, pendingAnchors);
                     var liInlines = CollectInlines(el);
                     if (liInlines.Count > 0)
-                        blocks.Add(new EpubContentBlock(EpubBlockKind.ListItem, liInlines));
+                        AddBlock(new EpubContentBlock(EpubBlockKind.ListItem, liInlines));
                     break;
 
                 case "hr":
                     FlushPending();
-                    blocks.Add(new EpubContentBlock(EpubBlockKind.Divider, []));
+                    CollectElementAnchor(el, pendingAnchors);
+                    AddBlock(new EpubContentBlock(EpubBlockKind.Divider, []));
                     break;
 
                 case "img":
                 case "image":
                     FlushPending();
-                    TryAddImageBlock(el, chapterHref, blocks);
+                    CollectElementAnchor(el, pendingAnchors);
+                    TryAddImageBlock(el, chapterHref, blocks, pendingAnchors);
                     break;
 
                 case "p":
                     FlushPending();
+                    CollectSubtreeAnchors(el, pendingAnchors);
                     var pImgs = el.Descendants().Where(d =>
                         d.Name.LocalName.Equals("img", StringComparison.OrdinalIgnoreCase) ||
                         d.Name.LocalName.Equals("image", StringComparison.OrdinalIgnoreCase)).ToList();
                     var pInlines = CollectInlines(el);
                     if (pInlines.Count > 0)
-                        blocks.Add(new EpubContentBlock(inQuote ? EpubBlockKind.Quote : EpubBlockKind.Paragraph, pInlines));
+                        AddBlock(new EpubContentBlock(inQuote ? EpubBlockKind.Quote : EpubBlockKind.Paragraph, pInlines));
                     foreach (var imgEl in pImgs)
-                        TryAddImageBlock(imgEl, chapterHref, blocks);
+                        TryAddImageBlock(imgEl, chapterHref, blocks, pendingAnchors);
                     break;
 
                 case "div":
@@ -431,11 +468,12 @@ public static partial class EpubHtmlParser
                 case "figcaption":
                 case "svg":
                     FlushPending();
-                    ExtractBlocks(el, chapterHref, blocks, inQuote);
+                    ExtractBlocks(el, chapterHref, blocks, inQuote, pendingAnchors);
                     break;
 
                 default:
                     // Inline element at block level
+                    CollectSubtreeAnchors(el, pendingAnchors);
                     var inl = CollectInlines(el);
                     if (inl.Count > 0)
                         pendingInlines.AddRange(inl);
@@ -446,7 +484,7 @@ public static partial class EpubHtmlParser
         FlushPending();
     }
 
-    private static void TryAddImageBlock(XElement el, string chapterHref, List<EpubContentBlock> blocks)
+    private static void TryAddImageBlock(XElement el, string chapterHref, List<EpubContentBlock> blocks, List<string>? pendingAnchors = null)
     {
         string? src = (string?)el.Attribute("src")
             ?? el.Attributes().FirstOrDefault(a => a.Name.LocalName == "href")?.Value;
@@ -455,7 +493,13 @@ public static partial class EpubHtmlParser
 
         string resolved = EpubBook.ResolveRelativePath(chapterHref, src);
         string? alt = (string?)el.Attribute("alt");
-        blocks.Add(new EpubContentBlock(EpubBlockKind.Image, [], resolved, alt));
+        IReadOnlyList<string>? anchors = null;
+        if (pendingAnchors is { Count: > 0 })
+        {
+            anchors = pendingAnchors.ToArray();
+            pendingAnchors.Clear();
+        }
+        blocks.Add(new EpubContentBlock(EpubBlockKind.Image, [], resolved, alt, AnchorIds: anchors));
     }
 
     private static List<EpubInlineSpan> CollectInlines(XElement root)

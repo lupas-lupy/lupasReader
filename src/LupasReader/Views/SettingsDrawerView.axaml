@@ -71,6 +71,11 @@
                     Height="34" Padding="12,0"
                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                     Content="{Binding Loc[settings.comicSubEffects]}" />
+            <Button Command="{Binding SelectComicSubTabCommand}" CommandParameter="5"
+                    Classes="tb-icon" Classes.active="{Binding IsComicSubThumbnails}"
+                    Height="34" Padding="12,0"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Content="{Binding Loc[settings.comicSubThumbnails]}" />
             <Button Command="{Binding SelectComicSubTabCommand}" CommandParameter="3"
                     Classes="tb-icon" Classes.active="{Binding IsComicSubMagnifier}"
                     Height="34" Padding="12,0"
@@ -143,6 +148,17 @@
                                HorizontalAlignment="Stretch"
                                Value="{Binding PrecachePages}" />
               </StackPanel>
+            </StackPanel>
+
+            <!-- Subsección: Miniaturas -->
+            <StackPanel IsVisible="{Binding IsComicSubThumbnails}" Spacing="10">
+              <TextBlock Text="{Binding Loc[settings.comicSubThumbnails]}" FontWeight="Bold"
+                         Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,6" />
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[settings.showThumbFolders]}" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding ShowThumbFolders}" OnContent="" OffContent="" />
+              </Grid>
 
               <Grid ColumnDefinitions="*,Auto">
                 <TextBlock Text="{Binding Loc[settings.thumbCache]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />

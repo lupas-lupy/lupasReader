@@ -8,6 +8,12 @@
              x:DataType="vm:EpubReaderViewModel"
              Background="{Binding PageBgBrush}">
 
+  <UserControl.Styles>
+    <Style Selector="#TopToolbar Button, #BottomBar Button, #SelectionToolbar Button">
+      <Setter Property="Focusable" Value="False" />
+    </Style>
+  </UserControl.Styles>
+
   <Grid x:Name="RootGrid">
     <Grid RowDefinitions="Auto,*,Auto">
 
@@ -19,7 +25,7 @@
               BorderBrush="{DynamicResource BorderSubtleBrush}"
               BorderThickness="0,0,0,1"
               Padding="10,0">
-        <Grid ColumnDefinitions="*,Auto,Auto">
+        <Grid ColumnDefinitions="Auto,*,Auto">
           <!-- Título e Índice -->
           <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <Button Classes="tb-icon" Classes.active="{Binding IsTocVisible}"
@@ -27,21 +33,34 @@
                     ToolTip.Tip="{Binding Loc[epub.toc]}" Content="☰" />
             <TextBlock Text="{Binding BookTitle}" FontWeight="SemiBold" FontSize="13"
                        Foreground="{DynamicResource TextPrimaryBrush}"
-                       TextTrimming="CharacterEllipsis" MaxWidth="280" VerticalAlignment="Center" />
+                       TextTrimming="CharacterEllipsis" MaxWidth="240" VerticalAlignment="Center" />
             <TextBlock Text="·" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"
                        IsVisible="{Binding CurrentChapterTitle, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             <TextBlock Text="{Binding CurrentChapterTitle}" FontSize="12"
                        Foreground="{DynamicResource TextSecondaryBrush}"
-                       TextTrimming="CharacterEllipsis" MaxWidth="320" VerticalAlignment="Center" />
+                       TextTrimming="CharacterEllipsis" MaxWidth="260" VerticalAlignment="Center" />
           </StackPanel>
 
           <!-- Controles rápidos de lectura eBook -->
-          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="0,0,10,0">
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10,0">
+            <Button Classes="tb-icon" Classes.active="{Binding IsTtsBarOpen}"
+                    Command="{Binding ToggleTtsBarCommand}"
+                    IsVisible="{Binding IsTtsSupported}"
+                    ToolTip.Tip="{Binding Loc[epub.tts]}" Content="🔊" />
+
+            <Button Classes="tb-icon" Classes.active="{Binding IsOptionsOpen}"
+                    Command="{Binding ToggleOptionsCommand}"
+                    ToolTip.Tip="{Binding Loc[epub.options]}" Content="Aa" FontWeight="SemiBold" />
+
+            <Button Classes="tb-icon" Classes.active="{Binding JustifyText}"
+                    Command="{Binding ToggleJustifyCommand}"
+                    ToolTip.Tip="{Binding Loc[epub.justify]}" Content="≡" FontSize="15" />
+
             <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="7" Padding="3">
               <StackPanel Orientation="Horizontal" Spacing="2">
                 <Button Classes="tb-icon" Command="{Binding DecreaseFontCommand}"
                         ToolTip.Tip="{Binding Loc[epub.fontSmaller]}" Content="A−" FontSize="12" />
-                <TextBlock Text="{Binding FontSize, StringFormat={}{0:0}}" MinWidth="26" TextAlignment="Center"
+                <TextBlock Text="{Binding FontSizeLabel}" Width="26" TextAlignment="Center"
                            VerticalAlignment="Center" FontSize="12"
                            Foreground="{DynamicResource TextSecondaryBrush}" />
                 <Button Classes="tb-icon" Command="{Binding IncreaseFontCommand}"
@@ -64,21 +83,13 @@
               </StackPanel>
             </Border>
 
-            <Button Classes="tb-icon" Classes.active="{Binding JustifyText}"
-                    Command="{Binding ToggleJustifyCommand}"
-                    ToolTip.Tip="{Binding Loc[epub.justify]}" Content="≡" FontSize="15" />
+            <Button Classes="tb-icon" Classes.active="{Binding IsSearchOpen}"
+                    Command="{Binding OpenSearchCommand}"
+                    ToolTip.Tip="{Binding Loc[epub.search]}" Content="🔍" />
 
             <Button Classes="tb-icon" Classes.active="{Binding ClickToTurnPage}"
                     Command="{Binding ToggleClickToTurnPageCommand}"
                     ToolTip.Tip="{Binding Loc[epub.clickToTurn]}" Content="👆" />
-
-            <Button Classes="tb-icon" Classes.active="{Binding IsOptionsOpen}"
-                    Command="{Binding ToggleOptionsCommand}"
-                    ToolTip.Tip="{Binding Loc[epub.options]}" Content="Aa" FontWeight="SemiBold" />
-
-            <Button Classes="tb-icon" Classes.active="{Binding IsSearchOpen}"
-                    Command="{Binding OpenSearchCommand}"
-                    ToolTip.Tip="{Binding Loc[epub.search]}" Content="🔍" />
 
             <Button Classes="tb-icon" Classes.active="{Binding IsCurrentPageBookmarked}"
                     Command="{Binding ToggleBookmarkCurrentPageCommand}"
@@ -91,11 +102,6 @@
             <Button Classes="tb-icon" Classes.active="{Binding ShowHighlights}"
                     Command="{Binding ToggleShowHighlightsCommand}"
                     ToolTip.Tip="{Binding Loc[epub.showHighlights]}" Content="🖍" />
-
-            <Button Classes="tb-icon" Classes.active="{Binding IsTtsBarOpen}"
-                    Command="{Binding ToggleTtsBarCommand}"
-                    IsVisible="{Binding IsTtsSupported}"
-                    ToolTip.Tip="{Binding Loc[epub.tts]}" Content="🔊" />
           </StackPanel>
 
           <!-- Acciones generales -->
@@ -230,7 +236,9 @@
                   ClipToBounds="True"
                   Background="Transparent">
             <ScrollViewer x:Name="ChapterScroll"
-                          HorizontalScrollBarVisibility="Disabled">
+                          HorizontalScrollBarVisibility="Disabled"
+                          PointerPressed="ReadingArea_PointerPressed"
+                          PointerReleased="ReadingArea_PointerReleased">
               <StackPanel x:Name="ScrollBlocksPanel"
                           Width="{Binding ActivePanelWidth}"
                           HorizontalAlignment="Center"
@@ -243,8 +251,8 @@
                   Padding="{Binding PagePadding}"
                   ClipToBounds="True"
                   Background="Transparent"
-                  PointerPressed="PaginatedArea_PointerPressed"
-                  PointerReleased="PaginatedArea_PointerReleased"
+                  PointerPressed="ReadingArea_PointerPressed"
+                  PointerReleased="ReadingArea_PointerReleased"
                   PointerWheelChanged="PaginatedArea_PointerWheelChanged">
             <StackPanel x:Name="PaginatedBlocksPanel"
                         Width="{Binding ActivePanelWidth}"
@@ -433,67 +441,126 @@
     <Border x:Name="TtsSettingsPanel"
             IsVisible="{Binding IsTtsSettingsOpen}"
             ZIndex="43"
-            Width="320"
+            Width="580"
             HorizontalAlignment="Left"
             VerticalAlignment="Top"
-            Padding="14"
+            Padding="16"
             CornerRadius="10"
             Background="{DynamicResource BgPanelBrush}"
             BorderBrush="{DynamicResource BorderSubtleBrush}"
             BorderThickness="1">
-      <StackPanel Spacing="10">
+      <StackPanel Spacing="12">
         <Grid ColumnDefinitions="*,Auto">
-          <TextBlock Text="{Binding Loc[epub.ttsSettings]}" FontWeight="Bold" FontSize="13.5"
+          <TextBlock Text="{Binding Loc[epub.ttsSettings]}" FontWeight="Bold" FontSize="14"
                      Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
           <Button Grid.Column="1" Classes="tb-icon" Command="{Binding ToggleTtsSettingsCommand}" Content="✕" Width="26" Height="26" />
         </Grid>
 
-        <StackPanel Spacing="3">
-          <TextBlock Text="{Binding Loc[epub.ttsVoice]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
-          <ComboBox Classes="setting-field" ItemsSource="{Binding TtsVoices}" SelectedIndex="{Binding TtsVoiceIndex}" HorizontalAlignment="Stretch">
-            <ComboBox.ItemTemplate>
-              <DataTemplate x:DataType="epub:TtsVoiceChoice">
-                <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
-              </DataTemplate>
-            </ComboBox.ItemTemplate>
-          </ComboBox>
-        </StackPanel>
+        <Grid ColumnDefinitions="*,16,*">
+          <!-- Columna izquierda: Idioma, Voz, Salida, Velocidad, Tono -->
+          <StackPanel Grid.Column="0" Spacing="10">
+            <StackPanel Spacing="3">
+              <TextBlock Text="{Binding Loc[epub.ttsLanguage]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Classes="setting-field" ItemsSource="{Binding TtsLanguages}" SelectedIndex="{Binding TtsLanguageFilterIndex}" HorizontalAlignment="Stretch">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:TtsLanguageFilterChoice">
+                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
 
-        <StackPanel Spacing="0">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="{Binding Loc[epub.ttsRate]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
-            <TextBlock Grid.Column="1" Text="{Binding TtsRate}" FontSize="12.5" />
-          </Grid>
-          <Grid ColumnDefinitions="*,Auto">
-            <Slider Classes="compact-slider" Minimum="-10" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding TtsRate}" />
-            <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
-                    Command="{Binding ResetTtsSliderCommand}" CommandParameter="TtsRate" ToolTip.Tip="0" />
-          </Grid>
-        </StackPanel>
+            <StackPanel Spacing="3">
+              <TextBlock Text="{Binding Loc[epub.ttsVoice]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Classes="setting-field" ItemsSource="{Binding TtsVoices}" SelectedIndex="{Binding TtsVoiceIndex}" HorizontalAlignment="Stretch">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="epub:TtsVoiceChoice">
+                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
 
-        <StackPanel Spacing="0">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="{Binding Loc[epub.ttsPitch]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
-            <TextBlock Grid.Column="1" Text="{Binding TtsPitch, StringFormat={}{0}%}" FontSize="12.5" />
-          </Grid>
-          <Grid ColumnDefinitions="*,Auto">
-            <Slider Classes="compact-slider" Minimum="-50" Maximum="50" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding TtsPitch}" />
-            <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
-                    Command="{Binding ResetTtsSliderCommand}" CommandParameter="TtsPitch" ToolTip.Tip="0%" />
-          </Grid>
-        </StackPanel>
+            <StackPanel Spacing="3">
+              <TextBlock Text="{Binding Loc[epub.ttsAudioOutput]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Classes="setting-field" ItemsSource="{Binding TtsAudioOutputs}" SelectedIndex="{Binding TtsAudioOutputIndex}" HorizontalAlignment="Stretch">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="epub:TtsAudioOutputChoice">
+                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
 
-        <StackPanel Spacing="0">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="{Binding Loc[epub.ttsVolume]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
-            <TextBlock Grid.Column="1" Text="{Binding TtsVolume, StringFormat={}{0}%}" FontSize="12.5" />
-          </Grid>
-          <Grid ColumnDefinitions="*,Auto">
-            <Slider Classes="compact-slider" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding TtsVolume}" />
-            <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
-                    Command="{Binding ResetTtsSliderCommand}" CommandParameter="TtsVolume" ToolTip.Tip="100%" />
-          </Grid>
-        </StackPanel>
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[epub.ttsRate]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding TtsRate}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="-10" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding TtsRate}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetTtsSliderCommand}" CommandParameter="TtsRate" ToolTip.Tip="0" />
+              </Grid>
+            </StackPanel>
+
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[epub.ttsPitch]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding TtsPitch, StringFormat={}{0}%}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="-50" Maximum="50" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding TtsPitch}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetTtsSliderCommand}" CommandParameter="TtsPitch" ToolTip.Tip="0%" />
+              </Grid>
+            </StackPanel>
+          </StackPanel>
+
+          <!-- Columna derecha: Volumen, Pausa, Temporizador, Opciones -->
+          <StackPanel Grid.Column="2" Spacing="10">
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[epub.ttsVolume]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding TtsVolume, StringFormat={}{0}%}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding TtsVolume}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetTtsSliderCommand}" CommandParameter="TtsVolume" ToolTip.Tip="100%" />
+              </Grid>
+            </StackPanel>
+
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[epub.ttsPause]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding TtsParagraphPauseLabel}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="0" Maximum="1000" TickFrequency="100" IsSnapToTickEnabled="True" Value="{Binding TtsParagraphPauseMs}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetTtsSliderCommand}" CommandParameter="TtsParagraphPauseMs" ToolTip.Tip="0 ms" />
+              </Grid>
+            </StackPanel>
+
+            <StackPanel Spacing="3">
+              <TextBlock Text="{Binding Loc[epub.ttsSleepTimer]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Classes="setting-field" ItemsSource="{Binding TtsSleepTimers}" SelectedIndex="{Binding TtsSleepTimerIndex}" HorizontalAlignment="Stretch">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:TtsSleepTimerChoice">
+                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
+
+            <StackPanel Spacing="8" Margin="0,4,0,0">
+              <CheckBox IsChecked="{Binding TtsHighlightParagraph}" Content="{Binding Loc[epub.ttsHighlight]}" FontSize="12.5" />
+              <CheckBox IsChecked="{Binding TtsAutoAdvanceChapter}" Content="{Binding Loc[epub.ttsAutoAdvance]}" FontSize="12.5" />
+              <CheckBox IsChecked="{Binding TtsAutoScroll}" Content="{Binding Loc[epub.ttsAutoScroll]}" FontSize="12.5" />
+            </StackPanel>
+          </StackPanel>
+        </Grid>
       </StackPanel>
     </Border>
 

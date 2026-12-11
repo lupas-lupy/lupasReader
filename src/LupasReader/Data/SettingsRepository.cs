@@ -50,6 +50,7 @@ public sealed class SettingsRepository
 
         if (map.TryGetValue(nameof(AppSettings.PrecachePages), out v) && int.TryParse(v, out i)) s.PrecachePages = Math.Clamp(i, 5, 200);
         if (map.TryGetValue(nameof(AppSettings.EnableThumbnailCache), out v) && bool.TryParse(v, out b)) s.EnableThumbnailCache = b;
+        if (map.TryGetValue(nameof(AppSettings.ShowThumbFolders), out v) && bool.TryParse(v, out b)) s.ShowThumbFolders = b;
         if (map.TryGetValue(nameof(AppSettings.ThumbnailCacheMinPages), out v) && int.TryParse(v, out i)) s.ThumbnailCacheMinPages = Math.Clamp(i, 1, 500);
         if (map.TryGetValue(nameof(AppSettings.ThumbSize), out v) && Enum.TryParse<ThumbSizePreset>(v, true, out var ts)) s.ThumbSize = ts;
         if (map.TryGetValue(nameof(AppSettings.ThumbPanelWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var tw)) s.ThumbPanelWidth = Math.Clamp(tw, 120, 1040);
@@ -89,13 +90,19 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.EpubMarginBottom), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginBottom = Math.Clamp(d, 0, 140);
         if (map.TryGetValue(nameof(AppSettings.EpubMarginLeft), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginLeft = Math.Clamp(d, 0, 180);
         if (map.TryGetValue(nameof(AppSettings.EpubMarginRight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginRight = Math.Clamp(d, 0, 180);
-        if (map.TryGetValue(nameof(AppSettings.EpubTocWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubTocWidth = Math.Clamp(d, 180, 500);
+        if (map.TryGetValue(nameof(AppSettings.EpubTocWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubTocWidth = Math.Clamp(d, 160, 1600);
         if (map.TryGetValue(nameof(AppSettings.EpubClickToTurnPage), out v) && bool.TryParse(v, out b)) s.EpubClickToTurnPage = b;
         if (map.TryGetValue(nameof(AppSettings.EpubShowHighlights), out v) && bool.TryParse(v, out b)) s.EpubShowHighlights = b;
         if (map.TryGetValue(nameof(AppSettings.TtsVoiceName), out v)) s.TtsVoiceName = v;
+        if (map.TryGetValue(nameof(AppSettings.TtsLanguageFilter), out v)) s.TtsLanguageFilter = v;
+        if (map.TryGetValue(nameof(AppSettings.TtsAudioOutputId), out v)) s.TtsAudioOutputId = v;
         if (map.TryGetValue(nameof(AppSettings.TtsRate), out v) && int.TryParse(v, out i)) s.TtsRate = Math.Clamp(i, -10, 10);
         if (map.TryGetValue(nameof(AppSettings.TtsVolume), out v) && int.TryParse(v, out i)) s.TtsVolume = Math.Clamp(i, 0, 100);
         if (map.TryGetValue(nameof(AppSettings.TtsPitch), out v) && int.TryParse(v, out i)) s.TtsPitch = Math.Clamp(i, -50, 50);
+        if (map.TryGetValue(nameof(AppSettings.TtsParagraphPauseMs), out v) && int.TryParse(v, out i)) s.TtsParagraphPauseMs = Math.Clamp(i, 0, 1000);
+        if (map.TryGetValue(nameof(AppSettings.TtsAutoAdvanceChapter), out v) && bool.TryParse(v, out b)) s.TtsAutoAdvanceChapter = b;
+        if (map.TryGetValue(nameof(AppSettings.TtsHighlightParagraph), out v) && bool.TryParse(v, out b)) s.TtsHighlightParagraph = b;
+        if (map.TryGetValue(nameof(AppSettings.TtsAutoScroll), out v) && bool.TryParse(v, out b)) s.TtsAutoScroll = b;
 
         return s;
     }
@@ -147,6 +154,7 @@ public sealed class SettingsRepository
             (nameof(AppSettings.Rotation), s.Rotation),
             (nameof(AppSettings.PrecachePages), s.PrecachePages),
             (nameof(AppSettings.EnableThumbnailCache), s.EnableThumbnailCache),
+            (nameof(AppSettings.ShowThumbFolders), s.ShowThumbFolders),
             (nameof(AppSettings.ThumbnailCacheMinPages), s.ThumbnailCacheMinPages),
             (nameof(AppSettings.ThumbSize), s.ThumbSize),
             (nameof(AppSettings.ThumbPanelWidth), s.ThumbPanelWidth),
@@ -186,9 +194,15 @@ public sealed class SettingsRepository
             (nameof(AppSettings.EpubClickToTurnPage), s.EpubClickToTurnPage),
             (nameof(AppSettings.EpubShowHighlights), s.EpubShowHighlights),
             (nameof(AppSettings.TtsVoiceName), s.TtsVoiceName),
+            (nameof(AppSettings.TtsLanguageFilter), s.TtsLanguageFilter),
+            (nameof(AppSettings.TtsAudioOutputId), s.TtsAudioOutputId),
             (nameof(AppSettings.TtsRate), s.TtsRate),
             (nameof(AppSettings.TtsVolume), s.TtsVolume),
             (nameof(AppSettings.TtsPitch), s.TtsPitch),
+            (nameof(AppSettings.TtsParagraphPauseMs), s.TtsParagraphPauseMs),
+            (nameof(AppSettings.TtsAutoAdvanceChapter), s.TtsAutoAdvanceChapter),
+            (nameof(AppSettings.TtsHighlightParagraph), s.TtsHighlightParagraph),
+            (nameof(AppSettings.TtsAutoScroll), s.TtsAutoScroll),
         };
 
         lock (_lock)

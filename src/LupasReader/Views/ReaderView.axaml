@@ -68,6 +68,8 @@
               <Button Classes="tb-icon" Classes.active="{Binding AutoCrop}"
                       Command="{Binding ToggleAutoCropCommand}"
                       ToolTip.Tip="{Binding Loc[toolbar.autoCrop]}" Content="✂" />
+              <Button Classes="tb-icon" Command="{Binding Rotate90Command}"
+                      ToolTip.Tip="{Binding Loc[toolbar.rotate]}" Content="↻" />
             </StackPanel>
           </Border>
 
@@ -101,8 +103,6 @@
           <Button Classes="tb-icon" Classes.active="{Binding NightFilter}"
                   Click="NightBtn_Click"
                   ToolTip.Tip="{Binding Loc[toolbar.night]}" Content="🌙" />
-          <Button Classes="tb-icon" Command="{Binding Rotate90Command}"
-                  ToolTip.Tip="{Binding Loc[toolbar.rotate]}" Content="↻" />
           <Button Classes="tb-icon" Command="{Binding RequestSettingsCommand}"
                   ToolTip.Tip="{Binding Loc[settings.tooltip]}" Content="⚙" />
           <Button Classes="tb-icon" Command="{Binding RequestHelpCommand}"

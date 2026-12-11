@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security;
@@ -9,13 +10,20 @@ using Microsoft.Win32;
 
 namespace LupasReader.Services.Epub;
 
-public sealed record TtsVoiceChoice(string Id, string DisplayName);
+public sealed record TtsVoiceChoice(
+    string Id,
+    string DisplayName,
+    string LanguageCode = "",
+    string LanguageName = "");
+
+public sealed record TtsAudioOutputChoice(string Id, string DisplayName);
 
 public interface ITtsService : IDisposable
 {
     bool IsSupported { get; }
     IReadOnlyList<TtsVoiceChoice> GetVoices();
-    void Speak(string text, string? voiceName, int rate, int volume, int pitchPercent);
+    IReadOnlyList<TtsAudioOutputChoice> GetAudioOutputs();
+    void Speak(string text, string? voiceName, int rate, int volume, int pitchPercent, string? audioOutputId = null);
     void Pause();
     void Resume();
     void Stop();
@@ -46,7 +54,8 @@ public sealed class NullTtsService : ITtsService
     public bool IsSupported => false;
     public event EventHandler? SpeakCompleted { add { } remove { } }
     public IReadOnlyList<TtsVoiceChoice> GetVoices() => Array.Empty<TtsVoiceChoice>();
-    public void Speak(string text, string? voiceName, int rate, int volume, int pitchPercent) { }
+    public IReadOnlyList<TtsAudioOutputChoice> GetAudioOutputs() => Array.Empty<TtsAudioOutputChoice>();
+    public void Speak(string text, string? voiceName, int rate, int volume, int pitchPercent, string? audioOutputId = null) { }
     public void Pause() { }
     public void Resume() { }
     public void Stop() { }
@@ -95,7 +104,7 @@ public sealed class WindowsTtsService : ITtsService
         if (_disposed) return Array.Empty<TtsVoiceChoice>();
 
         var result = new List<TtsVoiceChoice>();
-        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var regView = Environment.Is64BitOperatingSystem ? RegistryView.Registry64 : RegistryView.Default;
 
         foreach (var (hive, hiveName, subKeyPath) in VoiceTokenLocations)
@@ -109,11 +118,13 @@ public sealed class WindowsTtsService : ITtsService
                 foreach (var subKeyName in tokensKey.GetSubKeyNames())
                 {
                     var fullTokenId = $@"{hiveName}\{subKeyPath}\{subKeyName}";
-                    var description = TryGetTokenDescription(fullTokenId);
-                    if (string.IsNullOrWhiteSpace(description)) continue;
+                    var info = TryGetTokenInfo(fullTokenId);
+                    if (info is null || string.IsNullOrWhiteSpace(info.Value.Description)) continue;
 
-                    if (seenNames.Add(description))
-                        result.Add(new TtsVoiceChoice(fullTokenId, description));
+                    var (desc, langCode, langName) = info.Value;
+                    string dedupKey = BuildVoiceDeduplicationKey(desc, langCode);
+                    if (seenKeys.Add(dedupKey))
+                        result.Add(new TtsVoiceChoice(fullTokenId, desc, langCode, langName));
                 }
             }
             catch
@@ -122,11 +133,77 @@ public sealed class WindowsTtsService : ITtsService
             }
         }
 
-        result.Sort((a, b) => string.Compare(a.DisplayName, b.DisplayName, StringComparison.CurrentCultureIgnoreCase));
+        result.Sort((a, b) =>
+        {
+            int langCmp = string.Compare(a.LanguageName, b.LanguageName, StringComparison.CurrentCultureIgnoreCase);
+            if (langCmp != 0) return langCmp;
+            return string.Compare(a.DisplayName, b.DisplayName, StringComparison.CurrentCultureIgnoreCase);
+        });
         return result;
     }
 
-    public void Speak(string text, string? voiceName, int rate, int volume, int pitchPercent)
+    public IReadOnlyList<TtsAudioOutputChoice> GetAudioOutputs()
+    {
+        var result = new List<TtsAudioOutputChoice>();
+        lock (_sync)
+        {
+            if (_disposed || _voice is null) return result;
+            object? outputsObj = null;
+            try
+            {
+                outputsObj = _voice.GetAudioOutputs();
+                if (outputsObj is null) return result;
+                dynamic outputs = outputsObj;
+                int count = (int)outputs.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    object? itemObj = null;
+                    try
+                    {
+                        itemObj = outputs.Item(i);
+                        if (itemObj is null) continue;
+                        dynamic item = itemObj;
+                        string? id = item.Id as string;
+                        string? desc = item.GetDescription(0) as string;
+                        if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(desc))
+                            result.Add(new TtsAudioOutputChoice(id, desc));
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (itemObj is not null && Marshal.IsComObject(itemObj))
+                        {
+                            try { Marshal.FinalReleaseComObject(itemObj); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (outputsObj is not null && Marshal.IsComObject(outputsObj))
+                {
+                    try { Marshal.FinalReleaseComObject(outputsObj); } catch { }
+                }
+            }
+        }
+        return result;
+    }
+
+    public static string BuildVoiceDeduplicationKey(string description, string languageCode)
+    {
+        string baseName = description.Trim();
+        int dashIdx = baseName.IndexOf(" - ", StringComparison.Ordinal);
+        if (dashIdx > 0)
+            baseName = baseName[..dashIdx].Trim();
+
+        if (baseName.EndsWith(" Desktop", StringComparison.OrdinalIgnoreCase))
+            baseName = baseName[..^" Desktop".Length].Trim();
+
+        return $"{baseName.ToLowerInvariant()}|{languageCode.ToLowerInvariant()}";
+    }
+
+    public void Speak(string text, string? voiceName, int rate, int volume, int pitchPercent, string? audioOutputId = null)
     {
         if (_disposed) return;
 
@@ -151,6 +228,7 @@ public sealed class WindowsTtsService : ITtsService
 
             if (string.IsNullOrWhiteSpace(text)) return;
 
+            ApplyAudioOutputLocked(audioOutputId);
             ApplyVoiceSelectionLocked(voiceName);
 
             _voice.Rate = Math.Clamp(rate, -10, 10);
@@ -255,7 +333,7 @@ public sealed class WindowsTtsService : ITtsService
         }
     }
 
-    private string? TryGetTokenDescription(string fullTokenId)
+    private (string Description, string LanguageCode, string LanguageName)? TryGetTokenInfo(string fullTokenId)
     {
         object? tokenObj = null;
         try
@@ -264,12 +342,58 @@ public sealed class WindowsTtsService : ITtsService
             if (tokenObj is null) return null;
             dynamic token = tokenObj;
             token.SetId(fullTokenId, null, false);
-            return token.GetDescription(0) as string;
+            string? desc = token.GetDescription(0) as string;
+            if (string.IsNullOrWhiteSpace(desc)) return null;
+
+            string langCode = "";
+            string langName = "";
+            try
+            {
+                string? langHex = token.GetAttribute("Language") as string;
+                if (!string.IsNullOrWhiteSpace(langHex) &&
+                    int.TryParse(langHex.Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int lcid))
+                {
+                    var culture = CultureInfo.GetCultureInfo(lcid);
+                    langCode = culture.Name;
+                    langName = CultureInfo.CurrentUICulture.TextInfo.ToTitleCase(culture.NativeName);
+                }
+            }
+            catch { }
+
+            return (desc, langCode, langName);
         }
         catch
         {
             return null;
         }
+        finally
+        {
+            if (tokenObj is not null && Marshal.IsComObject(tokenObj))
+            {
+                try { Marshal.FinalReleaseComObject(tokenObj); } catch { }
+            }
+        }
+    }
+
+    private void ApplyAudioOutputLocked(string? audioOutputId)
+    {
+        if (_voice is null) return;
+        if (string.IsNullOrWhiteSpace(audioOutputId))
+        {
+            try { _voice.AudioOutput = null; } catch { }
+            return;
+        }
+
+        object? tokenObj = null;
+        try
+        {
+            tokenObj = Activator.CreateInstance(_spTokenType);
+            if (tokenObj is null) return;
+            dynamic token = tokenObj;
+            token.SetId(audioOutputId, null, false);
+            _voice.AudioOutput = token;
+        }
+        catch { }
         finally
         {
             if (tokenObj is not null && Marshal.IsComObject(tokenObj))
@@ -285,7 +409,6 @@ public sealed class WindowsTtsService : ITtsService
 
         if (TrySetVoiceTokenLocked(voiceName)) return;
 
-        // Fallback: match by DisplayName or partial name (e.g., migrating legacy System.Speech voice name).
         foreach (var choice in GetVoices())
         {
             if (string.Equals(choice.DisplayName, voiceName, StringComparison.OrdinalIgnoreCase) ||

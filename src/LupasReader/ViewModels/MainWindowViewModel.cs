@@ -121,6 +121,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         SettingsVm.LibraryCardScaleChanged += idx => Library.SetCardScaleIndex(idx, persist: false);
         Library.CardScaleChanged += () => SettingsVm.LoadFromAppSettings();
         SettingsVm.NightFilterChanged += UpdateNightOverlay;
+        SettingsVm.ShowThumbFoldersChanged += () =>
+        {
+            foreach (var t in Tabs)
+                t.Reader?.RefreshThumbFolderVisibility();
+        };
         ExportVm.ShowNotification = ShowAlert;
 
         var firstTab = new TabViewModel(_loc) { IsActive = true };

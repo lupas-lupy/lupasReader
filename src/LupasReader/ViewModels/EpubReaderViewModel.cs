@@ -19,6 +19,10 @@ public sealed record EpubSearchMatch(
     string Preview,
     string ChapterTitle);
 
+public sealed record TtsLanguageFilterChoice(string Code, string DisplayName);
+
+public sealed record TtsSleepTimerChoice(int Minutes, string DisplayName);
+
 public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 {
     private readonly EpubBook _book;
@@ -49,7 +53,11 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public ObservableCollection<EbookBookmarkEntry> Bookmarks { get; } = [];
     public ObservableCollection<EbookHighlightEntry> Highlights { get; } = [];
     public ObservableCollection<EpubSearchMatch> SearchMatches { get; } = [];
+    private readonly List<TtsVoiceChoice> _ttsAllVoices = [];
     public ObservableCollection<TtsVoiceChoice> TtsVoices { get; } = [];
+    public ObservableCollection<TtsLanguageFilterChoice> TtsLanguages { get; } = [];
+    public ObservableCollection<TtsAudioOutputChoice> TtsAudioOutputs { get; } = [];
+    public ObservableCollection<TtsSleepTimerChoice> TtsSleepTimers { get; } = [];
 
     [ObservableProperty] private int _sidePanelTabIndex; // 0=TOC, 1=Bookmarks & Notes
     public bool IsSideTocTab => SidePanelTabIndex == 0;
@@ -74,12 +82,24 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isTtsPlaying;
     [ObservableProperty] private bool _isTtsPaused;
     [ObservableProperty] private int _ttsVoiceIndex;
+    [ObservableProperty] private int _ttsLanguageFilterIndex;
+    [ObservableProperty] private int _ttsAudioOutputIndex;
     [ObservableProperty] private int _ttsRate;
     [ObservableProperty] private int _ttsVolume = 100;
     [ObservableProperty] private int _ttsPitch;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TtsParagraphPauseLabel))]
+    private int _ttsParagraphPauseMs;
+    public string TtsParagraphPauseLabel => $"{TtsParagraphPauseMs} ms";
+    [ObservableProperty] private bool _ttsAutoAdvanceChapter = true;
+    [ObservableProperty] private bool _ttsHighlightParagraph = true;
+    [ObservableProperty] private bool _ttsAutoScroll = true;
+    [ObservableProperty] private int _ttsSleepTimerIndex;
     [ObservableProperty] private int _ttsActiveBlockIndex = -1;
     private bool _ttsAdvancePending;
     private bool _isTtsAdvancing;
+    private CancellationTokenSource? _ttsPauseDelayCts;
+    private DispatcherTimer? _ttsSleepTimer;
 
     [ObservableProperty] private bool _clickToTurnPage = true;
     [ObservableProperty] private bool _showHighlights = true;
@@ -104,7 +124,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _justifyText;
     [ObservableProperty] private Color _customBgColor = Color.Parse("#FAF9F5");
     [ObservableProperty] private Color _customFgColor = Color.Parse("#1F1F24");
-    [ObservableProperty] private double _fontSize = 18;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(FontSizeLabel))]
+    private double _fontSize = 18;
+    public string FontSizeLabel => $"{FontSize:0}";
     [ObservableProperty] private double _lineHeight = 1.6;
     [ObservableProperty] private double _maxReadingWidth = 740;
     [ObservableProperty] private double _marginTop = 28;
@@ -140,6 +163,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public Func<IReadOnlyList<EpubContentBlock>, double>? PageHeightMeasurer { get; set; }
 
     public event Action? ContentUpdated;
+    public event Action<int>? ScrollToBlockRequested;
     public event Action? SettingsRequested;
     public event Action? HelpRequested;
     public event Action? FullscreenRequested;
@@ -171,8 +195,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
         if (_tts is { IsSupported: true })
         {
-            foreach (var v in _tts.GetVoices())
-                TtsVoices.Add(v);
+            _ttsAllVoices.AddRange(_tts.GetVoices());
+            RebuildTtsLanguages();
+            RebuildTtsAudioOutputs();
+            RebuildTtsSleepTimers();
             _tts.SpeakCompleted += OnTtsSpeakCompleted;
         }
 
@@ -183,10 +209,20 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         TtsRate = Math.Clamp(_settings.TtsRate, -10, 10);
         TtsVolume = Math.Clamp(_settings.TtsVolume, 0, 100);
         TtsPitch = Math.Clamp(_settings.TtsPitch, -50, 50);
-        if (TtsVoices.Count > 0)
+        TtsParagraphPauseMs = Math.Clamp(_settings.TtsParagraphPauseMs, 0, 1000);
+        TtsAutoAdvanceChapter = _settings.TtsAutoAdvanceChapter;
+        TtsHighlightParagraph = _settings.TtsHighlightParagraph;
+        TtsAutoScroll = _settings.TtsAutoScroll;
+        if (TtsLanguages.Count > 0)
         {
-            int vIdx = TtsVoices.ToList().FindIndex(v => string.Equals(v.Id, _settings.TtsVoiceName, StringComparison.OrdinalIgnoreCase));
-            TtsVoiceIndex = vIdx >= 0 ? vIdx : 0;
+            int lIdx = TtsLanguages.ToList().FindIndex(l => string.Equals(l.Code, _settings.TtsLanguageFilter, StringComparison.OrdinalIgnoreCase));
+            TtsLanguageFilterIndex = lIdx >= 0 ? lIdx : 0;
+        }
+        RebuildFilteredTtsVoices(_settings.TtsVoiceName);
+        if (TtsAudioOutputs.Count > 0)
+        {
+            int aIdx = TtsAudioOutputs.ToList().FindIndex(a => string.Equals(a.Id, _settings.TtsAudioOutputId, StringComparison.OrdinalIgnoreCase));
+            TtsAudioOutputIndex = aIdx >= 0 ? aIdx : 0;
         }
         ReadingMode = _settings.EpubReadingMode;
         ReadingModeIndex = (int)ReadingMode;
@@ -202,7 +238,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         MarginBottom = Math.Clamp(_settings.EpubMarginBottom, 0, 140);
         MarginLeft = Math.Clamp(_settings.EpubMarginLeft, 0, 180);
         MarginRight = Math.Clamp(_settings.EpubMarginRight, 0, 180);
-        TocWidth = Math.Clamp(_settings.EpubTocWidth, 180, 500);
+        TocWidth = Math.Clamp(_settings.EpubTocWidth, 160, 1600);
         ClickToTurnPage = _settings.EpubClickToTurnPage;
         ShowHighlights = _settings.EpubShowHighlights;
         _suppressOptionSave = false;
@@ -212,7 +248,16 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         LoadAnnotations();
         LoadChapter(CurrentChapterIndex, goToLastPage: false);
 
-        _loc.PropertyChanged += (_, _) => UpdateStatus();
+        _loc.PropertyChanged += (_, _) =>
+        {
+            UpdateStatus();
+            if (_tts is { IsSupported: true })
+            {
+                RebuildTtsLanguages();
+                RebuildTtsAudioOutputs();
+                RebuildTtsSleepTimers();
+            }
+        };
     }
 
     public void SetWindowVisualState(bool isFullscreen, bool barsHidden)
@@ -265,7 +310,84 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public void GoToTocItem(EpubTocItem? item)
     {
         if (item is null || item.ChapterIndex < 0) return;
-        GoToChapter(item.ChapterIndex);
+
+        int hashIdx = item.Href.IndexOf('#');
+        string fragment = hashIdx >= 0 && hashIdx < item.Href.Length - 1
+            ? Uri.UnescapeDataString(item.Href[(hashIdx + 1)..])
+            : "";
+
+        bool isSubItem = IsSubTocItem(TocItems, item);
+        if (item.ChapterIndex != CurrentChapterIndex || (string.IsNullOrEmpty(fragment) && !isSubItem))
+            GoToChapter(item.ChapterIndex);
+
+        if (string.IsNullOrEmpty(fragment) && !isSubItem)
+            return;
+
+        int targetBlock = FindTocTargetBlockIndex(fragment, item.Title);
+        if (targetBlock >= 0)
+            NavigateToChapterBlock(item.ChapterIndex, targetBlock, item.Title);
+        else if (item.ChapterIndex == CurrentChapterIndex)
+            GoToChapter(item.ChapterIndex);
+    }
+
+    private static bool IsSubTocItem(IEnumerable<EpubTocItem> roots, EpubTocItem target)
+    {
+        foreach (var root in roots)
+        {
+            if (ReferenceEquals(root, target)) return false;
+            if (ContainsDescendant(root.Children, target)) return true;
+        }
+        return false;
+    }
+
+    private static bool ContainsDescendant(IEnumerable<EpubTocItem> items, EpubTocItem target)
+    {
+        foreach (var item in items)
+        {
+            if (ReferenceEquals(item, target) || ContainsDescendant(item.Children, target))
+                return true;
+        }
+        return false;
+    }
+
+    private int FindTocTargetBlockIndex(string fragment, string title)
+    {
+        if (!string.IsNullOrEmpty(fragment))
+        {
+            for (int i = 0; i < _chapterBlocks.Count; i++)
+            {
+                var anchors = _chapterBlocks[i].AnchorIds;
+                if (anchors is not null && anchors.Contains(fragment, StringComparer.OrdinalIgnoreCase))
+                    return i;
+            }
+        }
+
+        string needle = title.Trim();
+        if (string.IsNullOrEmpty(needle)) return -1;
+
+        for (int i = 0; i < _chapterBlocks.Count; i++)
+        {
+            var blk = _chapterBlocks[i];
+            if (blk.Kind is EpubBlockKind.Heading1 or EpubBlockKind.Heading2 or EpubBlockKind.Heading3 &&
+                string.Equals(ExtractPlainText(blk), needle, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+
+        for (int i = 0; i < _chapterBlocks.Count; i++)
+        {
+            if (string.Equals(ExtractPlainText(_chapterBlocks[i]), needle, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+
+        for (int i = 0; i < _chapterBlocks.Count; i++)
+        {
+            var blk = _chapterBlocks[i];
+            if (blk.Kind is EpubBlockKind.Heading1 or EpubBlockKind.Heading2 or EpubBlockKind.Heading3 &&
+                ExtractPlainText(blk).Contains(needle, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+
+        return -1;
     }
 
     private void LoadChapter(int index, bool goToLastPage)
@@ -472,7 +594,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     public void SetTocWidth(double width, bool persist)
     {
-        double clamped = Math.Clamp(width, 180, 500);
+        double maxW = _viewportWidth > 0 ? Math.Max(400, _viewportWidth + TocWidth - 200) : 1600;
+        double clamped = Math.Clamp(width, 160, maxW);
         TocWidth = clamped;
         _settings.EpubTocWidth = clamped;
         if (persist)
@@ -715,7 +838,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         {
             HudMessage = message;
             IsHudVisible = true;
-            _hudCts?.Cancel();
+            _ttsPauseDelayCts?.Cancel();
+        _ttsPauseDelayCts?.Dispose();
+        _ttsSleepTimer?.Stop();
+        _hudCts?.Cancel();
             _hudCts?.Dispose();
             _hudCts = new CancellationTokenSource();
             var ct = _hudCts.Token;
@@ -760,6 +886,9 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             _tts.SpeakCompleted -= OnTtsSpeakCompleted;
             _tts.Stop();
         }
+        _ttsPauseDelayCts?.Cancel();
+        _ttsPauseDelayCts?.Dispose();
+        _ttsSleepTimer?.Stop();
         _hudCts?.Cancel();
         _hudCts?.Dispose();
         _saveDebounceCts?.Cancel();
@@ -880,7 +1009,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             selectedText.Trim(),
             note.Trim());
         Highlights.Add(entry);
-        ContentUpdated?.Invoke();
+        if (!ShowHighlights)
+            ShowHighlights = true;
+        else
+            ContentUpdated?.Invoke();
         return entry;
     }
 
@@ -1079,6 +1211,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         }
 
         ContentUpdated?.Invoke();
+        if (!IsPaginatedMode && blockIndex >= 0)
+            ScrollToBlockRequested?.Invoke(blockIndex);
     }
 
     public static string ExtractPlainText(EpubContentBlock block)
@@ -1113,6 +1247,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
         if (IsTtsPlaying && !IsTtsPaused)
         {
+            CancelTtsPauseDelay();
             _tts.Pause();
             IsTtsPaused = true;
             return;
@@ -1132,6 +1267,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public void TtsStop()
     {
         _ttsAdvancePending = false;
+        CancelTtsPauseDelay();
+        _ttsSleepTimer?.Stop();
         _tts?.Stop();
         IsTtsPlaying = false;
         IsTtsPaused = false;
@@ -1170,12 +1307,14 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             case nameof(TtsRate): TtsRate = 0; break;
             case nameof(TtsVolume): TtsVolume = 100; break;
             case nameof(TtsPitch): TtsPitch = 0; break;
+            case nameof(TtsParagraphPauseMs): TtsParagraphPauseMs = 0; break;
         }
     }
 
     public void PauseTtsIfSpeaking()
     {
         if (_tts is not { IsSupported: true } || !IsTtsPlaying || IsTtsPaused) return;
+        CancelTtsPauseDelay();
         _tts.Pause();
         IsTtsPaused = true;
     }
@@ -1227,6 +1366,201 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             SpeakVisibleBlock(TtsActiveBlockIndex);
     }
 
+    partial void OnTtsLanguageFilterIndexChanged(int value)
+    {
+        if (value < 0 || value >= TtsLanguages.Count) return;
+        string code = TtsLanguages[value].Code;
+        if (!_suppressOptionSave)
+        {
+            _settings.TtsLanguageFilter = code;
+            _settingsRepo.Set(nameof(AppSettings.TtsLanguageFilter), code);
+        }
+        string? preferredId = TtsVoiceIndex >= 0 && TtsVoiceIndex < TtsVoices.Count
+            ? TtsVoices[TtsVoiceIndex].Id
+            : _settings.TtsVoiceName;
+        RebuildFilteredTtsVoices(preferredId);
+    }
+
+    partial void OnTtsAudioOutputIndexChanged(int value)
+    {
+        if (_suppressOptionSave || value < 0 || value >= TtsAudioOutputs.Count) return;
+        _settings.TtsAudioOutputId = TtsAudioOutputs[value].Id;
+        _settingsRepo.Set(nameof(AppSettings.TtsAudioOutputId), _settings.TtsAudioOutputId);
+        if (IsTtsPlaying && !IsTtsPaused && TtsActiveBlockIndex >= 0)
+            SpeakVisibleBlock(TtsActiveBlockIndex);
+    }
+
+    partial void OnTtsParagraphPauseMsChanged(int value)
+    {
+        if (_suppressOptionSave) return;
+        _settings.TtsParagraphPauseMs = Math.Clamp(value, 0, 1000);
+        _settingsRepo.Set(nameof(AppSettings.TtsParagraphPauseMs), _settings.TtsParagraphPauseMs);
+    }
+
+    partial void OnTtsAutoAdvanceChapterChanged(bool value)
+    {
+        if (_suppressOptionSave) return;
+        _settings.TtsAutoAdvanceChapter = value;
+        _settingsRepo.Set(nameof(AppSettings.TtsAutoAdvanceChapter), value);
+    }
+
+    partial void OnTtsHighlightParagraphChanged(bool value)
+    {
+        if (_suppressOptionSave) return;
+        _settings.TtsHighlightParagraph = value;
+        _settingsRepo.Set(nameof(AppSettings.TtsHighlightParagraph), value);
+        ContentUpdated?.Invoke();
+    }
+
+    partial void OnTtsAutoScrollChanged(bool value)
+    {
+        if (_suppressOptionSave) return;
+        _settings.TtsAutoScroll = value;
+        _settingsRepo.Set(nameof(AppSettings.TtsAutoScroll), value);
+    }
+
+    partial void OnTtsSleepTimerIndexChanged(int value)
+    {
+        ConfigureSleepTimer(restartIfPlaying: true);
+    }
+
+    private void RebuildTtsLanguages()
+    {
+        int prevIdx = TtsLanguageFilterIndex;
+        string? prevCode = prevIdx >= 0 && prevIdx < TtsLanguages.Count ? TtsLanguages[prevIdx].Code : null;
+
+        TtsLanguages.Clear();
+        TtsLanguages.Add(new TtsLanguageFilterChoice("", _loc["epub.ttsAllLanguages"]));
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var langs = new List<TtsLanguageFilterChoice>();
+        foreach (var v in _ttsAllVoices)
+        {
+            if (string.IsNullOrWhiteSpace(v.LanguageCode)) continue;
+            if (seen.Add(v.LanguageCode))
+            {
+                string label = string.IsNullOrWhiteSpace(v.LanguageName) ? v.LanguageCode : v.LanguageName;
+                langs.Add(new TtsLanguageFilterChoice(v.LanguageCode, label));
+            }
+        }
+        langs.Sort((a, b) => string.Compare(a.DisplayName, b.DisplayName, StringComparison.CurrentCultureIgnoreCase));
+        foreach (var l in langs)
+            TtsLanguages.Add(l);
+
+        if (prevCode is not null)
+        {
+            int idx = TtsLanguages.ToList().FindIndex(l => string.Equals(l.Code, prevCode, StringComparison.OrdinalIgnoreCase));
+            TtsLanguageFilterIndex = idx >= 0 ? idx : 0;
+        }
+    }
+
+    private void RebuildTtsAudioOutputs()
+    {
+        if (_tts is null) return;
+        int prevIdx = TtsAudioOutputIndex;
+        string? prevId = prevIdx >= 0 && prevIdx < TtsAudioOutputs.Count ? TtsAudioOutputs[prevIdx].Id : null;
+
+        TtsAudioOutputs.Clear();
+        TtsAudioOutputs.Add(new TtsAudioOutputChoice("", _loc["epub.ttsDefaultOutput"]));
+        foreach (var output in _tts.GetAudioOutputs())
+            TtsAudioOutputs.Add(output);
+
+        if (prevId is not null)
+        {
+            int idx = TtsAudioOutputs.ToList().FindIndex(a => string.Equals(a.Id, prevId, StringComparison.OrdinalIgnoreCase));
+            TtsAudioOutputIndex = idx >= 0 ? idx : 0;
+        }
+    }
+
+    private void RebuildTtsSleepTimers()
+    {
+        int prevIdx = TtsSleepTimerIndex;
+        TtsSleepTimers.Clear();
+        TtsSleepTimers.Add(new TtsSleepTimerChoice(0, _loc["epub.ttsSleepOff"]));
+        foreach (int mins in new[] { 15, 30, 60, 90, 120, 180, 240 })
+            TtsSleepTimers.Add(new TtsSleepTimerChoice(mins, string.Format(_loc["epub.ttsSleepMinutes"], mins)));
+        TtsSleepTimers.Add(new TtsSleepTimerChoice(-1, _loc["epub.ttsSleepEndChapter"]));
+        TtsSleepTimerIndex = Math.Clamp(prevIdx, 0, TtsSleepTimers.Count - 1);
+    }
+
+    private void RebuildFilteredTtsVoices(string? preferredVoiceId)
+    {
+        string filterCode = TtsLanguageFilterIndex >= 0 && TtsLanguageFilterIndex < TtsLanguages.Count
+            ? TtsLanguages[TtsLanguageFilterIndex].Code
+            : "";
+
+        bool prevSuppress = _suppressOptionSave;
+        _suppressOptionSave = true;
+        try
+        {
+            TtsVoices.Clear();
+            foreach (var v in _ttsAllVoices)
+            {
+                if (string.IsNullOrEmpty(filterCode) ||
+                    string.Equals(v.LanguageCode, filterCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    TtsVoices.Add(v);
+                }
+            }
+
+            if (TtsVoices.Count > 0)
+            {
+                int idx = !string.IsNullOrWhiteSpace(preferredVoiceId)
+                    ? TtsVoices.ToList().FindIndex(v => string.Equals(v.Id, preferredVoiceId, StringComparison.OrdinalIgnoreCase))
+                    : -1;
+                TtsVoiceIndex = idx >= 0 ? idx : 0;
+            }
+            else
+            {
+                TtsVoiceIndex = -1;
+            }
+        }
+        finally
+        {
+            _suppressOptionSave = prevSuppress;
+        }
+    }
+
+    private int GetSelectedSleepMinutes()
+    {
+        return TtsSleepTimerIndex >= 0 && TtsSleepTimerIndex < TtsSleepTimers.Count
+            ? TtsSleepTimers[TtsSleepTimerIndex].Minutes
+            : 0;
+    }
+
+    private void ConfigureSleepTimer(bool restartIfPlaying)
+    {
+        _ttsSleepTimer?.Stop();
+        int mins = GetSelectedSleepMinutes();
+        if (mins <= 0 || (!IsTtsPlaying && !restartIfPlaying))
+            return;
+        if (!IsTtsPlaying)
+            return;
+
+        _ttsSleepTimer ??= new DispatcherTimer();
+        _ttsSleepTimer.Tick -= OnSleepTimerTick;
+        _ttsSleepTimer.Tick += OnSleepTimerTick;
+        _ttsSleepTimer.Interval = TimeSpan.FromMinutes(mins);
+        _ttsSleepTimer.Start();
+    }
+
+    private void OnSleepTimerTick(object? sender, EventArgs e)
+    {
+        _ttsSleepTimer?.Stop();
+        if (_disposed || !IsTtsPlaying) return;
+        TtsSleepTimerIndex = 0;
+        TtsStop();
+        ShowHud(_loc["epub.ttsSleepEnded"], force: true);
+    }
+
+    private void CancelTtsPauseDelay()
+    {
+        if (_ttsPauseDelayCts is null) return;
+        try { _ttsPauseDelayCts.Cancel(); } catch { }
+        try { _ttsPauseDelayCts.Dispose(); } catch { }
+        _ttsPauseDelayCts = null;
+    }
+
     private void StartSpeakingFromBlock(int startIndex)
     {
         for (int i = Math.Max(0, startIndex); i < VisibleBlocks.Count; i++)
@@ -1241,6 +1575,24 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         // Si no hay más bloques en esta página/capítulo, avanzar al siguiente
         bool hasNextPage = IsPaginatedMode && CurrentPageInChapter + 1 < TotalPagesInChapter;
         bool hasNextChapter = CurrentChapterIndex + 1 < TotalChapters;
+
+        if (!hasNextPage)
+        {
+            int sleepMins = GetSelectedSleepMinutes();
+            if (sleepMins == -1)
+            {
+                TtsSleepTimerIndex = 0;
+                TtsStop();
+                ShowHud(_loc["epub.ttsSleepEnded"], force: true);
+                return;
+            }
+            if (!TtsAutoAdvanceChapter)
+            {
+                TtsStop();
+                return;
+            }
+        }
+
         if (hasNextPage || hasNextChapter)
         {
             _isTtsAdvancing = true;
@@ -1274,23 +1626,49 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         string? voiceId = TtsVoiceIndex >= 0 && TtsVoiceIndex < TtsVoices.Count
             ? TtsVoices[TtsVoiceIndex].Id
             : null;
+        string? audioOutputId = TtsAudioOutputIndex >= 0 && TtsAudioOutputIndex < TtsAudioOutputs.Count
+            ? TtsAudioOutputs[TtsAudioOutputIndex].Id
+            : null;
 
+        CancelTtsPauseDelay();
         _ttsAdvancePending = false;
+        bool wasPlaying = IsTtsPlaying;
         TtsActiveBlockIndex = visibleIndex;
         IsTtsPlaying = true;
         IsTtsPaused = false;
+        if (!wasPlaying)
+            ConfigureSleepTimer(restartIfPlaying: true);
         ContentUpdated?.Invoke();
 
-        _tts.Speak(text, voiceId, TtsRate, TtsVolume, TtsPitch);
+        _tts.Speak(text, voiceId, TtsRate, TtsVolume, TtsPitch, audioOutputId);
         _ttsAdvancePending = true;
     }
 
     private void OnTtsSpeakCompleted(object? sender, EventArgs e)
     {
-        Dispatcher.UIThread.Post(() =>
+        Dispatcher.UIThread.Post(async () =>
         {
-            if (_disposed || !IsTtsPlaying || !_ttsAdvancePending) return;
+            if (_disposed || !IsTtsPlaying || IsTtsPaused || !_ttsAdvancePending) return;
             _ttsAdvancePending = false;
+
+            int pauseMs = Math.Clamp(TtsParagraphPauseMs, 0, 1000);
+            if (pauseMs > 0)
+            {
+                CancelTtsPauseDelay();
+                _ttsPauseDelayCts = new CancellationTokenSource();
+                var token = _ttsPauseDelayCts.Token;
+                try
+                {
+                    await Task.Delay(pauseMs, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                if (_disposed || !IsTtsPlaying || IsTtsPaused || token.IsCancellationRequested)
+                    return;
+            }
+
             StartSpeakingFromBlock(TtsActiveBlockIndex + 1);
         });
     }

@@ -80,6 +80,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private int _endOfComicActionIndex; // 0=ask, 1=auto, 2=none
     [ObservableProperty] private int _precachePages = 30;
     [ObservableProperty] private bool _enableThumbnailCache = true;
+    [ObservableProperty] private bool _showThumbFolders;
     [ObservableProperty] private int _thumbnailCacheMinPages = 30;
 
     [ObservableProperty] private int _languageIndex;
@@ -152,6 +153,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public bool IsComicSubEffects => SelectedComicSubTabIndex == 2;
     public bool IsComicSubMagnifier => SelectedComicSubTabIndex == 3;
     public bool IsComicSubConvert => SelectedComicSubTabIndex == 4;
+    public bool IsComicSubThumbnails => SelectedComicSubTabIndex == 5;
 
     public bool IsEpubSubReading => SelectedEpubSubTabIndex == 0;
     public bool IsEpubSubPage => SelectedEpubSubTabIndex == 1;
@@ -159,6 +161,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public event Action<string>? ThemeChanged;
     public event Action<int>? LibraryCardScaleChanged;
     public event Action? NightFilterChanged;
+    public event Action? ShowThumbFoldersChanged;
     public event Action? ThumbLayoutChanged;
     public event Action? ReaderSettingsChanged;
 
@@ -234,6 +237,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         EndOfComicActionIndex = (int)_settings.EndOfComicAction;
         PrecachePages = _settings.PrecachePages;
         EnableThumbnailCache = _settings.EnableThumbnailCache;
+        ShowThumbFolders = _settings.ShowThumbFolders;
         ThumbnailCacheMinPages = _settings.ThumbnailCacheMinPages;
 
         ThumbSizeIndex = (int)_settings.ThumbSize;
@@ -354,12 +358,13 @@ public sealed partial class SettingsViewModel : ViewModelBase
     {
         if (int.TryParse(tabIdx, out int idx))
         {
-            SelectedComicSubTabIndex = Math.Clamp(idx, 0, 4);
+            SelectedComicSubTabIndex = Math.Clamp(idx, 0, 5);
             OnPropertyChanged(nameof(IsComicSubReading));
             OnPropertyChanged(nameof(IsComicSubPreload));
             OnPropertyChanged(nameof(IsComicSubEffects));
             OnPropertyChanged(nameof(IsComicSubMagnifier));
             OnPropertyChanged(nameof(IsComicSubConvert));
+            OnPropertyChanged(nameof(IsComicSubThumbnails));
         }
     }
 
@@ -573,6 +578,15 @@ public sealed partial class SettingsViewModel : ViewModelBase
         if (_suppressSave) return;
         _settings.EnableThumbnailCache = value;
         _settingsRepo.Set(nameof(AppSettings.EnableThumbnailCache), value);
+    }
+
+    partial void OnShowThumbFoldersChanged(bool value)
+    {
+        if (_suppressSave) return;
+        _settings.ShowThumbFolders = value;
+        _settingsRepo.Set(nameof(AppSettings.ShowThumbFolders), value);
+        _activeReader?.RefreshThumbFolderVisibility();
+        ShowThumbFoldersChanged?.Invoke();
     }
 
     partial void OnThumbnailCacheMinPagesChanged(int value)

@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private double _lastNormalWidth;
     private double _lastNormalHeight;
     private bool _hasNormalBounds;
+    private readonly Dictionary<EpubReaderViewModel, EpubReaderView> _epubViews = new();
 
     public MainWindow()
     {
@@ -123,7 +124,51 @@ public partial class MainWindow : Window
             {
                 Dispatcher.UIThread.Post(() => MissingRemoveYesBtn.Focus(), DispatcherPriority.Input);
             }
+            else if (e.PropertyName is nameof(MainWindowViewModel.ActiveTab) or nameof(MainWindowViewModel.IsEpubActive))
+            {
+                SyncActiveEpubView();
+            }
         };
+
+        _vm.Tabs.CollectionChanged += (_, _) => SyncActiveEpubView();
+        SyncActiveEpubView();
+    }
+
+    private void SyncActiveEpubView()
+    {
+        if (_vm is null || EpubViewsHost is null) return;
+
+        var liveEpubs = new HashSet<EpubReaderViewModel>();
+        foreach (var tab in _vm.Tabs)
+        {
+            if (tab.EpubReader is not null)
+                liveEpubs.Add(tab.EpubReader);
+        }
+
+        foreach (var stale in _epubViews.Keys.Where(k => !liveEpubs.Contains(k)).ToList())
+        {
+            var view = _epubViews[stale];
+            view.DataContext = null;
+            EpubViewsHost.Children.Remove(view);
+            _epubViews.Remove(stale);
+        }
+
+        var active = _vm.ActiveTab?.EpubReader;
+        if (active is not null && !_epubViews.ContainsKey(active))
+        {
+            var view = new EpubReaderView { DataContext = active };
+            _epubViews[active] = view;
+            EpubViewsHost.Children.Add(view);
+        }
+
+        foreach (var kv in _epubViews)
+            kv.Value.IsVisible = ReferenceEquals(kv.Key, active);
+    }
+
+    private EpubReaderView? GetActiveEpubReaderView()
+    {
+        var active = _vm?.ActiveTab?.EpubReader;
+        return active is not null && _epubViews.TryGetValue(active, out var view) ? view : null;
     }
 
     private void TrackNormalBounds()
@@ -368,7 +413,7 @@ public partial class MainWindow : Window
         }
         if (ctrl && (e.Key == Key.C || e.Key == Key.Insert) && _vm.IsEpubActive)
         {
-            if (this.FindDescendantOfType<EpubReaderView>() is { } ev)
+            if (GetActiveEpubReaderView() is { } ev)
                 _ = ev.TryCopySelectedTextAsync();
             e.Handled = true;
             return;
@@ -487,7 +532,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_vm.IsEpubActive && this.FindDescendantOfType<EpubReaderView>() is { IsNoteModalOpen: true } evNote)
+        if (_vm.IsEpubActive && GetActiveEpubReaderView() is { IsNoteModalOpen: true } evNote)
         {
             if (e.Key == Key.Escape)
             {

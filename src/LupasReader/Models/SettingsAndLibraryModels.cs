@@ -56,6 +56,7 @@ public sealed class AppSettings
 
     public int PrecachePages { get; set; } = 30;
     public bool EnableThumbnailCache { get; set; } = true;
+    public bool ShowThumbFolders { get; set; } = false;
     public int ThumbnailCacheMinPages { get; set; } = 30;
     public ThumbSizePreset ThumbSize { get; set; } = ThumbSizePreset.Normal;
     public double ThumbPanelWidth { get; set; } = 220;
@@ -100,9 +101,15 @@ public sealed class AppSettings
     public bool EpubShowHighlights { get; set; } = true;
 
     public string TtsVoiceName { get; set; } = "";
+    public string TtsLanguageFilter { get; set; } = "";
+    public string TtsAudioOutputId { get; set; } = "";
     public int TtsRate { get; set; } = 0;
     public int TtsVolume { get; set; } = 100;
     public int TtsPitch { get; set; } = 0;
+    public int TtsParagraphPauseMs { get; set; } = 0;
+    public bool TtsAutoAdvanceChapter { get; set; } = true;
+    public bool TtsHighlightParagraph { get; set; } = true;
+    public bool TtsAutoScroll { get; set; } = true;
 }
 
 public sealed class LibraryEntry

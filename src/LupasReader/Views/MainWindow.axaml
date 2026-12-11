@@ -95,9 +95,7 @@
         <Panel IsVisible="{Binding IsReaderActive}">
           <v:ReaderView DataContext="{Binding ActiveTab.Reader}" />
         </Panel>
-        <Panel IsVisible="{Binding IsEpubActive}">
-          <v:EpubReaderView DataContext="{Binding ActiveTab.EpubReader}" />
-        </Panel>
+        <Panel x:Name="EpubViewsHost" IsVisible="{Binding IsEpubActive}" />
       </Panel>
     </Grid>
 
