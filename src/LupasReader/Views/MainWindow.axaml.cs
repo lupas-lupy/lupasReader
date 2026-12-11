@@ -21,6 +21,16 @@ public partial class MainWindow : Window
     private double _lastNormalHeight;
     private bool _hasNormalBounds;
     private readonly Dictionary<EpubReaderViewModel, EpubReaderView> _epubViews = new();
+    private readonly Avalonia.Media.TranslateTransform _batchProgressTransform = new(24, 60);
+    private bool _isDraggingBatchProgress;
+    private Point _batchDragStartPointer;
+    private Point _batchDragStartOffset;
+    private bool _isResizingBatchProgress;
+    private bool _batchResizeHoriz;
+    private bool _batchResizeVert;
+    private Point _batchResizeStartPos;
+    private double _batchResizeStartWidth;
+    private double _batchResizeStartHeight;
 
     public MainWindow()
     {
@@ -30,6 +40,7 @@ public partial class MainWindow : Window
     public MainWindow(MainWindowViewModel vm, AppSettings settings)
     {
         InitializeComponent();
+        BatchProgressPanel.RenderTransform = _batchProgressTransform;
         _vm = vm;
         _settings = settings;
         DataContext = vm;
@@ -64,8 +75,26 @@ public partial class MainWindow : Window
         _vm.RequestOpenFilePathAsync = PickComicFileAsync;
         _vm.RequestOpenFolderPathAsync = PickComicFolderAsync;
         _vm.ExportVm.RequestSaveFilePathAsync = PickSaveCbzFileAsync;
-        _vm.SettingsVm.RequestPickExportFolderAsync = PickExportFolderAsync;
+        _vm.SettingsVm.RequestPickExportFolderAsync = () => PickExportFolderAsync();
         _vm.SettingsVm.RequestPickLogFileAsync = PickLogFileAsync;
+        _vm.BatchExportVm.RequestPickFilesAsync = PickMultipleComicFilesAsync;
+        _vm.BatchExportVm.RequestPickFolderAsync = PickComicFolderAsync;
+        _vm.BatchExportVm.RequestPickOutputFolderAsync = current => PickExportFolderAsync(current);
+
+        _vm.BatchExportVm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(BatchExportViewModel.IsProgressModalOpen) && _vm.BatchExportVm.IsProgressModalOpen)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    double rootW = Bounds.Width > 0 ? Bounds.Width : 900;
+                    double rootH = Bounds.Height > 0 ? Bounds.Height : 600;
+                    double panelW = BatchProgressPanel.Bounds.Width > 0 ? BatchProgressPanel.Bounds.Width : 430;
+                    double panelH = BatchProgressPanel.Bounds.Height > 0 ? BatchProgressPanel.Bounds.Height : 200;
+                    SetClampedBatchProgressPosition((rootW - panelW) / 2.0, (rootH - panelH) / 2.0);
+                }, DispatcherPriority.Loaded);
+            }
+        };
 
         _vm.MinimizeRequested += () => WindowState = WindowState.Minimized;
         _vm.MaximizeRestoreRequested += ToggleMaximizeRestore;
@@ -230,6 +259,25 @@ public partial class MainWindow : Window
         return files.Count > 0 ? files[0].TryGetLocalPath() : null;
     }
 
+    private async Task<IReadOnlyList<string>> PickMultipleComicFilesAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = _vm.Loc["batch.addFiles"],
+            AllowMultiple = true,
+            FileTypeFilter =
+            [
+                new FilePickerFileType(_vm.Loc["dialog.filterComics"])
+                {
+                    Patterns = ["*.cbz", "*.cbr", "*.cb7", "*.cbt", "*.zip", "*.rar", "*.7z", "*.tar", "*.pdf"]
+                },
+                FilePickerFileTypes.All
+            ]
+        });
+
+        return files.Select(f => f.TryGetLocalPath()).Where(p => !string.IsNullOrWhiteSpace(p)).Cast<string>().ToList();
+    }
+
     private async Task<string?> PickComicFolderAsync()
     {
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
@@ -265,12 +313,20 @@ public partial class MainWindow : Window
         return file?.TryGetLocalPath();
     }
 
-    private async Task<string?> PickExportFolderAsync()
+    private async Task<string?> PickExportFolderAsync(string? initialPath = null)
     {
+        string targetDir = !string.IsNullOrWhiteSpace(initialPath) && Directory.Exists(initialPath)
+            ? initialPath
+            : Environment.CurrentDirectory;
+        IStorageFolder? startFolder = null;
+        try { startFolder = await StorageProvider.TryGetFolderFromPathAsync(targetDir); }
+        catch { }
+
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
             Title = _vm.Loc["settings.exportDestFolder"],
-            AllowMultiple = false
+            AllowMultiple = false,
+            SuggestedStartLocation = startFolder
         });
         return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
     }
@@ -342,6 +398,11 @@ public partial class MainWindow : Window
 
     private void OnDragOver(object? sender, DragEventArgs e)
     {
+        if (_vm.BatchExportVm.IsOpen)
+        {
+            e.DragEffects = DragDropEffects.None;
+            return;
+        }
         if (!e.Data.Contains(DataFormats.Files))
         {
             e.DragEffects = DragDropEffects.None;
@@ -352,6 +413,7 @@ public partial class MainWindow : Window
 
     private async void OnDrop(object? sender, DragEventArgs e)
     {
+        if (_vm.BatchExportVm.IsOpen) return;
         if (!e.Data.Contains(DataFormats.Files)) return;
         var files = e.Data.GetFiles();
         if (files is null) return;
@@ -365,6 +427,13 @@ public partial class MainWindow : Window
                 await _vm.OpenComicAsync(localPath, openInNewTabIfReading: true);
             }
         }
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == OffScreenMarginProperty && RootPanel is not null)
+            RootPanel.Margin = OffScreenMargin;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -541,6 +610,48 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_vm.BatchExportVm.IsOpen)
+        {
+            if (e.Key == Key.Escape)
+            {
+                if (_vm.BatchExportVm.IsEffectsOpen)
+                {
+                    if (_vm.BatchExportVm.Effects.IsSavePresetOpen)
+                        _vm.BatchExportVm.Effects.CancelSavePresetCommand.Execute(null);
+                    else
+                        _vm.BatchExportVm.IsEffectsOpen = false;
+                }
+                else if (_vm.BatchExportVm.IsExportOptionsOpen)
+                    _vm.BatchExportVm.IsExportOptionsOpen = false;
+                else if (_vm.BatchExportVm.IsRecursivePromptOpen)
+                    _vm.BatchExportVm.CancelRecursiveFoldersCommand.Execute(null);
+                else if (_vm.BatchExportVm.IsDeleteConfirmOpen)
+                    _vm.BatchExportVm.CancelDeleteConfirmCommand.Execute(null);
+                else if (!_vm.BatchExportVm.IsConverting)
+                    _vm.BatchExportVm.IsOpen = false;
+                e.Handled = true;
+                return;
+            }
+            if (FocusManager?.GetFocusedElement() is TextBox)
+                return;
+            e.Handled = true;
+            return;
+        }
+
+        if (_vm.IsReaderActive && _vm.ActiveTab?.Reader is { IsEffectsOpen: true, Effects.IsSavePresetOpen: true } rPreset)
+        {
+            if (e.Key == Key.Escape)
+            {
+                rPreset.Effects.CancelSavePresetCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+            if (FocusManager?.GetFocusedElement() is TextBox)
+                return;
+            e.Handled = true;
+            return;
+        }
+
         if (_vm.IsReaderActive && _vm.ActiveTab?.Reader is { IsBookmarkDialogOpen: true } rBm)
         {
             if (e.Key == Key.Escape)
@@ -644,8 +755,54 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 break;
 
-            case Key.Right:
+            case Key.Down:
+            case Key.Up:
+                if (reader is { IsWebtoonMode: true })
+                {
+                    this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonBy(e.Key == Key.Down ? 180.0 : -180.0);
+                    e.Handled = true;
+                }
+                break;
+
             case Key.PageDown:
+                if (reader is { IsWebtoonMode: true })
+                {
+                    this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonByFraction(1);
+                    e.Handled = true;
+                }
+                else if (reader is not null)
+                {
+                    if (reader.MangaMode) reader.PrevPage();
+                    else reader.NextPage();
+                    e.Handled = true;
+                }
+                else if (epub is not null)
+                {
+                    epub.NextStep();
+                    e.Handled = true;
+                }
+                break;
+
+            case Key.PageUp:
+                if (reader is { IsWebtoonMode: true })
+                {
+                    this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonByFraction(-1);
+                    e.Handled = true;
+                }
+                else if (reader is not null)
+                {
+                    if (reader.MangaMode) reader.NextPage();
+                    else reader.PrevPage();
+                    e.Handled = true;
+                }
+                else if (epub is not null)
+                {
+                    epub.PrevStep();
+                    e.Handled = true;
+                }
+                break;
+
+            case Key.Right:
             case Key.Space:
                 if (reader is not null)
                 {
@@ -661,7 +818,6 @@ public partial class MainWindow : Window
                 break;
 
             case Key.Left:
-            case Key.PageUp:
             case Key.Back:
                 if (reader is not null)
                 {
@@ -677,12 +833,24 @@ public partial class MainWindow : Window
                 break;
 
             case Key.Home:
-                if (reader is not null) { reader.FirstPage(); e.Handled = true; }
+                if (reader is { IsWebtoonMode: true })
+                {
+                    reader.FirstPage();
+                    this.FindDescendantOfType<ReaderView>()?.ScrollWebtoonToEdge(toEnd: false);
+                    e.Handled = true;
+                }
+                else if (reader is not null) { reader.FirstPage(); e.Handled = true; }
                 else if (epub is not null) { epub.FirstChapter(); e.Handled = true; }
                 break;
 
             case Key.End:
-                if (reader is not null) { reader.LastPage(); e.Handled = true; }
+                if (reader is { IsWebtoonMode: true })
+                {
+                    reader.LastPage();
+                    this.FindDescendantOfType<ReaderView>()?.ScrollWebtoonToEdge(toEnd: true);
+                    e.Handled = true;
+                }
+                else if (reader is not null) { reader.LastPage(); e.Handled = true; }
                 else if (epub is not null) { epub.LastChapter(); e.Handled = true; }
                 break;
 
@@ -782,6 +950,85 @@ public partial class MainWindow : Window
                 }
                 break;
         }
+    }
+
+    private void BatchProgressHeader_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        _isDraggingBatchProgress = true;
+        _batchDragStartPointer = e.GetPosition(this);
+        _batchDragStartOffset = new Point(_batchProgressTransform.X, _batchProgressTransform.Y);
+        e.Pointer.Capture(sender as IInputElement);
+        e.Handled = true;
+    }
+
+    private void BatchProgressHeader_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isDraggingBatchProgress) return;
+        var pos = e.GetPosition(this);
+        SetClampedBatchProgressPosition(
+            _batchDragStartOffset.X + (pos.X - _batchDragStartPointer.X),
+            _batchDragStartOffset.Y + (pos.Y - _batchDragStartPointer.Y));
+    }
+
+    private void BatchProgressHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isDraggingBatchProgress) return;
+        _isDraggingBatchProgress = false;
+        e.Pointer.Capture(null);
+    }
+
+    private void BatchProgressResize_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        string mode = (sender as Control)?.Tag as string ?? "H";
+        _batchResizeHoriz = mode.Contains('H');
+        _batchResizeVert = mode.Contains('V');
+        _isResizingBatchProgress = true;
+        _batchResizeStartPos = e.GetPosition(this);
+        _batchResizeStartWidth = BatchProgressPanel.Bounds.Width > 0 ? BatchProgressPanel.Bounds.Width : 460;
+        _batchResizeStartHeight = BatchProgressPanel.Bounds.Height > 0 ? BatchProgressPanel.Bounds.Height : 320;
+        e.Pointer.Capture(sender as IInputElement);
+        e.Handled = true;
+    }
+
+    private void BatchProgressResize_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isResizingBatchProgress) return;
+        var pos = e.GetPosition(this);
+        if (_batchResizeHoriz)
+        {
+            double deltaX = pos.X - _batchResizeStartPos.X;
+            double rootW = Bounds.Width > 0 ? Bounds.Width : 900;
+            double maxW = Math.Max(430, rootW - _batchProgressTransform.X - 12);
+            BatchProgressPanel.Width = Math.Clamp(_batchResizeStartWidth + deltaX, 430, maxW);
+        }
+        if (_batchResizeVert)
+        {
+            double deltaY = pos.Y - _batchResizeStartPos.Y;
+            double rootH = Bounds.Height > 0 ? Bounds.Height : 600;
+            double maxH = Math.Max(300, rootH - _batchProgressTransform.Y - 12);
+            BatchProgressPanel.Height = Math.Clamp(_batchResizeStartHeight + deltaY, 300, maxH);
+        }
+    }
+
+    private void BatchProgressResize_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isResizingBatchProgress) return;
+        _isResizingBatchProgress = false;
+        e.Pointer.Capture(null);
+    }
+
+    private void SetClampedBatchProgressPosition(double x, double y)
+    {
+        const double margin = 12;
+        double rootW = Bounds.Width > 0 ? Bounds.Width : 900;
+        double rootH = Bounds.Height > 0 ? Bounds.Height : 600;
+        double panelW = BatchProgressPanel.Bounds.Width > 0 ? BatchProgressPanel.Bounds.Width : 430;
+        double panelH = BatchProgressPanel.Bounds.Height > 0 ? BatchProgressPanel.Bounds.Height : 200;
+
+        _batchProgressTransform.X = Math.Clamp(x, margin, Math.Max(margin, rootW - panelW - margin));
+        _batchProgressTransform.Y = Math.Clamp(y, margin, Math.Max(margin, rootH - panelH - margin));
     }
 
     protected override void OnKeyUp(KeyEventArgs e)

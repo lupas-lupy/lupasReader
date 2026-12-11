@@ -4,6 +4,38 @@ Registro cronológico de funcionalidades, mejoras y correcciones realizadas en e
 
 ---
 
+## 2026-12-11 — Scroll suave en Webtoon, formato JPG en exportación y mejoras en conversión por lotes
+
+- **Modo Webtoon (scroll suave, zoom y teclado)**:
+  - Desplazamiento continuo sincronizado con la tasa de refresco del monitor (VSync) mediante `TopLevel.RequestAnimationFrame`.
+  - Navegación con las teclas de cursor **`↑` / `↓`** para desplazamiento suave, **`RePág` / `AvPág`** para avanzar o retroceder **`2/3`** de la altura de la página en curso y **`Inicio` / `Fin`** para saltar a la primera o última página.
+  - **Zoom manual en Webtoon**: escalado mediante `LayoutTransformControl` (`+`, `−`, `0`, botones de la barra y `Ctrl + Rueda`), con barra de desplazamiento horizontal automática al ampliar y conservación independiente del nivel de zoom al alternar entre página simple/doble y modo Webtoon.
+  - Actualizada la pestaña de *Navegación* y *Vista y Zoom* (incluyendo doble clic para zoom `2×`) en la ventana de **Ayuda y atajos**.
+- **Formato JPG en exportación a CBZ**:
+  - Añadida la opción **JPG** (junto a WebP y PNG) tanto en la exportación individual como en la conversión múltiple y en los ajustes por defecto.
+- **Conversión múltiple a CBZ**:
+  - La ventana de progreso se abre centrada sobre la aplicación, admite **redimensionado horizontal y vertical** e incluye un **registro multilínea** seleccionable y copiable con el resultado de cada archivo (convertido, omitido o error).
+  - Vaciado automático de la cola al finalizar sin errores, validación/creación de la carpeta de destino al iniciar y selector de carpeta inicializado en la ruta escrita en el campo.
+  - Corregido el recálculo de estado de archivos existentes y la etiqueta *"Carpeta de destino"* en el diálogo de lote.
+- **Acerca de**:
+  - Añadido enlace web pulsable (`https://reader.lupasfreeware.org/`) debajo del nombre de la aplicación en *Ajustes → Acerca de*.
+
+---
+
+## 2026-12-11 — Presets de efectos, conversión múltiple a CBZ y conservación de `ComicInfo.xml`
+
+- **Presets de efectos**:
+  - Nueva tabla `EffectPresets` en SQLite y componente reutilizable `ComicEffectsPanel` compartido entre el visor de cómic y la conversión múltiple.
+  - Añadido selector **Cargar Preset** (1ª opción) y botón **Guardar Preset** (2ª opción, además de eliminar preset) para guardar y reutilizar combinaciones completas de filtros de imagen.
+- **Conversión múltiple a CBZ (por lotes)**:
+  - Nuevo botón `📦` en la barra de la **Biblioteca** que abre la ventana modal de cola de conversión.
+  - Soporte exclusivo de **Drag & Drop** de múltiples archivos (cómics y PDF) y carpetas desde el Explorador (preguntando si incluir subcarpetas de forma recursiva y mostrando rutas relativas a la carpeta arrastrada), además de botones para añadir archivos, añadir carpeta y vaciar cola.
+  - Configuración compartida de **Efectos** (con presets y resumen de filtros activos), **Opciones de exportación** (WebP/PNG, calidad, escalado e hilos), carpeta de destino y sufijo cargados desde Ajustes, mantenimiento opcional de estructura de carpetas (activado por defecto), gestión de archivos existentes (*Omitir* / *Sobrescribir*) y opción de eliminar el original tras convertir con éxito (liberando el archivo antes de borrar y usando temporal si origen y destino coinciden).
+  - **Progreso en segundo plano**: al pulsar *Convertir*, la ventana de configuración se cierra y muestra un panel flotante no modal, centrado inicialmente y movible, con barra de progreso global, barra del cómic actual y cancelación segura para poder seguir leyendo mientras convierte.
+- **Conservación de `ComicInfo.xml`**: las exportaciones y conversiones a CBZ ahora copian también `ComicInfo.xml` cuando está presente en el cómic origen (carpetas, ZIP/CBZ, RAR/CBR, 7z/CB7 y TAR/CBT).
+
+---
+
 ## 2026-12-11 — Mejoras en lectura de cómics, documentación y página web
 
 ### Visor de Cómics

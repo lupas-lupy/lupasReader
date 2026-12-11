@@ -268,11 +268,14 @@ public sealed class ImageProcessingService
                 current = sharpened;
             }
 
-            // 7. Codificación de salida (WebP o PNG)
+            // 7. Codificación de salida (WebP, PNG o JPG)
             int quality = Math.Clamp(options.Quality, 1, 100);
-            var outFormat = string.Equals(options.Format, "png", StringComparison.OrdinalIgnoreCase)
-                ? SKEncodedImageFormat.Png
-                : SKEncodedImageFormat.Webp;
+            var outFormat = options.Format.ToLowerInvariant() switch
+            {
+                "png" => SKEncodedImageFormat.Png,
+                "jpg" or "jpeg" => SKEncodedImageFormat.Jpeg,
+                _ => SKEncodedImageFormat.Webp
+            };
 
             using var image = SKImage.FromBitmap(current);
             using var data = image.Encode(outFormat, quality);

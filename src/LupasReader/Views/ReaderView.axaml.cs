@@ -25,9 +25,12 @@ public partial class ReaderView : UserControl
     private readonly DispatcherTimer _topHideTimer;
     private readonly DispatcherTimer _bottomHideTimer;
     private readonly DispatcherTimer _cursorHideTimer;
-    private readonly DispatcherTimer _smoothScrollTimer;
     private double _targetWebtoonOffsetY;
     private bool _hasSmoothWebtoonTarget;
+    private bool _smoothFramePending;
+    private TimeSpan _lastSmoothFrameTime;
+    private bool _isSyncingWebtoonPage;
+    private int _webtoonSyncSeq;
 
     public event Action? NightToggleRequested;
 
@@ -83,29 +86,34 @@ public partial class ReaderView : UserControl
                 Cursor = new Cursor(StandardCursorType.None);
         };
 
-        _smoothScrollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-        _smoothScrollTimer.Tick += OnSmoothScrollTick;
-
         AddHandler(PointerMovedEvent, OnRootPointerMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
         PointerExited += OnRootPointerExited;
         CanvasControl.AddHandler(PointerPressedEvent, (_, _) => CanvasControl.Focus(), RoutingStrategies.Tunnel);
         CanvasControl.DoubleTapped += CanvasControl_DoubleTapped;
         WebtoonScroll.AddHandler(PointerWheelChangedEvent, WebtoonScroll_PointerWheelChanged, RoutingStrategies.Tunnel);
+        WebtoonScroll.SizeChanged += (_, _) => UpdateWebtoonBaseWidth();
     }
 
     protected override void OnDataContextChanged(EventArgs e)
     {
         if (_vm is not null)
+        {
             _vm.PropertyChanged -= OnVmPropertyChanged;
+            _vm.WebtoonPageJumpRequested -= ScrollWebtoonToPage;
+        }
 
         base.OnDataContextChanged(e);
         _vm = DataContext as ReaderViewModel;
 
         if (_vm is not null)
+        {
             _vm.PropertyChanged += OnVmPropertyChanged;
+            _vm.WebtoonPageJumpRequested += ScrollWebtoonToPage;
+        }
 
         ApplyBarsLayoutMode();
         ApplyThumbsCursor();
+        UpdateWebtoonBaseWidth();
     }
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -124,6 +132,10 @@ public partial class ReaderView : UserControl
                 Dispatcher.UIThread.Post(() => BookmarkInputBox.Focus(), DispatcherPriority.Input);
             else
                 Dispatcher.UIThread.Post(() => CanvasControl.Focus(), DispatcherPriority.Input);
+        }
+        else if (e.PropertyName == nameof(ReaderViewModel.IsWebtoonMode) && _vm is { IsWebtoonMode: true })
+        {
+            ScrollWebtoonToPage(_vm.CurrentIndex);
         }
         else if (e.PropertyName == nameof(ReaderViewModel.IsFullscreen))
         {
@@ -223,42 +235,173 @@ public partial class ReaderView : UserControl
         }
     }
 
-    private void WebtoonScroll_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    private void UpdateWebtoonBaseWidth()
+    {
+        double vw = WebtoonScroll.Viewport.Width > 0
+            ? WebtoonScroll.Viewport.Width
+            : WebtoonScroll.Bounds.Width;
+        if (vw > 32)
+            WebtoonItems.MaxWidth = Math.Min(1100.0, vw - 16.0);
+    }
+
+    public void ScrollWebtoonToPage(int pageIndex)
     {
         if (_vm is null || !_vm.IsWebtoonMode) return;
-        if (e.KeyModifiers.HasFlag(KeyModifiers.Control)) return;
+        int targetIndex = Math.Clamp(pageIndex, 0, Math.Max(0, _vm.TotalPages - 1));
+        int seq = ++_webtoonSyncSeq;
+        _isSyncingWebtoonPage = true;
+        _hasSmoothWebtoonTarget = false;
+        _lastSmoothFrameTime = default;
+        _vm.EnsureWebtoonRangeLoaded(Math.Max(0, targetIndex - 1), ahead: 3);
 
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (seq != _webtoonSyncSeq || _vm is null || !_vm.IsWebtoonMode)
+            {
+                if (seq == _webtoonSyncSeq) _isSyncingWebtoonPage = false;
+                return;
+            }
+
+            foreach (var b in WebtoonItems.GetVisualDescendants().OfType<Border>())
+            {
+                if (b.DataContext is WebtoonPageViewModel page && page.Index == targetIndex)
+                {
+                    var pt = b.TranslatePoint(new Point(0, 0), WebtoonScroll);
+                    if (pt.HasValue)
+                    {
+                        double targetY = Math.Max(0, WebtoonScroll.Offset.Y + pt.Value.Y);
+                        double maxY = Math.Max(0, WebtoonScroll.Extent.Height - WebtoonScroll.Viewport.Height);
+                        WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, Math.Min(targetY, maxY));
+                    }
+                    else
+                    {
+                        b.BringIntoView();
+                    }
+                    break;
+                }
+            }
+
+            _vm.CurrentIndex = targetIndex;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (seq != _webtoonSyncSeq) return;
+                if (_vm is not null && _vm.IsWebtoonMode)
+                    _vm.CurrentIndex = targetIndex;
+                _isSyncingWebtoonPage = false;
+            }, DispatcherPriority.Background);
+        }, DispatcherPriority.Loaded);
+    }
+
+    public void ScrollWebtoonToEdge(bool toEnd)
+    {
+        if (_vm is null || !_vm.IsWebtoonMode) return;
+        _hasSmoothWebtoonTarget = false;
+        _lastSmoothFrameTime = default;
+
+        if (!toEnd)
+        {
+            _vm.EnsureWebtoonRangeLoaded(0, ahead: 2);
+            WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, 0);
+            return;
+        }
+
+        int lastIdx = Math.Max(0, _vm.TotalPages - 1);
+        int startIdx = Math.Max(0, lastIdx - 2);
+        _vm.EnsureWebtoonRangeLoaded(startIdx, ahead: 2);
+
+        double maxY = Math.Max(0, WebtoonScroll.Extent.Height - WebtoonScroll.Viewport.Height);
+        WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, maxY);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_vm is null || !_vm.IsWebtoonMode) return;
+            double updatedMaxY = Math.Max(0, WebtoonScroll.Extent.Height - WebtoonScroll.Viewport.Height);
+            WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, updatedMaxY);
+        }, DispatcherPriority.Background);
+    }
+
+    public void SmoothScrollWebtoonByFraction(int direction, double fraction = 2.0 / 3.0)
+    {
+        if (_vm is null || !_vm.IsWebtoonMode) return;
+        double pageHeight = 0;
+        foreach (var b in WebtoonScroll.GetVisualDescendants().OfType<Border>())
+        {
+            if (b.DataContext is WebtoonPageViewModel page && page.Index == _vm.CurrentIndex && b.Bounds.Height > 0)
+            {
+                pageHeight = b.Bounds.Height * _vm.ZoomFactor;
+                break;
+            }
+        }
+        if (pageHeight <= 0)
+            pageHeight = WebtoonScroll.Viewport.Height > 0 ? WebtoonScroll.Viewport.Height : 600;
+
+        SmoothScrollWebtoonBy(direction * pageHeight * fraction);
+    }
+
+    public void SmoothScrollWebtoonBy(double deltaY)
+    {
+        if (_vm is null || !_vm.IsWebtoonMode) return;
         double maxY = Math.Max(0, WebtoonScroll.Extent.Height - WebtoonScroll.Viewport.Height);
         if (!_hasSmoothWebtoonTarget)
             _targetWebtoonOffsetY = WebtoonScroll.Offset.Y;
 
-        _targetWebtoonOffsetY = Math.Clamp(_targetWebtoonOffsetY - e.Delta.Y * 140.0, 0, maxY);
+        _targetWebtoonOffsetY = Math.Clamp(_targetWebtoonOffsetY + deltaY, 0, maxY);
         _hasSmoothWebtoonTarget = true;
-        if (!_smoothScrollTimer.IsEnabled)
-            _smoothScrollTimer.Start();
+        RequestNextSmoothFrame();
+    }
+
+    private void WebtoonScroll_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (_vm is null || !_vm.IsWebtoonMode) return;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            if (e.Delta.Y > 0) _vm.ZoomIn();
+            else if (e.Delta.Y < 0) _vm.ZoomOut();
+            e.Handled = true;
+            return;
+        }
+
+        SmoothScrollWebtoonBy(-e.Delta.Y * 140.0);
         e.Handled = true;
     }
 
-    private void OnSmoothScrollTick(object? sender, EventArgs e)
+    private void RequestNextSmoothFrame()
     {
+        if (_smoothFramePending) return;
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (topLevel is null) return;
+        _smoothFramePending = true;
+        topLevel.RequestAnimationFrame(OnSmoothScrollFrame);
+    }
+
+    private void OnSmoothScrollFrame(TimeSpan frameTime)
+    {
+        _smoothFramePending = false;
         if (!_hasSmoothWebtoonTarget || _vm is null || !_vm.IsWebtoonMode)
         {
-            _smoothScrollTimer.Stop();
             _hasSmoothWebtoonTarget = false;
+            _lastSmoothFrameTime = default;
             return;
         }
+
+        double dt = _lastSmoothFrameTime == default
+            ? (1.0 / 60.0)
+            : Math.Clamp((frameTime - _lastSmoothFrameTime).TotalSeconds, 0.001, 0.05);
+        _lastSmoothFrameTime = frameTime;
 
         double currentY = WebtoonScroll.Offset.Y;
         double diff = _targetWebtoonOffsetY - currentY;
-        if (Math.Abs(diff) < 1.0)
+        if (Math.Abs(diff) < 0.5)
         {
             WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, _targetWebtoonOffsetY);
             _hasSmoothWebtoonTarget = false;
-            _smoothScrollTimer.Stop();
+            _lastSmoothFrameTime = default;
             return;
         }
 
-        WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, currentY + diff * 0.28);
+        double factor = 1.0 - Math.Exp(-14.0 * dt);
+        WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, currentY + diff * factor);
+        RequestNextSmoothFrame();
     }
 
     private void OnRootPointerMoved(object? sender, PointerEventArgs e)
@@ -429,7 +572,7 @@ public partial class ReaderView : UserControl
             e.EffectiveViewport.Height > 0)
         {
             _vm.EnsureWebtoonRangeLoaded(page.Index, ahead: 2);
-            if (e.EffectiveViewport.Y >= -100 && e.EffectiveViewport.Y < 400)
+            if (!_isSyncingWebtoonPage && e.EffectiveViewport.Y >= -100 && e.EffectiveViewport.Y < 400)
                 _vm.CurrentIndex = page.Index;
         }
     }

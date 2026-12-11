@@ -1,0 +1,250 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LupasReader.ViewModels"
+             xmlns:v="using:LupasReader.Views"
+             x:Class="LupasReader.Views.BatchExportDialog"
+             x:DataType="vm:BatchExportViewModel"
+             DragDrop.AllowDrop="True">
+
+  <Grid Background="#99000000">
+    <Border Width="860" Height="640"
+            Background="{DynamicResource BgPanelBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}"
+            BorderThickness="1"
+            CornerRadius="12"
+            Padding="20"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center">
+      <Grid RowDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto">
+        <!-- Cabecera -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
+          <TextBlock Text="{Binding Loc[batch.title]}" FontSize="17" FontWeight="Bold"
+                     Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CloseCommand}"
+                  IsEnabled="{Binding !IsConverting}" Content="✕" />
+        </Grid>
+
+        <!-- Barra de acciones de cola y configuración -->
+        <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,10" IsEnabled="{Binding !IsConverting}">
+          <Button Classes="secondary-btn" Command="{Binding AddFilesCommand}"
+                  Content="{Binding Loc[batch.addFiles]}" Margin="0,0,6,6" />
+          <Button Classes="secondary-btn" Command="{Binding AddFolderCommand}"
+                  Content="{Binding Loc[batch.addFolder]}" Margin="0,0,6,6" />
+          <Button Classes="secondary-btn" Command="{Binding ClearQueueCommand}"
+                  IsEnabled="{Binding HasItems}"
+                  Content="{Binding Loc[batch.clearQueue]}" Margin="0,0,12,6" />
+          <Button Classes="secondary-btn" Command="{Binding ToggleEffectsCommand}"
+                  Content="{Binding Loc[batch.effectsBtn]}" Margin="0,0,6,6" />
+          <Button Classes="secondary-btn" Command="{Binding ToggleExportOptionsCommand}"
+                  Content="{Binding Loc[batch.exportOptsBtn]}" Margin="0,0,0,6" />
+        </WrapPanel>
+
+        <!-- Resumen de efectos activos -->
+        <Border Grid.Row="2" Background="{DynamicResource BgSecondaryBrush}" CornerRadius="6" Padding="10,7" Margin="0,0,0,10">
+          <TextBlock Text="{Binding FiltersSummary}" TextWrapping="Wrap" LineHeight="17"
+                     Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" />
+        </Border>
+
+        <!-- Cola de cómics (Drag & Drop) -->
+        <Border Grid.Row="3"
+                Background="{DynamicResource BgSecondaryBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="6"
+                Margin="0,0,0,12">
+          <Panel>
+            <TextBlock Text="{Binding Loc[batch.dropHint]}"
+                       IsVisible="{Binding !HasItems}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                       TextAlignment="Center" TextWrapping="Wrap" MaxWidth="440"
+                       Foreground="{DynamicResource TextMutedBrush}" FontSize="13.5" />
+
+            <ScrollViewer IsVisible="{Binding HasItems}" HorizontalScrollBarVisibility="Disabled">
+              <ItemsControl ItemsSource="{Binding Items}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:BatchExportItemViewModel">
+                    <Border Margin="0,0,0,4" Padding="10,6" CornerRadius="6"
+                            Background="{DynamicResource BgPanelBrush}"
+                            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+                      <Grid ColumnDefinitions="*,180,Auto">
+                        <TextBlock Grid.Column="0" Text="{Binding DisplayName}"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                   FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}"
+                                   ToolTip.Tip="{Binding SourcePath}" />
+                        <TextBlock Grid.Column="1" Text="{Binding StatusText}"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                   HorizontalAlignment="Right" Margin="10,0"
+                                   FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                        <Button Grid.Column="2" Classes="tb-icon" Content="✕" Width="24" Height="24" FontSize="10"
+                                Command="{Binding $parent[UserControl].((vm:BatchExportViewModel)DataContext).RemoveItemCommand}"
+                                CommandParameter="{Binding}"
+                                IsEnabled="{Binding !$parent[UserControl].((vm:BatchExportViewModel)DataContext).IsConverting}" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </Panel>
+        </Border>
+
+        <!-- Destino y sufijo -->
+        <StackPanel Grid.Row="4" Spacing="4" Margin="0,0,0,10" IsEnabled="{Binding !IsConverting}">
+          <Grid ColumnDefinitions="Auto,*,Auto,14,Auto,130">
+            <TextBlock Grid.Column="0" Text="{Binding Loc[batch.outputFolder]}" VerticalAlignment="Center"
+                       Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12.5" Margin="0,0,8,0" />
+            <TextBox Grid.Column="1" Text="{Binding OutputFolder, Mode=TwoWay}" FontSize="12.5" Margin="0,0,6,0" />
+            <Button Grid.Column="2" Classes="secondary-btn" Command="{Binding BrowseOutputFolderCommand}" Content="…" Padding="10,5" />
+
+            <TextBlock Grid.Column="4" Text="{Binding Loc[settings.exportFileSuffix]}" VerticalAlignment="Center"
+                       Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12.5" Margin="0,0,8,0" />
+            <TextBox Grid.Column="5" Text="{Binding FileSuffix, Mode=TwoWay}" FontSize="12.5" />
+          </Grid>
+          <TextBlock Text="{Binding OutputFolderError}"
+                     IsVisible="{Binding OutputFolderError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                     Foreground="#FF6B6B" FontSize="12" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <!-- Opciones adicionales de lote -->
+        <Grid Grid.Row="5" ColumnDefinitions="Auto,20,Auto,20,Auto,*" Margin="0,0,0,14" IsEnabled="{Binding !IsConverting}">
+          <CheckBox Grid.Column="0" IsChecked="{Binding KeepFolderStructure}"
+                    Content="{Binding Loc[batch.keepFolders]}" FontSize="12.5" />
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <TextBlock Text="{Binding Loc[batch.ifExists]}" VerticalAlignment="Center"
+                       Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12.5" />
+            <ComboBox SelectedIndex="{Binding ExistingFileModeIndex}" FontSize="12.5" MinWidth="130">
+              <ComboBoxItem Content="{Binding Loc[batch.skipExisting]}" />
+              <ComboBoxItem Content="{Binding Loc[batch.overwriteExisting]}" />
+            </ComboBox>
+          </StackPanel>
+          <CheckBox Grid.Column="4" IsChecked="{Binding DeleteOriginal}"
+                    Content="{Binding Loc[batch.deleteOriginal]}" FontSize="12.5" />
+        </Grid>
+
+        <!-- Botones finales -->
+        <StackPanel Grid.Row="6" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
+          <Button Classes="secondary-btn" Command="{Binding CloseCommand}"
+                  IsEnabled="{Binding !IsConverting}"
+                  Content="{Binding Loc[common.cancel]}" />
+          <Button Classes="primary-btn" Command="{Binding StartConversionCommand}"
+                  IsEnabled="{Binding HasItems}"
+                  Content="{Binding Loc[batch.convertBtn]}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- SUB-PANEL: EFECTOS PARA TODA LA COLA -->
+    <Panel IsVisible="{Binding IsEffectsOpen}" ZIndex="20">
+      <Border Background="#77000000" PointerPressed="EffectsBackdrop_PointerPressed" />
+      <v:ComicEffectsPanel DataContext="{Binding Effects}"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center" />
+    </Panel>
+
+    <!-- SUB-PANEL: OPCIONES DE EXPORTACIÓN -->
+    <Panel IsVisible="{Binding IsExportOptionsOpen}" ZIndex="21">
+      <Border Background="#77000000" PointerPressed="ExportOptsBackdrop_PointerPressed" />
+      <Border Width="440" Padding="20" CornerRadius="12"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+        <StackPanel Spacing="12">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="{Binding Loc[batch.exportOptsBtn]}" FontSize="15" FontWeight="Bold"
+                       Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CloseExportOptionsCommand}" Content="✕" />
+          </Grid>
+
+          <Grid ColumnDefinitions="150,*">
+            <TextBlock Text="{Binding Loc[export.format]}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <ComboBox Grid.Column="1" SelectedIndex="{Binding FormatIndex}" HorizontalAlignment="Stretch">
+              <ComboBoxItem Content="WebP" />
+              <ComboBoxItem Content="PNG" />
+              <ComboBoxItem Content="JPG" />
+            </ComboBox>
+          </Grid>
+
+          <Grid ColumnDefinitions="150,*,38">
+            <TextBlock Text="{Binding Loc[export.quality]}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <Slider Grid.Column="1" Minimum="1" Maximum="100" Value="{Binding Quality}" />
+            <TextBlock Grid.Column="2" Text="{Binding Quality}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+          </Grid>
+
+          <Grid ColumnDefinitions="150,*">
+            <TextBlock Text="{Binding Loc[export.size]}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <ComboBox Grid.Column="1" SelectedIndex="{Binding ScaleModeIndex}" HorizontalAlignment="Stretch">
+              <ComboBoxItem Content="{Binding Loc[export.scaleOriginal]}" />
+              <ComboBoxItem Content="{Binding Loc[export.scalePercent]}" />
+              <ComboBoxItem Content="{Binding Loc[export.scaleMaxWidth]}" />
+              <ComboBoxItem Content="{Binding Loc[export.scaleMaxHeight]}" />
+            </ComboBox>
+          </Grid>
+
+          <Grid ColumnDefinitions="150,*,Auto" IsVisible="{Binding ShowScaleValue}">
+            <TextBlock Text="{Binding ScaleLabel}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <NumericUpDown Grid.Column="1" Minimum="{Binding ScaleMin}" Maximum="{Binding ScaleMax}"
+                           Increment="{Binding ScaleStep}" Value="{Binding ScaleValue}" />
+            <TextBlock Grid.Column="2" Text="{Binding ScaleUnit}" Margin="8,0,0,0" VerticalAlignment="Center" />
+          </Grid>
+
+          <Grid ColumnDefinitions="150,*,30">
+            <TextBlock Text="{Binding Loc[export.threads]}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <Slider Grid.Column="1" Minimum="1" Maximum="{Binding MaxThreads}" TickFrequency="1"
+                    IsSnapToTickEnabled="True" Value="{Binding Threads}" />
+            <TextBlock Grid.Column="2" Text="{Binding Threads}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+          </Grid>
+
+          <Button Classes="primary-btn" Command="{Binding CloseExportOptionsCommand}"
+                  Content="{Binding Loc[common.ok]}" HorizontalAlignment="Right" />
+        </StackPanel>
+      </Border>
+    </Panel>
+
+    <!-- DIÁLOGO: ¿INCLUIR SUBCARPETAS RECURSIVAMENTE? -->
+    <Panel IsVisible="{Binding IsRecursivePromptOpen}" ZIndex="22">
+      <Border Background="#88000000" />
+      <Border Width="420" Padding="20" CornerRadius="12"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+        <StackPanel Spacing="14">
+          <TextBlock Text="{Binding Loc[batch.recursiveTitle]}" FontSize="15" FontWeight="Bold"
+                     Foreground="{DynamicResource AccentLightBrush}" />
+          <TextBlock Text="{Binding Loc[batch.recursivePrompt]}" TextWrapping="Wrap"
+                     Foreground="{DynamicResource TextSecondaryBrush}" FontSize="13" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Classes="secondary-btn" Command="{Binding CancelRecursiveFoldersCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+            <Button Classes="secondary-btn" Command="{Binding ConfirmRecursiveFoldersCommand}" CommandParameter="false"
+                    Content="{Binding Loc[common.no]}" />
+            <Button Classes="primary-btn" Command="{Binding ConfirmRecursiveFoldersCommand}" CommandParameter="true"
+                    Content="{Binding Loc[common.yes]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Panel>
+
+    <!-- DIÁLOGO: CONFIRMAR ELIMINACIÓN DE ORIGINALES -->
+    <Panel IsVisible="{Binding IsDeleteConfirmOpen}" ZIndex="23">
+      <Border Background="#88000000" />
+      <Border Width="420" Padding="20" CornerRadius="12"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+        <StackPanel Spacing="14">
+          <TextBlock Text="{Binding Loc[batch.deleteConfirmTitle]}" FontSize="15" FontWeight="Bold"
+                     Foreground="{DynamicResource AccentLightBrush}" />
+          <TextBlock Text="{Binding Loc[batch.deleteConfirmPrompt]}" TextWrapping="Wrap"
+                     Foreground="{DynamicResource TextSecondaryBrush}" FontSize="13" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Classes="secondary-btn" Command="{Binding CancelDeleteConfirmCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+            <Button Classes="primary-btn" Command="{Binding ConfirmDeleteAndStartCommand}"
+                    Content="{Binding Loc[batch.convertBtn]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Panel>
+  </Grid>
+</UserControl>

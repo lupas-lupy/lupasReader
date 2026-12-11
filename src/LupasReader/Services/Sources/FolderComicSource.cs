@@ -9,10 +9,13 @@ namespace LupasReader.Services.Sources;
 public sealed class FolderComicSource : IComicSource
 {
     public string FilePath { get; }
+    private readonly byte[]? _comicInfoBytes;
     public IReadOnlyList<ComicPage> Pages { get; }
     public IReadOnlyList<ChapterInfo> Chapters { get; }
     public ComicMetadata? Metadata { get; }
     public bool IsSolidStream => false;
+    public string? ComicInfoRelativePath => _comicInfoBytes is not null ? "ComicInfo.xml" : null;
+    public byte[]? GetComicInfoXmlBytes() => _comicInfoBytes;
 
     public FolderComicSource(string folderPath)
     {
@@ -24,8 +27,8 @@ public sealed class FolderComicSource : IComicSource
         {
             try
             {
-                using var fs = File.OpenRead(comicInfoPath);
-                Metadata = ComicInfoParser.Parse(fs);
+                _comicInfoBytes = File.ReadAllBytes(comicInfoPath);
+                Metadata = ComicInfoParser.Parse(_comicInfoBytes);
             }
             catch { }
         }

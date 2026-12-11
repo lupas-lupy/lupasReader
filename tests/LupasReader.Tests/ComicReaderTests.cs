@@ -1281,6 +1281,163 @@ public sealed class ComicReaderTests : IDisposable
         Assert.DoesNotContain("Brillo", summary);
     }
 
+    [Fact]
+    public void EffectPresetRepository_SavesLoadsOverwritesAndDeletes()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "presets.db"));
+        var repo = new EffectPresetRepository(db);
+
+        var settings = new ComicImageSettings
+        {
+            Gamma = 145,
+            WarmPaperFilter = true,
+            Saturation = 85,
+            ReaderBg = "#123456"
+        };
+
+        var saved = repo.Save("Manga Clásico", settings);
+        var all = repo.GetAll();
+        Assert.Single(all);
+        Assert.Equal("Manga Clásico", all[0].Name);
+        Assert.Equal(145, all[0].Settings.Gamma);
+        Assert.True(all[0].Settings.WarmPaperFilter);
+        Assert.Equal("default", all[0].Settings.ReaderBg);
+
+        settings.Gamma = 160;
+        repo.Save("manga clásico", settings);
+        all = repo.GetAll();
+        Assert.Single(all);
+        Assert.Equal(160, all[0].Settings.Gamma);
+
+        repo.Delete(saved.Id);
+        Assert.Empty(repo.GetAll());
+    }
+
+    [Fact]
+    public void BatchExportViewModel_AddFolders_UsesFolderRelativeDisplayNames()
+    {
+        string root = Path.Combine(_tempDir, "Batman");
+        string sub = Path.Combine(root, "YearOne");
+        Directory.CreateDirectory(sub);
+        File.WriteAllBytes(Path.Combine(root, "issue1.cbz"), [1]);
+        File.WriteAllBytes(Path.Combine(sub, "issue2.pdf"), [1]);
+
+        var db = new AppDatabase(Path.Combine(_tempDir, "batch.db"));
+        var loc = new LupasReader.Services.LocalizationService();
+        var vm = new LupasReader.ViewModels.BatchExportViewModel(
+            new CbzExportService(new ImageProcessingService()),
+            new AppSettings(),
+            loc,
+            new EffectPresetRepository(db));
+
+        vm.AddFolders([root], recursive: false);
+        Assert.Single(vm.Items);
+        Assert.Equal(Path.Combine("Batman", "issue1.cbz"), vm.Items[0].DisplayName);
+        Assert.Equal("Batman", vm.Items[0].RelativeFolder);
+
+        vm.AddFolders([root], recursive: true);
+        Assert.Equal(2, vm.Items.Count);
+        Assert.Equal(Path.Combine("Batman", "YearOne", "issue2.pdf"), vm.Items[1].DisplayName);
+        Assert.Equal(Path.Combine("Batman", "YearOne"), vm.Items[1].RelativeFolder);
+    }
+
+    [Fact]
+    public async Task CbzExportService_PreservesComicInfoXml_WhenPresent()
+    {
+        string srcZip = Path.Combine(_tempDir, "with_meta.cbz");
+        string outZip = Path.Combine(_tempDir, "with_meta_out.cbz");
+
+        using (var fs = File.Create(srcZip))
+        using (var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            WriteZipText(zip, "ComicInfo.xml", "<ComicInfo><Title>Test Book</Title><Series>Test Series</Series></ComicInfo>");
+            var imgEntry = zip.CreateEntry("001.png");
+            using var s = imgEntry.Open();
+            var png = CreateSamplePngBytes(16, 16);
+            s.Write(png, 0, png.Length);
+        }
+
+        using var source = ComicSourceFactory.Open(srcZip);
+        var exporter = new CbzExportService(new ImageProcessingService());
+        await exporter.ExportAsync(source, new ExportOptions { OutputPath = outZip, Format = "webp" }, null, CancellationToken.None);
+
+        using var outSource = ComicSourceFactory.Open(outZip);
+        Assert.NotNull(outSource.Metadata);
+        Assert.Equal("Test Book", outSource.Metadata!.Title);
+        Assert.Equal("Test Series", outSource.Metadata.Series);
+    }
+
+    [Fact]
+    public async Task BatchExportViewModel_DeletesOriginalAfterSuccessfulConversion()
+    {
+        string inDir = Path.Combine(_tempDir, "batch_del_in");
+        string outDir = Path.Combine(_tempDir, "batch_del_out");
+        Directory.CreateDirectory(inDir);
+        Directory.CreateDirectory(outDir);
+
+        string srcZip = Path.Combine(inDir, "comic1.cbz");
+        using (var fs = File.Create(srcZip))
+        using (var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            var imgEntry = zip.CreateEntry("001.png");
+            using var s = imgEntry.Open();
+            var png = CreateSamplePngBytes(16, 16);
+            s.Write(png, 0, png.Length);
+        }
+
+        var db = new AppDatabase(Path.Combine(_tempDir, "batch_del.db"));
+        var vm = new LupasReader.ViewModels.BatchExportViewModel(
+            new CbzExportService(new ImageProcessingService()),
+            new AppSettings(),
+            new LupasReader.Services.LocalizationService(),
+            new EffectPresetRepository(db));
+
+        vm.Open();
+        vm.OutputFolder = outDir;
+        vm.FileSuffix = "_out";
+        vm.DeleteOriginal = true;
+        vm.AddFiles([srcZip]);
+
+        vm.ConfirmDeleteAndStartCommand.Execute(null);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (vm.IsConverting && DateTime.UtcNow < deadline)
+            await Task.Delay(25);
+
+        Assert.False(vm.IsConverting);
+        Assert.False(File.Exists(srcZip));
+        Assert.True(File.Exists(Path.Combine(outDir, "comic1_out.cbz")));
+        Assert.Empty(vm.Items);
+    }
+
+    [Fact]
+    public async Task CbzExportService_SupportsJpgFormatAndSettingsPersistence()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "jpg_cfg.db"));
+        var repo = new SettingsRepository(db);
+        var s = repo.Load();
+        s.ExportFormat = "jpg";
+        repo.SaveAll(s);
+        Assert.Equal("jpg", repo.Load().ExportFormat);
+
+        string srcZip = Path.Combine(_tempDir, "jpg_src.cbz");
+        string outZip = Path.Combine(_tempDir, "jpg_out.cbz");
+        using (var fs = File.Create(srcZip))
+        using (var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            var e = zip.CreateEntry("001.png");
+            using var es = e.Open();
+            var png = CreateSamplePngBytes(16, 16);
+            es.Write(png, 0, png.Length);
+        }
+
+        using var source = ComicSourceFactory.Open(srcZip);
+        var exporter = new CbzExportService(new ImageProcessingService());
+        await exporter.ExportAsync(source, new ExportOptions { OutputPath = outZip, Format = "jpg", Quality = 85 }, null, CancellationToken.None);
+
+        using var outArchive = new System.IO.Compression.ZipArchive(File.OpenRead(outZip), System.IO.Compression.ZipArchiveMode.Read);
+        Assert.Contains(outArchive.Entries, e => e.FullName.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase));
+    }
+
     private static void WriteZipText(System.IO.Compression.ZipArchive zip, string entryName, string content)
     {
         var entry = zip.CreateEntry(entryName);

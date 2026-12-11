@@ -141,6 +141,13 @@ public sealed class AppDatabase
                     CreatedUtc TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS EffectPresets (
+                    Id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    Name         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    SettingsJson TEXT NOT NULL,
+                    UpdatedUtc   TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS EbookHighlights (
                     Id           INTEGER PRIMARY KEY AUTOINCREMENT,
                     FilePath     TEXT NOT NULL,

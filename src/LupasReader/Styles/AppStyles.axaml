@@ -158,4 +158,8 @@
     <Setter Property="Margin" Value="0,0,0,6" />
   </Style>
 
+  <Style Selector="ToolTip">
+    <Setter Property="IsHitTestVisible" Value="False" />
+  </Style>
+
 </Styles>

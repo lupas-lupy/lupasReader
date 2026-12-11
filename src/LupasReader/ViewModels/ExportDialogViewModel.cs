@@ -72,7 +72,12 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
         _defaultFileName = (string.IsNullOrWhiteSpace(comicTitle) ? "comic" : comicTitle) + suffix + ".cbz";
 
         _suppressSave = true;
-        FormatIndex = string.Equals(_settings.ExportFormat, "png", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        FormatIndex = _settings.ExportFormat.ToLowerInvariant() switch
+        {
+            "png" => 1,
+            "jpg" or "jpeg" => 2,
+            _ => 0
+        };
         Quality = Math.Clamp(_settings.ExportQuality, 1, 100);
         ScaleModeIndex = _settings.ExportScaleMode switch
         {
@@ -137,8 +142,8 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
     partial void OnFormatIndexChanged(int value)
     {
         if (_suppressSave) return;
-        string fmt = value == 1 ? "png" : "webp";
-        Quality = value == 1 ? 80 : 78;
+        string fmt = value switch { 1 => "png", 2 => "jpg", _ => "webp" };
+        Quality = value == 1 ? 80 : (value == 2 ? 85 : 78);
         _settings.ExportFormat = fmt;
         _settings.ExportQuality = Quality;
         _settingsRepo.Set(nameof(AppSettings.ExportFormat), fmt);
@@ -212,7 +217,7 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
         var options = new ExportOptions
         {
             OutputPath = outPath,
-            Format = FormatIndex == 1 ? "png" : "webp",
+            Format = FormatIndex switch { 1 => "png", 2 => "jpg", _ => "webp" },
             Quality = Quality,
             ScaleMode = ScaleModeIndex switch
             {

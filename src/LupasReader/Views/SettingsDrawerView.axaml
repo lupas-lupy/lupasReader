@@ -270,6 +270,7 @@
                 <ComboBox Classes="setting-field" SelectedIndex="{Binding ExportFormatIndex}" HorizontalAlignment="Stretch">
                   <ComboBoxItem Content="WebP" />
                   <ComboBoxItem Content="PNG" />
+                  <ComboBoxItem Content="JPG" />
                 </ComboBox>
               </StackPanel>
 

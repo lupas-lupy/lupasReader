@@ -51,17 +51,20 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 - **Mantenimiento en *Ajustes → Otros***: consulta el tamaño de la base de datos en disco, compacta la base de datos (`VACUUM`) y vacía la caché de miniaturas (con limpieza automática de registros huérfanos).
 
 ### Lector de Cómics
-- **Modos de lectura**: página simple, doble página (con opción de desfase de portada y detección automática de páginas panorámicas), **Webtoon** (scroll vertical continuo) y modo **Manga** (lectura de derecha a izquierda).
-- **Zoom y encuadre**: zoom libre (`0,25×` a `4×`), modos de ajuste (Ancho, Alto, Tamaño original), desplazamiento libre (*pan*), rotación de 90° y **lupa en tiempo real** manteniendo pulsada la tecla `Z`.
-- **Panel flotante no modal de Efectos** (desde el icono de efectos en la barra superior):
+- **Modos de lectura**: página simple, doble página (con opción de desfase de portada y detección automática de páginas panorámicas), **Webtoon** (scroll vertical continuo sincronizado a los Hz del monitor) y modo **Manga** (lectura de derecha a izquierda).
+- **Zoom y encuadre**: zoom libre (`0,25×` a `4×`), doble clic para alternar zoom `2×` / restablecer, modos de ajuste (Ancho, Alto, Tamaño original), desplazamiento libre (*pan*), rotación de 90° persistente por cómic (`R`) o por página individual (`Shift+R`), **lupa en tiempo real** manteniendo pulsada la tecla `Z` y ocultación automática del cursor en pantalla completa.
+- **Panel flotante no modal de Efectos** (`E` o desde el icono de efectos en la barra superior, distribuido en 2 columnas sin scroll):
+  - **Presets de efectos**: guarda, carga y elimina combinaciones completas de ajustes y filtros.
   - **Niveles automáticos** y **Autorecorte de bordes** por cómic.
-  - Deslizadores en tiempo real de **Brillo**, **Contraste** y **Nitidez** con botón de reinicio individual (`↺`).
+  - Deslizadores en tiempo real de **Brillo**, **Contraste**, **Nitidez**, **Gamma**, **Exposición** (Nivel de negro y Exposición EV), **Temperatura de color** (origen y destino en Kelvin) y **Saturación**, con botón de reinicio individual (`↺`).
+  - **Filtros rápidos**: *Tono cálido / papel*, *Grises + limpiar fondo* e *Invertir colores*, además de comparativa rápida con la imagen original manteniendo pulsada la tecla **`O`**.
   - Selector de **color de fondo personalizado** para el lector y botón para restablecer los valores por defecto.
   - Se cierra automáticamente al pulsar fuera de la ventana o con `Esc`.
+- **Marcadores y ficha `ComicInfo.xml`**: añade marcadores en cualquier página con descripción opcional (`Ctrl+D`), activa o desactiva el paso de página con clic desde la barra superior y consulta la ficha de metadatos `ComicInfo.xml` con `I`.
 - **Barra de progreso interactiva (*scrubbing*)**: haz clic o arrastra sobre la barra inferior para previsualizar el número de página y capítulo; haz clic derecho o pulsa `Esc` para cancelar y volver a la página inicial.
-- **Panel lateral de miniaturas y capítulos**: carga diferida, caché opcional en disco (SQLite) configurable según número mínimo de páginas, 3 tamaños de miniatura (*Pequeño*, *Normal*, *Grande*), redimensionado fluido con ajuste automático por columnas (guardado por cómic) y paginación por teclado (`RePág`, `AvPág`, `Inicio`, `Fin`).
+- **Panel lateral de miniaturas y capítulos**: carga diferida, caché opcional en disco (SQLite) configurable según número mínimo de páginas, opción de mostrar u ocultar subcarpetas internas, 3 tamaños de miniatura (*Pequeño*, *Normal*, *Grande*), redimensionado fluido con ajuste automático por columnas (guardado por cómic) y paginación por teclado (`RePág`, `AvPág`, `Inicio`, `Fin`).
 - **Navegación entre cómics de la misma carpeta**: avanza o retrocede al cómic adyacente con `Ctrl+→` / `Ctrl+←`, y configura qué hacer al llegar al principio o al final de un cómic (*Preguntar*, *Automático* o *No hacer nada*).
-- **Exportación a CBZ**: convierte y exporta cómics a `.cbz` con compresión **WebP** o **PNG**, escalado opcional, procesamiento multihilo y cancelación en cualquier momento mediante **SkiaSharp**.
+- **Exportación individual y conversión múltiple a CBZ**: convierte y exporta uno o varios cómics en cola (con soporte de **Drag & Drop** de archivos y carpetas) a `.cbz` con compresión **WebP**, **PNG** o **JPG**, aplicando efectos, autorecorte y rotación, conservando `ComicInfo.xml`, con progreso en segundo plano, escalado opcional, procesamiento multihilo y cancelación segura mediante **SkiaSharp**.
 
 ### Lector nativo de eBooks (EPUB, FB2, MD, TXT)
 - **Motor EPUB 2 y EPUB 3 sin dependencias externas**: lectura de metadatos, portada, *spine* y tabla de contenidos jerárquica (`nav.xhtml` / `toc.ncx`), además de apertura automática en el visor de cómics cuando un EPUB contiene únicamente imágenes. Compatible también con **FB2 / FB2.ZIP**, **Markdown** y **TXT**.
@@ -131,6 +134,8 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 | :--- | :--- |
 | `→` / `AvPág` / `Espacio` | Página o paso siguiente *(invertido en modo Manga)* |
 | `←` / `RePág` / `Retroceso` | Página o paso anterior *(invertido en modo Manga)* |
+| `↑` / `↓` *(en Webtoon)* | Desplazamiento suave arriba / abajo |
+| `RePág` / `AvPág` *(en Webtoon)* | Desplazar `2/3` de la página actual arriba / abajo |
 | `Inicio` / `Fin` | Primera / última página (en cómic) o primer / último capítulo (en EPUB) |
 | `Ctrl + →` / `Ctrl + ←` | Abrir cómic siguiente / anterior en la misma carpeta |
 | `T` | Mostrar / ocultar panel de miniaturas (cómic) o índice TOC (EPUB) |
@@ -144,8 +149,12 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 | `F` | Ciclar ajuste de página (Ancho / Alto / Original) |
 | `A` | Activar / desactivar niveles automáticos |
 | `E` | Abrir / cerrar panel flotante de efectos |
-| `R` | Rotar página 90° |
+| `R` / `Shift + R` | Rotar cómic 90° / rotar página actual 90° |
+| `Ctrl + D` | Añadir o editar marcador en la página actual |
+| `I` | Mostrar ficha de metadatos `ComicInfo.xml` |
 | `+` / `−` / `0` | Aumentar zoom / reducir zoom / restablecer zoom |
+| `Doble clic` | Alternar zoom `2×` / restablecer zoom |
+| Mantener `O` | Comparar temporalmente con la imagen original sin filtros |
 | Mantener `Z` | Activar lupa en tiempo real sobre el puntero |
 | `RePág` / `AvPág` / `Inicio` / `Fin` *(en miniaturas)* | Paginar el panel lateral de miniaturas cuando tiene el foco |
 

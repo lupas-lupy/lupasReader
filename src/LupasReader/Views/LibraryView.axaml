@@ -56,6 +56,12 @@
                   Content="📁" Margin="0,0,6,0" />
 
           <Button Classes="icon-btn"
+                  Command="{Binding OpenBatchExportCommand}"
+                  IsEnabled="{Binding !BatchExportVm.IsProgressModalOpen}"
+                  ToolTip.Tip="{Binding Loc[batch.title]}"
+                  Content="📦" Margin="0,0,6,0" />
+
+          <Button Classes="icon-btn"
                   Command="{Binding RequestClearLibraryCommand}"
                   IsVisible="{Binding !Library.IsEmpty}"
                   ToolTip.Tip="{Binding Loc[library.clearAllTooltip]}"

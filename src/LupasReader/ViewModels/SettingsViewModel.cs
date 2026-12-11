@@ -259,7 +259,12 @@ public sealed partial class SettingsViewModel : ViewModelBase
         EpubMarginRight = _settings.EpubMarginRight;
         EpubJustify = _settings.EpubJustify;
 
-        ExportFormatIndex = string.Equals(_settings.ExportFormat, "png", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        ExportFormatIndex = _settings.ExportFormat.ToLowerInvariant() switch
+        {
+            "png" => 1,
+            "jpg" or "jpeg" => 2,
+            _ => 0
+        };
         ExportQuality = Math.Clamp(_settings.ExportQuality, 1, 100);
         ExportScaleModeIndex = _settings.ExportScaleMode switch
         {
@@ -739,7 +744,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     partial void OnExportFormatIndexChanged(int value)
     {
         if (_suppressSave) return;
-        string fmt = value == 1 ? "png" : "webp";
+        string fmt = value switch { 1 => "png", 2 => "jpg", _ => "webp" };
         _settings.ExportFormat = fmt;
         _settingsRepo.Set(nameof(AppSettings.ExportFormat), fmt);
         ExportQuality = value == 1 ? 80 : 78;

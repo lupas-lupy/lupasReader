@@ -184,6 +184,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private readonly LogService? _logService;
     private readonly EbookAnnotationRepository? _annotationRepo;
     private readonly SettingsRepository? _settingsRepo;
+    public ComicEffectsViewModel Effects { get; }
 
     private CancellationTokenSource? _renderCts;
     private CancellationTokenSource? _saveDebounceCts;
@@ -219,6 +220,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private ViewMode _viewMode;
     [ObservableProperty] private FitMode _fitMode;
     [ObservableProperty] private double _zoomFactor = 1.0;
+    private double? _savedNonWebtoonZoom;
+    private double _savedWebtoonZoom = 1.0;
     [ObservableProperty] private string _zoomLabel = "100%";
     [ObservableProperty] private int _rotation;
     [ObservableProperty] private bool _mangaMode;
@@ -319,6 +322,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public event Action? FullscreenRequested;
     public event Action? ThumbSettingsChanged;
     public event Action<int>? BoundaryReached;
+    public event Action<int>? WebtoonPageJumpRequested;
 
     public ReaderViewModel(
         IComicSource source,
@@ -332,7 +336,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         Action onSessionChanged,
         LogService? logService = null,
         EbookAnnotationRepository? annotationRepo = null,
-        SettingsRepository? settingsRepo = null)
+        SettingsRepository? settingsRepo = null,
+        EffectPresetRepository? presetRepo = null)
     {
         _source = source;
         _imgProc = imgProc;
@@ -344,6 +349,15 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _logService = logService;
         _annotationRepo = annotationRepo;
         _settingsRepo = settingsRepo;
+
+        Effects = new ComicEffectsViewModel(presetRepo, settings, loc, showReaderBg: true);
+        Effects.SettingsChanged += (s, reRender) =>
+        {
+            _libraryRepo.SaveImageSettings(ComicPath, s);
+            ApplyUpdatedComicImageSettings(s, reRender);
+        };
+        Effects.ResetToDefaultsRequested += ResetComicEffects;
+        Effects.CloseRequested += CloseEffects;
 
         _cache = new PageCacheManager(source, imgProc);
         ComicTitle = Directory.Exists(source.FilePath)
@@ -852,6 +866,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         CurrentIndex = Math.Clamp(index, 0, TotalPages - 1);
         _ = RenderCurrentPageAsync();
         ScheduleSaveProgress();
+        if (ViewMode == ViewMode.Webtoon)
+            WebtoonPageJumpRequested?.Invoke(CurrentIndex);
     }
 
     [RelayCommand]
@@ -863,7 +879,6 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void NextPage()
     {
-        if (ViewMode == ViewMode.Webtoon) return;
         bool atEnd = TotalPages == 0 || CurrentIndex >= TotalPages - 1 ||
                      (ViewMode == ViewMode.Double && RightBitmap is not null && CurrentIndex + 1 >= TotalPages - 1);
         if (atEnd)
@@ -878,7 +893,6 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void PrevPage()
     {
-        if (ViewMode == ViewMode.Webtoon) return;
         if (CurrentIndex <= 0)
         {
             BoundaryReached?.Invoke(-1);
@@ -934,6 +948,18 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     {
         if (Enum.TryParse<ViewMode>(modeName, true, out var mode))
         {
+            var prevMode = ViewMode;
+            if (prevMode != ViewMode.Webtoon && mode == ViewMode.Webtoon)
+            {
+                _savedNonWebtoonZoom = ZoomFactor;
+                ZoomFactor = _savedWebtoonZoom;
+            }
+            else if (prevMode == ViewMode.Webtoon && mode != ViewMode.Webtoon)
+            {
+                _savedWebtoonZoom = ZoomFactor;
+                ZoomFactor = _savedNonWebtoonZoom ?? 1.0;
+            }
+
             ViewMode = mode;
             _settings.ViewMode = mode;
             if (mode == ViewMode.Webtoon) BuildWebtoonList();
@@ -979,7 +1005,15 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    public void ToggleEffects() => IsEffectsOpen = !IsEffectsOpen;
+    public void ToggleEffects()
+    {
+        IsEffectsOpen = !IsEffectsOpen;
+        if (IsEffectsOpen)
+        {
+            Effects.RefreshPresets();
+            Effects.LoadFrom(ComicImage);
+        }
+    }
 
     [RelayCommand]
     public void CloseEffects() => IsEffectsOpen = false;
@@ -1418,6 +1452,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             : updated.Rotation;
         SyncEffectsBackgroundFields();
         _suppressEffectsSync = false;
+        Effects.LoadFrom(updated);
         ApplyReaderBackground();
 
         if (reRenderPages)

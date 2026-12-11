@@ -25,7 +25,12 @@ public sealed class CbzExportService
             throw new InvalidOperationException("El cómic no tiene páginas.");
 
         int total = source.Pages.Count;
-        string ext = string.Equals(options.Format, "png", StringComparison.OrdinalIgnoreCase) ? ".png" : ".webp";
+        string ext = options.Format.ToLowerInvariant() switch
+        {
+            "png" => ".png",
+            "jpg" or "jpeg" => ".jpg",
+            _ => ".webp"
+        };
 
         // Calcular rutas internas únicas manteniendo exactamente la estructura de carpetas,
         // ignorando metadatos de macOS (__MACOSX / ._)
@@ -65,6 +70,17 @@ public sealed class CbzExportService
         {
             await using var outStream = new FileStream(options.OutputPath, FileMode.Create, FileAccess.Write, FileShare.None);
             using var archive = new ZipArchive(outStream, ZipArchiveMode.Create, leaveOpen: false);
+
+            var comicInfoBytes = source.GetComicInfoXmlBytes();
+            if (comicInfoBytes is { Length: > 0 })
+            {
+                string xmlRel = string.IsNullOrWhiteSpace(source.ComicInfoRelativePath)
+                    ? "ComicInfo.xml"
+                    : source.ComicInfoRelativePath.Replace('\\', '/');
+                var xmlEntry = archive.CreateEntry(xmlRel, CompressionLevel.Optimal);
+                await using var xs = xmlEntry.Open();
+                await xs.WriteAsync(comicInfoBytes, ct).ConfigureAwait(false);
+            }
 
             var parallelOpts = new ParallelOptions
             {

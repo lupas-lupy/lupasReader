@@ -117,6 +117,7 @@ public partial class App : Application
         services.AddSingleton<ThumbnailCacheRepository>();
         services.AddSingleton<SessionRepository>();
         services.AddSingleton<EbookAnnotationRepository>();
+        services.AddSingleton<EffectPresetRepository>();
         services.AddSingleton(sp => sp.GetRequiredService<SettingsRepository>().Load());
 
         services.AddSingleton<LogService>();
@@ -129,6 +130,7 @@ public partial class App : Application
         services.AddSingleton<SettingsViewModel>();
         services.AddSingleton<HelpDialogViewModel>();
         services.AddSingleton<ExportDialogViewModel>();
+        services.AddSingleton<BatchExportViewModel>();
         services.AddSingleton<MainWindowViewModel>();
     }
 }

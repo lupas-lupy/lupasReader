@@ -17,6 +17,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private readonly ThumbnailCacheRepository _thumbCacheRepo;
     private readonly SessionRepository _sessionRepo;
     private readonly EbookAnnotationRepository _annotationRepo;
+    private readonly EffectPresetRepository _presetRepo;
     private readonly ImageProcessingService _imgProc;
     private readonly LogService _logService;
     private readonly ITtsService _ttsService;
@@ -34,6 +35,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public SettingsViewModel SettingsVm { get; }
     public HelpDialogViewModel HelpVm { get; }
     public ExportDialogViewModel ExportVm { get; }
+    public BatchExportViewModel BatchExportVm { get; }
 
     public ObservableCollection<TabViewModel> Tabs { get; } = [];
 
@@ -83,6 +85,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         ThumbnailCacheRepository thumbCacheRepo,
         SessionRepository sessionRepo,
         EbookAnnotationRepository annotationRepo,
+        EffectPresetRepository presetRepo,
         ImageProcessingService imgProc,
         LogService logService,
         ITtsService ttsService,
@@ -91,13 +94,15 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         LibraryViewModel library,
         SettingsViewModel settingsVm,
         HelpDialogViewModel helpVm,
-        ExportDialogViewModel exportVm)
+        ExportDialogViewModel exportVm,
+        BatchExportViewModel batchExportVm)
     {
         _settingsRepo = settingsRepo;
         _libraryRepo = libraryRepo;
         _thumbCacheRepo = thumbCacheRepo;
         _sessionRepo = sessionRepo;
         _annotationRepo = annotationRepo;
+        _presetRepo = presetRepo;
         _imgProc = imgProc;
         _logService = logService;
         _ttsService = ttsService;
@@ -107,6 +112,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         SettingsVm = settingsVm;
         HelpVm = helpVm;
         ExportVm = exportVm;
+        BatchExportVm = batchExportVm;
 
         _loc.SetLanguage(_settings.Language);
         UpdateNightOverlay();
@@ -453,7 +459,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             PersistSession,
             _logService,
             _annotationRepo,
-            _settingsRepo);
+            _settingsRepo,
+            _presetRepo);
 
         reader.ExportRequested += () =>
         {
@@ -712,6 +719,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     [RelayCommand]
     private void CloseAlert() => IsAlertOpen = false;
+
+    [RelayCommand]
+    private void OpenBatchExport()
+    {
+        if (BatchExportVm.IsProgressModalOpen || BatchExportVm.IsConverting) return;
+        BatchExportVm.Open();
+    }
 
     [RelayCommand]
     private void RequestClearLibrary()

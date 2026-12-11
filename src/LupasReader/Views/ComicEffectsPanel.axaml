@@ -1,0 +1,249 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LupasReader.ViewModels"
+             xmlns:data="using:LupasReader.Data"
+             xmlns:ctrl="using:LupasReader.Controls"
+             x:Class="LupasReader.Views.ComicEffectsPanel"
+             x:DataType="vm:ComicEffectsViewModel">
+
+  <Panel>
+    <Border Width="640"
+            Padding="18"
+            CornerRadius="12"
+            Background="{DynamicResource BgPanelBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}"
+            BorderThickness="1">
+      <StackPanel Spacing="10">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Text="{Binding Loc[settings.secComicImage]}" FontWeight="Bold" FontSize="14.5"
+                     Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CloseEffectsCommand}" Content="✕" />
+        </Grid>
+
+        <!-- 1ª y 2ª opción: Cargar Preset y Guardar Preset -->
+        <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="8" Padding="10,8">
+          <Grid ColumnDefinitions="*,Auto,Auto" RowDefinitions="Auto,Auto">
+            <TextBlock Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3"
+                       Text="{Binding Loc[effects.loadPreset]}" FontSize="12"
+                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+            <ComboBox Grid.Row="1" Grid.Column="0" Classes="setting-field"
+                      ItemsSource="{Binding Presets}"
+                      SelectedIndex="{Binding SelectedPresetIndex}"
+                      PlaceholderText="{Binding Loc[effects.selectPreset]}"
+                      HorizontalAlignment="Stretch" Margin="0,0,6,0">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="data:EffectPresetEntry">
+                  <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            <Button Grid.Row="1" Grid.Column="1" Classes="tb-icon"
+                    Command="{Binding DeleteSelectedPresetCommand}"
+                    IsVisible="{Binding HasSelectedPreset}"
+                    ToolTip.Tip="{Binding Loc[effects.deletePreset]}"
+                    Content="🗑" Width="30" Height="30" Margin="0,0,6,0" />
+            <Button Grid.Row="1" Grid.Column="2" Classes="secondary-btn"
+                    Command="{Binding OpenSavePresetCommand}"
+                    Content="{Binding Loc[effects.savePreset]}"
+                    Padding="12,5" />
+          </Grid>
+        </Border>
+
+        <Grid ColumnDefinitions="*,20,*">
+          <!-- Columna izquierda: Niveles, Recorte, Brillo, Contraste, Nitidez, Gamma, Saturación -->
+          <StackPanel Grid.Column="0" Spacing="8">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[image.autoLevels]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoLevels}" OnContent="" OffContent="" />
+            </Grid>
+
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[image.autoCrop]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoCrop}" OnContent="" OffContent="" />
+            </Grid>
+
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.brightness]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding Brightness}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="0" Maximum="200" Value="{Binding Brightness}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetEffectSliderCommand}" CommandParameter="Brightness" ToolTip.Tip="100" />
+              </Grid>
+            </StackPanel>
+
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.contrast]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding Contrast}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="0" Maximum="200" Value="{Binding Contrast}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetEffectSliderCommand}" CommandParameter="Contrast" ToolTip.Tip="100" />
+              </Grid>
+            </StackPanel>
+
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.sharp]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding Sharp}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="0" Maximum="10" Value="{Binding Sharp}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetEffectSliderCommand}" CommandParameter="Sharp" ToolTip.Tip="0" />
+              </Grid>
+            </StackPanel>
+
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.gamma]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding GammaLabel}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="30" Maximum="250" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding Gamma}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetEffectSliderCommand}" CommandParameter="Gamma" ToolTip.Tip="1.00" />
+              </Grid>
+            </StackPanel>
+
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.saturation]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding SaturationLabel}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="0" Maximum="200" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding Saturation}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetEffectSliderCommand}" CommandParameter="Saturation" ToolTip.Tip="100%" />
+              </Grid>
+            </StackPanel>
+          </StackPanel>
+
+          <!-- Columna derecha: Exposición, Temperatura de Color, Filtros rápidos, Fondo, Reset -->
+          <StackPanel Grid.Column="2" Spacing="8">
+            <TextBlock Text="{Binding Loc[image.exposureGroup]}" FontSize="12.5" FontWeight="SemiBold"
+                       Foreground="{DynamicResource AccentLightBrush}" />
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.blackLevel]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding BlackLevelLabel}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="-20" Maximum="25" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding BlackLevel}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetEffectSliderCommand}" CommandParameter="BlackLevel" ToolTip.Tip="0.00" />
+              </Grid>
+            </StackPanel>
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.exposure]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding ExposureLabel}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="-30" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding Exposure}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetEffectSliderCommand}" CommandParameter="Exposure" ToolTip.Tip="0.0 EV" />
+              </Grid>
+            </StackPanel>
+
+            <TextBlock Text="{Binding Loc[image.colorTempGroup]}" FontSize="12.5" FontWeight="SemiBold"
+                       Foreground="{DynamicResource AccentLightBrush}" Margin="0,2,0,0" />
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.tempOriginal]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding TempOriginalLabel}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="2000" Maximum="12000" TickFrequency="100" IsSnapToTickEnabled="True" Value="{Binding TempOriginal}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetEffectSliderCommand}" CommandParameter="TempOriginal" ToolTip.Tip="6500 K" />
+              </Grid>
+            </StackPanel>
+            <StackPanel Spacing="0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[image.tempIntended]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Grid.Column="1" Text="{Binding TempIntendedLabel}" FontSize="12.5" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <Slider Classes="compact-slider" Minimum="2000" Maximum="12000" TickFrequency="100" IsSnapToTickEnabled="True" Value="{Binding TempIntended}" />
+                <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                        Command="{Binding ResetEffectSliderCommand}" CommandParameter="TempIntended" ToolTip.Tip="6500 K" />
+              </Grid>
+            </StackPanel>
+
+            <TextBlock Text="{Binding Loc[image.quickFilters]}" FontSize="12.5" FontWeight="SemiBold"
+                       Foreground="{DynamicResource AccentLightBrush}" Margin="0,2,0,0" />
+
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[image.warmPaper]}" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding WarmPaperFilter}" OnContent="" OffContent="" />
+            </Grid>
+
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[image.grayscaleClean]}" FontSize="12.5" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding GrayscaleCleanFilter}" OnContent="" OffContent="" />
+            </Grid>
+
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[image.invertColors]}" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding InvertColorsFilter}" OnContent="" OffContent="" />
+            </Grid>
+
+            <StackPanel Spacing="3" Margin="0,2,0,0" IsVisible="{Binding ShowReaderBg}">
+              <TextBlock Text="{Binding Loc[image.readerBg]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Classes="setting-field" SelectedIndex="{Binding ComicReaderBgIndex}" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="{Binding Loc[bg.default]}" />
+                <ComboBoxItem Content="{Binding Loc[bg.black]}" />
+                <ComboBoxItem Content="{Binding Loc[bg.gray]}" />
+                <ComboBoxItem Content="{Binding Loc[bg.white]}" />
+                <ComboBoxItem Content="{Binding Loc[bg.cream]}" />
+                <ComboBoxItem Content="{Binding Loc[bg.custom]}" />
+              </ComboBox>
+              <ctrl:ColorSwatchButton SelectedColor="{Binding ComicReaderBgColor, Mode=TwoWay}"
+                                      IsVisible="{Binding IsComicReaderBgCustom}"
+                                      Margin="0,0,0,2"
+                                      ToolTip.Tip="{Binding Loc[settings.pickColor]}" />
+            </StackPanel>
+
+            <TextBlock Text="{Binding Loc[image.previewHint]}" FontSize="11" FontStyle="Italic"
+                       IsVisible="{Binding ShowReaderBg}"
+                       Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+
+            <Button Classes="secondary-btn" Command="{Binding ResetComicEffectsCommand}"
+                    Content="{Binding Loc[image.resetDefaults]}"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+          </StackPanel>
+        </Grid>
+      </StackPanel>
+    </Border>
+
+    <!-- SUB-DIÁLOGO MODAL: GUARDAR PRESET -->
+    <Border IsVisible="{Binding IsSavePresetOpen}"
+            Background="#88000000" CornerRadius="12" ZIndex="10">
+      <Border Width="340"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              Padding="18" CornerRadius="10"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{Binding Loc[effects.savePresetTitle]}" FontWeight="Bold" FontSize="14.5"
+                     Foreground="{DynamicResource AccentLightBrush}" />
+          <TextBox x:Name="PresetNameBox"
+                   Text="{Binding PresetNameInput, Mode=TwoWay}"
+                   Watermark="{Binding Loc[effects.presetNamePlaceholder]}"
+                   KeyDown="PresetNameBox_KeyDown" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Classes="secondary-btn" Command="{Binding CancelSavePresetCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+            <Button Classes="primary-btn" Command="{Binding ConfirmSavePresetCommand}"
+                    Content="{Binding Loc[epub.saveNote]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Border>
+  </Panel>
+</UserControl>

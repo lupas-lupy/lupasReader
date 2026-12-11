@@ -45,6 +45,8 @@
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.wheelPage]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="{Binding Loc[key.mouseWheel]}" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.nextComic]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + →" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.prevComic]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + ←" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.webtoonArrows]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="↑ / ↓" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.webtoonPageStep]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="RePág / AvPág" /></Border></Grid>
             </StackPanel>
 
             <!-- Vista y Zoom -->
@@ -56,6 +58,7 @@
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.thumbs]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="T" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.zoom]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + Rueda / + / −" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.zoomReset]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="0" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.doubleClickZoom]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="{Binding Loc[key.doubleClick]}" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.pan]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="{Binding Loc[key.drag]}" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.magnifier]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Z" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.magnifierSize]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Z + Rueda" /></Border></Grid>
@@ -89,6 +92,14 @@
                         IsVisible="{Binding IsAboutTab}">
               <Image Source="avares://LupasReader/Assets/icon.png" Width="64" Height="64" HorizontalAlignment="Center" />
               <TextBlock Text="LupasReader" FontSize="20" FontWeight="Bold" HorizontalAlignment="Center" />
+              <Button Background="Transparent" BorderThickness="0" Padding="4,2"
+                      HorizontalAlignment="Center" Cursor="Hand"
+                      Click="WebsiteLink_Click">
+                <TextBlock Text="https://reader.lupasfreeware.org/"
+                           Foreground="{DynamicResource AccentLightBrush}"
+                           TextDecorations="Underline"
+                           FontSize="13" />
+              </Button>
               <TextBlock Text="{Binding Loc[about.desc]}" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" />
               <StackPanel Orientation="Horizontal" Spacing="24" HorizontalAlignment="Center" Margin="0,6,0,0">
                 <StackPanel>

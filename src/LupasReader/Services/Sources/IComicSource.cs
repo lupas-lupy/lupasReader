@@ -10,6 +10,8 @@ public interface IComicSource : IDisposable
     IReadOnlyList<ChapterInfo> Chapters { get; }
     ComicMetadata? Metadata { get; }
     bool IsSolidStream { get; }
+    string? ComicInfoRelativePath => null;
+    byte[]? GetComicInfoXmlBytes() => null;
 
     Task<byte[]?> GetPageBytesAsync(int index, CancellationToken ct = default);
     Task<SKBitmap?> DecodePageAsync(int index, CancellationToken ct = default);

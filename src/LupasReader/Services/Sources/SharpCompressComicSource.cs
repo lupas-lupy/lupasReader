@@ -22,11 +22,15 @@ public abstract class SharpCompressComicSource : IComicSource
     private readonly Task? _bgTask;
     private bool _disposed;
 
+    private readonly byte[]? _comicInfoBytes;
+    private readonly string? _comicInfoRelPath;
     public string FilePath { get; }
     public IReadOnlyList<ComicPage> Pages { get; }
     public IReadOnlyList<ChapterInfo> Chapters { get; }
     public ComicMetadata? Metadata { get; }
     public bool IsSolidStream { get; }
+    public string? ComicInfoRelativePath => _comicInfoRelPath;
+    public byte[]? GetComicInfoXmlBytes() => _comicInfoBytes;
 
     protected SharpCompressComicSource(string filePath, IArchive archive)
     {
@@ -45,7 +49,11 @@ public abstract class SharpCompressComicSource : IComicSource
                 try
                 {
                     using var xs = xmlEntry.OpenEntryStream();
-                    Metadata = ComicInfoParser.Parse(xs);
+                    using var ms = new MemoryStream();
+                    xs.CopyTo(ms);
+                    _comicInfoBytes = ms.ToArray();
+                    _comicInfoRelPath = ComicSourceHelpers.NormalizeRelativePath(xmlEntry.Key!);
+                    Metadata = ComicInfoParser.Parse(_comicInfoBytes);
                 }
                 catch { }
             }

@@ -297,21 +297,28 @@
       <!-- BARRA INFERIOR -->
       <Border x:Name="BottomBar"
               Grid.Row="2"
-              Height="40"
               Background="{DynamicResource BgToolbarBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}"
               BorderThickness="0,1,0,0"
-              Padding="12,0">
+              Padding="12,3">
         <Grid ColumnDefinitions="Auto,*,Auto">
           <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
             <Button Classes="tb-icon" Command="{Binding FirstChapterCommand}"
-                    ToolTip.Tip="{Binding Loc[nav.first]}" Content="⏮" />
+                    ToolTip.Tip="{Binding Loc[nav.first]}" ToolTip.Placement="Top" ToolTip.VerticalOffset="-6">
+              <PathIcon Width="12" Height="12" Data="M5,5 H7.5 V19 H5 Z M9.5,12 L19,5 V19 Z" />
+            </Button>
             <Button Classes="tb-icon" Command="{Binding PrevStepCommand}"
-                    ToolTip.Tip="{Binding Loc[nav.prev]}" Content="◀" />
+                    ToolTip.Tip="{Binding Loc[nav.prev]}" ToolTip.Placement="Top" ToolTip.VerticalOffset="-6">
+              <PathIcon Width="12" Height="12" Data="M16.5,5 L7.5,12 L16.5,19 Z" />
+            </Button>
             <Button Classes="tb-icon" Command="{Binding NextStepCommand}"
-                    ToolTip.Tip="{Binding Loc[nav.next]}" Content="▶" />
+                    ToolTip.Tip="{Binding Loc[nav.next]}" ToolTip.Placement="Top" ToolTip.VerticalOffset="-6">
+              <PathIcon Width="12" Height="12" Data="M7.5,5 L16.5,12 L7.5,19 Z" />
+            </Button>
             <Button Classes="tb-icon" Command="{Binding LastChapterCommand}"
-                    ToolTip.Tip="{Binding Loc[nav.last]}" Content="⏭" />
+                    ToolTip.Tip="{Binding Loc[nav.last]}" ToolTip.Placement="Top" ToolTip.VerticalOffset="-6">
+              <PathIcon Width="12" Height="12" Data="M5,5 L14.5,12 L5,19 Z M16.5,5 H19 V19 H16.5 Z" />
+            </Button>
           </StackPanel>
 
           <Grid Grid.Column="1" x:Name="ProgressTrack"

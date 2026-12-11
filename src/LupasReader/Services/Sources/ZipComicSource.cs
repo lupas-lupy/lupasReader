@@ -14,11 +14,15 @@ public sealed class ZipComicSource : IComicSource
     private readonly SemaphoreSlim _ioLock = new(1, 1);
     private bool _disposed;
 
+    private readonly byte[]? _comicInfoBytes;
+    private readonly string? _comicInfoRelPath;
     public string FilePath { get; }
     public IReadOnlyList<ComicPage> Pages { get; }
     public IReadOnlyList<ChapterInfo> Chapters { get; }
     public ComicMetadata? Metadata { get; }
     public bool IsSolidStream => false;
+    public string? ComicInfoRelativePath => _comicInfoRelPath;
+    public byte[]? GetComicInfoXmlBytes() => _comicInfoBytes;
 
     public ZipComicSource(string filePath)
     {
@@ -34,7 +38,11 @@ public sealed class ZipComicSource : IComicSource
             try
             {
                 using var xs = xmlEntry.Open();
-                Metadata = ComicInfoParser.Parse(xs);
+                using var ms = new MemoryStream();
+                xs.CopyTo(ms);
+                _comicInfoBytes = ms.ToArray();
+                _comicInfoRelPath = ComicSourceHelpers.NormalizeRelativePath(xmlEntry.FullName);
+                Metadata = ComicInfoParser.Parse(_comicInfoBytes);
             }
             catch { }
         }

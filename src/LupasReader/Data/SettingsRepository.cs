@@ -60,7 +60,7 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.ContinuePrevious), out v) && Enum.TryParse<ContinueBehavior>(v, true, out var cb)) s.ContinuePrevious = cb;
         if (map.TryGetValue(nameof(AppSettings.EndOfComicAction), out v) && Enum.TryParse<EndOfComicBehavior>(v, true, out var ecb)) s.EndOfComicAction = ecb;
 
-        if (map.TryGetValue(nameof(AppSettings.ExportFormat), out v)) s.ExportFormat = v == "png" ? "png" : "webp";
+        if (map.TryGetValue(nameof(AppSettings.ExportFormat), out v)) s.ExportFormat = v is "png" or "jpg" ? v : "webp";
         if (map.TryGetValue(nameof(AppSettings.ExportQuality), out v) && int.TryParse(v, out i)) s.ExportQuality = Math.Clamp(i, 1, 100);
         if (map.TryGetValue(nameof(AppSettings.ExportScaleMode), out v)) s.ExportScaleMode = v;
         if (map.TryGetValue(nameof(AppSettings.ExportScaleValue), out v) && int.TryParse(v, out i)) s.ExportScaleValue = i;
