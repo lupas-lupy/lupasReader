@@ -105,6 +105,18 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.TtsHighlightParagraph), out v) && bool.TryParse(v, out b)) s.TtsHighlightParagraph = b;
         if (map.TryGetValue(nameof(AppSettings.TtsAutoScroll), out v) && bool.TryParse(v, out b)) s.TtsAutoScroll = b;
 
+        if (map.TryGetValue(nameof(AppSettings.ExplorerRememberDriveFolder), out v) && bool.TryParse(v, out b)) s.ExplorerRememberDriveFolder = b;
+        if (map.TryGetValue(nameof(AppSettings.ExplorerLastFolder), out v)) s.ExplorerLastFolder = v;
+        if (map.TryGetValue(nameof(AppSettings.ExplorerFilterIndex), out v) && int.TryParse(v, out i)) s.ExplorerFilterIndex = Math.Clamp(i, 0, 4);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerSortIndex), out v) && int.TryParse(v, out i)) s.ExplorerSortIndex = Math.Clamp(i, 0, 2);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerCardScaleIndex), out v) && int.TryParse(v, out i)) s.ExplorerCardScaleIndex = Math.Clamp(i, 0, 3);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerDrivePathsJson), out v) && !string.IsNullOrWhiteSpace(v)) s.ExplorerDrivePathsJson = v;
+        if (map.TryGetValue(nameof(AppSettings.ExplorerSidebarOpen), out v) && bool.TryParse(v, out b)) s.ExplorerSidebarOpen = b;
+        if (map.TryGetValue(nameof(AppSettings.ExplorerBookmarksOpen), out v) && bool.TryParse(v, out b)) s.ExplorerBookmarksOpen = b;
+        if (map.TryGetValue(nameof(AppSettings.ExplorerSidebarWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerSidebarWidth = Math.Max(260, d);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerShowFileSize), out v) && bool.TryParse(v, out b)) s.ExplorerShowFileSize = b;
+        if (map.TryGetValue(nameof(AppSettings.ExplorerShowFoldersInGrid), out v) && bool.TryParse(v, out b)) s.ExplorerShowFoldersInGrid = b;
+
         return s;
     }
 
@@ -205,6 +217,17 @@ public sealed class SettingsRepository
             (nameof(AppSettings.TtsAutoAdvanceChapter), s.TtsAutoAdvanceChapter),
             (nameof(AppSettings.TtsHighlightParagraph), s.TtsHighlightParagraph),
             (nameof(AppSettings.TtsAutoScroll), s.TtsAutoScroll),
+            (nameof(AppSettings.ExplorerRememberDriveFolder), s.ExplorerRememberDriveFolder),
+            (nameof(AppSettings.ExplorerLastFolder), s.ExplorerLastFolder),
+            (nameof(AppSettings.ExplorerFilterIndex), s.ExplorerFilterIndex),
+            (nameof(AppSettings.ExplorerSortIndex), s.ExplorerSortIndex),
+            (nameof(AppSettings.ExplorerCardScaleIndex), s.ExplorerCardScaleIndex),
+            (nameof(AppSettings.ExplorerDrivePathsJson), s.ExplorerDrivePathsJson),
+            (nameof(AppSettings.ExplorerSidebarOpen), s.ExplorerSidebarOpen),
+            (nameof(AppSettings.ExplorerBookmarksOpen), s.ExplorerBookmarksOpen),
+            (nameof(AppSettings.ExplorerSidebarWidth), s.ExplorerSidebarWidth),
+            (nameof(AppSettings.ExplorerShowFileSize), s.ExplorerShowFileSize),
+            (nameof(AppSettings.ExplorerShowFoldersInGrid), s.ExplorerShowFoldersInGrid),
         };
 
         lock (_lock)

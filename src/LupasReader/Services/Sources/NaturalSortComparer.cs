@@ -54,6 +54,10 @@ public sealed class NaturalSortComparer : IComparer<string>
             {
                 char cx = char.ToUpperInvariant(x[ix]);
                 char cy = char.ToUpperInvariant(y[iy]);
+                int rx = GetCharRank(cx);
+                int ry = GetCharRank(cy);
+                if (rx != ry)
+                    return rx.CompareTo(ry);
                 if (cx != cy)
                     return cx.CompareTo(cy);
                 ix++;
@@ -63,4 +67,7 @@ public sealed class NaturalSortComparer : IComparer<string>
 
         return (lx - ix).CompareTo(ly - iy);
     }
+
+    private static int GetCharRank(char c) =>
+        !char.IsLetterOrDigit(c) ? 0 : (char.IsDigit(c) ? 1 : 2);
 }

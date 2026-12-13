@@ -32,6 +32,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public LocalizationService Loc => _loc;
     public AppSettings Settings => _settings;
     public LibraryViewModel Library { get; }
+    public ExplorerViewModel Explorer { get; }
     public SettingsViewModel SettingsVm { get; }
     public HelpDialogViewModel HelpVm { get; }
     public ExportDialogViewModel ExportVm { get; }
@@ -68,11 +69,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     public bool IsReaderActive => ActiveTab?.IsReaderMode == true;
     public bool IsEpubActive => ActiveTab?.IsEpubMode == true;
+    public bool IsExplorerActive => ActiveTab?.IsExplorerMode == true;
     public bool IsAnyReaderActive => ActiveTab?.IsAnyReaderMode == true;
     public bool ShowTabsBar => !IsFullscreen;
 
     public Func<Task<string?>>? RequestOpenFilePathAsync { get; set; }
     public Func<Task<string?>>? RequestOpenFolderPathAsync { get; set; }
+    public Action<string>? CopyTextToClipboard { get; set; }
     public event Action<string>? ThemeApplyRequested;
     public event Action? FullscreenToggleRequested;
     public event Action? MinimizeRequested;
@@ -92,6 +95,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         LocalizationService loc,
         AppSettings settings,
         LibraryViewModel library,
+        ExplorerViewModel explorer,
         SettingsViewModel settingsVm,
         HelpDialogViewModel helpVm,
         ExportDialogViewModel exportVm,
@@ -109,6 +113,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         _loc = loc;
         _settings = settings;
         Library = library;
+        Explorer = explorer;
         SettingsVm = settingsVm;
         HelpVm = helpVm;
         ExportVm = exportVm;
@@ -118,6 +123,29 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         UpdateNightOverlay();
 
         Library.ComicOpenRequested += fp => _ = OpenComicAsync(fp);
+        Explorer.FileOpenRequested += fp => _ = OpenComicAsync(fp, openInNewTabIfReading: true);
+        Explorer.SendToBatchExportRequested += paths =>
+        {
+            if (BatchExportVm.IsProgressModalOpen || BatchExportVm.IsConverting) return;
+            BatchExportVm.Open();
+            BatchExportVm.AddFiles(paths);
+        };
+        Explorer.SendFoldersToBatchExportRequested += folders =>
+        {
+            if (BatchExportVm.IsProgressModalOpen || BatchExportVm.IsConverting) return;
+            BatchExportVm.Open();
+            BatchExportVm.AddFolders(folders, recursive: true);
+        };
+        Explorer.LibraryChanged += () => Library.Refresh();
+        Explorer.AlertRequested += ShowAlert;
+        Explorer.CopyTextRequested += text => CopyTextToClipboard?.Invoke(text);
+        Explorer.SettingsRequested += () => SettingsVm.Toggle();
+        Explorer.BatchExportRequested += OpenBatchExport;
+        BatchExportVm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(BatchExportViewModel.IsProgressModalOpen))
+                Explorer.IsBatchExportBusy = BatchExportVm.IsProgressModalOpen;
+        };
 
         SettingsVm.ThemeChanged += theme =>
         {
@@ -159,6 +187,50 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
                 foreach (var st in savedTabs)
                 {
+                    if (string.Equals(st.FilePath, "library://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        TabViewModel libTab;
+                        if (!firstUsed)
+                        {
+                            libTab = Tabs[0];
+                            firstUsed = true;
+                        }
+                        else
+                        {
+                            libTab = new TabViewModel(_loc);
+                            Tabs.Add(libTab);
+                        }
+
+                        libTab.ResetToLibrary();
+                        if (st.IsActive)
+                            targetActive = libTab;
+                        continue;
+                    }
+
+                    if (st.FilePath.StartsWith("explorer://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string targetDir = st.FilePath["explorer://".Length..];
+                        TabViewModel expTab;
+                        if (!firstUsed)
+                        {
+                            expTab = Tabs[0];
+                            firstUsed = true;
+                        }
+                        else
+                        {
+                            expTab = new TabViewModel(_loc);
+                            Tabs.Add(expTab);
+                        }
+
+                        expTab.SetExplorer(Explorer);
+                        if (!Explorer.RestoreSessionFolder(targetDir) && !string.IsNullOrWhiteSpace(targetDir))
+                            ShowAlert(_loc.Translate("explorer.sessionDirUnavailable", ("path", targetDir)));
+
+                        if (st.IsActive)
+                            targetActive = expTab;
+                        continue;
+                    }
+
                     if (!File.Exists(st.FilePath) && !Directory.Exists(st.FilePath)) continue;
                     TabViewModel tab;
                     if (!firstUsed)
@@ -240,7 +312,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         }
         OnPropertyChanged(nameof(IsReaderActive));
         OnPropertyChanged(nameof(IsEpubActive));
+        OnPropertyChanged(nameof(IsExplorerActive));
         OnPropertyChanged(nameof(IsAnyReaderActive));
+        if (value?.IsExplorerMode == true)
+            Explorer.RefreshLibraryBadges();
     }
 
     public void ActivateTab(TabViewModel tab)
@@ -703,8 +778,29 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         SettingsVm.AttachReader(null);
         OnPropertyChanged(nameof(IsReaderActive));
         OnPropertyChanged(nameof(IsEpubActive));
+        OnPropertyChanged(nameof(IsExplorerActive));
         OnPropertyChanged(nameof(IsAnyReaderActive));
         Library.Refresh();
+        Explorer.RefreshLibraryBadges();
+        PersistSession();
+    }
+
+    [RelayCommand]
+    public void OpenExplorerTab()
+    {
+        var existing = Tabs.FirstOrDefault(t => t.IsExplorerMode);
+        if (existing is not null)
+        {
+            ActivateTab(existing);
+            return;
+        }
+
+        ActiveTab?.Reader?.SaveProgressNow();
+        ActiveTab?.EpubReader?.SaveProgressNow();
+        var tab = new TabViewModel(_loc);
+        tab.SetExplorer(Explorer);
+        Tabs.Add(tab);
+        ActivateTab(tab);
         PersistSession();
     }
 
@@ -775,9 +871,25 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (_isRestoringSession) return;
         var list = new List<SessionTabEntry>();
         int order = 0;
+        bool savedLibrary = false;
+        bool anyLibraryActive = Tabs.Any(x => !x.IsAnyReaderMode && ReferenceEquals(x, ActiveTab));
         foreach (var t in Tabs)
         {
-            if (t.IsReaderMode && t.Reader is not null)
+            if (!t.IsAnyReaderMode)
+            {
+                if (!savedLibrary)
+                {
+                    savedLibrary = true;
+                    list.Add(new SessionTabEntry
+                    {
+                        OrderIndex = order++,
+                        FilePath = "library://",
+                        CurrentPage = 0,
+                        IsActive = anyLibraryActive
+                    });
+                }
+            }
+            else if (t.IsReaderMode && t.Reader is not null)
             {
                 list.Add(new SessionTabEntry
                 {
@@ -794,6 +906,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     OrderIndex = order++,
                     FilePath = t.EpubReader.BookPath,
                     CurrentPage = t.EpubReader.CurrentChapterIndex,
+                    IsActive = ReferenceEquals(t, ActiveTab)
+                });
+            }
+            else if (t.IsExplorerMode && t.Explorer is not null)
+            {
+                list.Add(new SessionTabEntry
+                {
+                    OrderIndex = order++,
+                    FilePath = "explorer://" + t.Explorer.CurrentPath,
+                    CurrentPage = 0,
                     IsActive = ReferenceEquals(t, ActiveTab)
                 });
             }

@@ -89,13 +89,16 @@
         </StackPanel>
       </Border>
 
-      <!-- ÁREA DE CONTENIDO (BIBLIOTECA O LECTOR) -->
+      <!-- ÁREA DE CONTENIDO (BIBLIOTECA, LECTOR O EXPLORADOR) -->
       <Panel Grid.Row="2">
         <v:LibraryView IsVisible="{Binding !IsAnyReaderActive}" />
         <Panel IsVisible="{Binding IsReaderActive}">
           <v:ReaderView DataContext="{Binding ActiveTab.Reader}" />
         </Panel>
         <Panel x:Name="EpubViewsHost" IsVisible="{Binding IsEpubActive}" />
+        <Panel IsVisible="{Binding IsExplorerActive}">
+          <v:ExplorerView DataContext="{Binding Explorer}" />
+        </Panel>
       </Panel>
     </Grid>
 

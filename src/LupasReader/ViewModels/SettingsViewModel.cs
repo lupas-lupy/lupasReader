@@ -29,6 +29,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private readonly LibraryRepository _libraryRepo;
     private readonly AppDatabase _db;
     private readonly ThumbnailCacheRepository _thumbCacheRepo;
+    private readonly ExplorerRepository _explorerRepo;
     private readonly LogService _logService;
     private readonly LocalizationService _loc;
     private readonly AppSettings _settings;
@@ -143,7 +144,10 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public bool IsEpubTabSelected => SelectedTabIndex == 3;
     public bool IsInterfaceTabSelected => SelectedTabIndex == 4;
     public bool IsSystemTabSelected => SelectedTabIndex == 5;
-    public bool IsSimpleTabSelected => IsAppearanceTabSelected || IsInterfaceTabSelected || IsSystemTabSelected;
+    public bool IsExplorerTabSelected => SelectedTabIndex == 6;
+    public bool IsSimpleTabSelected => IsAppearanceTabSelected || IsInterfaceTabSelected || IsSystemTabSelected || IsExplorerTabSelected;
+
+    [ObservableProperty] private int _explorerDriveBehaviorIndex; // 0=Ir a raíz, 1=Recordar carpeta
     public bool IsEpubCustomTheme => EpubThemeIndex == 3;
     public bool IsComicReaderBgCustom => ComicReaderBgIndex == 5;
     public bool IsGlobalReaderBgCustom => GlobalReaderBgIndex == 5;
@@ -170,6 +174,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         LibraryRepository libraryRepo,
         AppDatabase db,
         ThumbnailCacheRepository thumbCacheRepo,
+        ExplorerRepository explorerRepo,
         LogService logService,
         LocalizationService loc,
         AppSettings settings)
@@ -178,6 +183,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         _libraryRepo = libraryRepo;
         _db = db;
         _thumbCacheRepo = thumbCacheRepo;
+        _explorerRepo = explorerRepo;
         _logService = logService;
         _loc = loc;
         _settings = settings;
@@ -220,6 +226,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         _suppressSave = true;
         ThemeIndex = _settings.Theme == "light" ? 1 : 0;
         LibraryCardScaleIndex = Math.Clamp(_settings.LibraryCardScaleIndex, 0, 3);
+        ExplorerDriveBehaviorIndex = _settings.ExplorerRememberDriveFolder ? 1 : 0;
         GlobalReaderBgIndex = BgKeyToIndex(_settings.ReaderBg);
         GlobalReaderBgColor = BgKeyToColor(_settings.ReaderBg, _settings.Theme);
         NightFilter = _settings.NightFilter;
@@ -327,6 +334,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsEpubTabSelected));
         OnPropertyChanged(nameof(IsInterfaceTabSelected));
         OnPropertyChanged(nameof(IsSystemTabSelected));
+        OnPropertyChanged(nameof(IsExplorerTabSelected));
         OnPropertyChanged(nameof(IsSimpleTabSelected));
         OnPropertyChanged(nameof(IsComicReaderBgCustom));
     }
@@ -378,9 +386,17 @@ public sealed partial class SettingsViewModel : ViewModelBase
     {
         if (int.TryParse(tabIdx, out int idx))
         {
-            SelectedTabIndex = Math.Clamp(idx, 1, 5);
+            SelectedTabIndex = Math.Clamp(idx, 1, 6);
             NotifyTabSelectionChanged();
         }
+    }
+
+    partial void OnExplorerDriveBehaviorIndexChanged(int value)
+    {
+        if (_suppressSave) return;
+        bool remember = value == 1;
+        _settings.ExplorerRememberDriveFolder = remember;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerRememberDriveFolder), remember);
     }
 
     // ── Cambios de Cómic actual ──
@@ -949,7 +965,13 @@ public sealed partial class SettingsViewModel : ViewModelBase
         try
         {
             var before = $"{_db.GetDatabaseSizeMb():0.##} MB";
-            int removed = await Task.Run(() => _thumbCacheRepo.ClearAll());
+            int removed = await Task.Run(() =>
+            {
+                int thumbs = _thumbCacheRepo.ClearAll();
+                int covers = _explorerRepo.ClearAllCovers();
+                _db.CompactDatabase();
+                return thumbs + covers;
+            });
             var after = $"{_db.GetDatabaseSizeMb():0.##} MB";
             DatabaseSizeText = after;
             DatabaseStatusMessage = _loc.Translate("settings.dbCacheCleared",

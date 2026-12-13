@@ -118,15 +118,18 @@ public partial class App : Application
         services.AddSingleton<SessionRepository>();
         services.AddSingleton<EbookAnnotationRepository>();
         services.AddSingleton<EffectPresetRepository>();
+        services.AddSingleton<ExplorerRepository>();
         services.AddSingleton(sp => sp.GetRequiredService<SettingsRepository>().Load());
 
         services.AddSingleton<LogService>();
         services.AddSingleton(_ => LupasReader.Services.Epub.TtsServiceFactory.Create());
         services.AddSingleton<LocalizationService>();
         services.AddSingleton<ImageProcessingService>();
+        services.AddSingleton<ExplorerCoverService>();
         services.AddSingleton<CbzExportService>();
 
         services.AddSingleton<LibraryViewModel>();
+        services.AddSingleton<ExplorerViewModel>();
         services.AddSingleton<SettingsViewModel>();
         services.AddSingleton<HelpDialogViewModel>();
         services.AddSingleton<ExportDialogViewModel>();

@@ -1,0 +1,1664 @@
+using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
+using System.Text.Json;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using LupasReader.Data;
+using LupasReader.Models;
+using LupasReader.Services;
+using LupasReader.Services.Epub;
+using LupasReader.Services.Sources;
+
+namespace LupasReader.ViewModels;
+
+public sealed class ExplorerBreadcrumbItem
+{
+    public string Label { get; }
+    public string FullPath { get; }
+
+    public ExplorerBreadcrumbItem(string label, string fullPath)
+    {
+        Label = label;
+        FullPath = fullPath;
+    }
+}
+
+public sealed class ExplorerQuickAccessItem
+{
+    public string Label { get; }
+    public string Icon { get; }
+    public string FolderPath { get; }
+
+    public ExplorerQuickAccessItem(string label, string icon, string folderPath)
+    {
+        Label = label;
+        Icon = icon;
+        FolderPath = folderPath;
+    }
+}
+
+public sealed partial class ExplorerFolderItemViewModel : ObservableObject
+{
+    public string FullPath { get; }
+    public string Name { get; }
+    public DateTime ModifiedUtc { get; }
+    public string ModifiedText { get; }
+    public bool IsParentEntry { get; }
+    [ObservableProperty] private bool _isBookmarked;
+    [ObservableProperty] private bool _isSelected;
+    public ObservableCollection<Bitmap> PreviewCovers { get; } = [];
+    public bool HasPreviewCovers => PreviewCovers.Count > 0;
+
+    public ExplorerFolderItemViewModel(string fullPath, string name, DateTime modifiedUtc, bool isBookmarked, bool isParentEntry = false)
+    {
+        FullPath = fullPath;
+        Name = name;
+        ModifiedUtc = modifiedUtc;
+        IsParentEntry = isParentEntry;
+        ModifiedText = isParentEntry ? "" : modifiedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        _isBookmarked = isBookmarked;
+        PreviewCovers.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasPreviewCovers));
+    }
+}
+
+public sealed partial class ExplorerFileItemViewModel : ObservableObject
+{
+    public string FilePath { get; }
+    public string FolderPath { get; }
+    public string Name { get; }
+    public long FileSize { get; }
+    public string FileSizeText { get; }
+    public DateTime ModifiedUtc { get; }
+    public long ModifiedTicks => ModifiedUtc.Ticks;
+    public string ModifiedText { get; }
+    public ExplorerFileKind Kind { get; }
+    public string DefaultIconGlyph => Kind switch
+    {
+        ExplorerFileKind.Pdf => "📄",
+        ExplorerFileKind.Ebook => "📖",
+        _ => "📚"
+    };
+    public string KindLabel => Kind switch
+    {
+        ExplorerFileKind.Pdf => "PDF",
+        ExplorerFileKind.Ebook => Path.GetExtension(Name).TrimStart('.').ToUpperInvariant(),
+        _ => Path.GetExtension(Name).TrimStart('.').ToUpperInvariant()
+    };
+
+    [ObservableProperty] private Bitmap? _coverImage;
+    [ObservableProperty] private bool _isSelected;
+    [ObservableProperty] private bool _isInLibrary;
+    [ObservableProperty] private int _readingProgressPercent;
+    [ObservableProperty] private bool _isLoadingCover;
+
+    public bool HasCover => CoverImage is not null;
+    public bool HasReadingProgress => ReadingProgressPercent > 0;
+    public double ProgressFraction => ReadingProgressPercent / 100.0;
+    public Stretch CoverStretch => CoverImage is not null && CoverImage.PixelSize.Width > CoverImage.PixelSize.Height
+        ? Stretch.Uniform
+        : Stretch.UniformToFill;
+
+    internal bool CoverQueuedOrLoaded;
+    internal int PriorityScore;
+
+    public ExplorerFileItemViewModel(
+        string filePath,
+        string folderPath,
+        string name,
+        long fileSize,
+        DateTime modifiedUtc,
+        ExplorerFileKind kind,
+        bool isInLibrary,
+        int readingProgressPercent)
+    {
+        FilePath = filePath;
+        FolderPath = folderPath;
+        Name = name;
+        FileSize = fileSize;
+        FileSizeText = FormatBytes(fileSize);
+        ModifiedUtc = modifiedUtc;
+        ModifiedText = modifiedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        Kind = kind;
+        _isInLibrary = isInLibrary;
+        _readingProgressPercent = readingProgressPercent;
+    }
+
+    partial void OnCoverImageChanged(Bitmap? value)
+    {
+        OnPropertyChanged(nameof(HasCover));
+        OnPropertyChanged(nameof(CoverStretch));
+    }
+
+    partial void OnReadingProgressPercentChanged(int value)
+    {
+        OnPropertyChanged(nameof(HasReadingProgress));
+        OnPropertyChanged(nameof(ProgressFraction));
+    }
+
+    public static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        double kb = bytes / 1024.0;
+        if (kb < 1024) return $"{kb:0.#} KB";
+        double mb = kb / 1024.0;
+        if (mb < 1024) return $"{mb:0.##} MB";
+        return $"{mb / 1024.0:0.##} GB";
+    }
+}
+
+public sealed partial class ExplorerBookmarkItemViewModel : ObservableObject
+{
+    public long Id { get; }
+    public string FolderPath { get; }
+    public string FolderName { get; }
+    [ObservableProperty] private string _comment;
+    public bool HasComment => !string.IsNullOrWhiteSpace(Comment);
+
+    public ExplorerBookmarkItemViewModel(ExplorerBookmark bm)
+    {
+        Id = bm.Id;
+        FolderPath = bm.FolderPath;
+        string name = Path.GetFileName(bm.FolderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        FolderName = string.IsNullOrWhiteSpace(name) ? bm.FolderPath : name;
+        _comment = bm.Comment;
+    }
+
+    partial void OnCommentChanged(string value) => OnPropertyChanged(nameof(HasComment));
+}
+
+public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
+{
+    private readonly ExplorerRepository _explorerRepo;
+    private readonly LibraryRepository _libraryRepo;
+    private readonly SettingsRepository _settingsRepo;
+    private readonly ExplorerCoverService _coverService;
+    private readonly ImageProcessingService _imageSvc;
+    private readonly AppSettings _settings;
+    private readonly LocalizationService _loc;
+
+    private readonly Stack<string> _backStack = new();
+    private readonly Stack<string> _forwardStack = new();
+    private readonly Dictionary<string, string> _driveLastPaths = new(StringComparer.OrdinalIgnoreCase);
+
+    private List<ExplorerFileItemViewModel> _allFilesInDir = [];
+    private CancellationTokenSource? _coverCts;
+    private CancellationTokenSource? _folderPreviewCts;
+    private readonly ConcurrentQueue<ExplorerFileItemViewModel> _priorityQueue = new();
+    private FileSystemWatcher? _watcher;
+    private DispatcherTimer? _watcherDebounce;
+    private bool _suppressDriveChange;
+    private int _anchorIndex = -1;
+    public int FocusedFileIndex { get; private set; } = -1;
+    public int FocusedFolderIndex { get; private set; } = -1;
+    public int FocusedDisplayIndex { get; private set; } = -1;
+
+    public LocalizationService Loc => _loc;
+
+    public ObservableCollection<string> Drives { get; } = [];
+    public ObservableCollection<ExplorerBreadcrumbItem> Breadcrumbs { get; } = [];
+    public ObservableCollection<ExplorerQuickAccessItem> QuickAccess { get; } = [];
+    public ObservableCollection<ExplorerFolderItemViewModel> Folders { get; } = [];
+    public ObservableCollection<ExplorerFolderItemViewModel> FilteredFolders { get; } = [];
+    public ObservableCollection<ExplorerFileItemViewModel> Files { get; } = [];
+    public ObservableCollection<object> DisplayItems { get; } = [];
+    public ObservableCollection<ExplorerBookmarkItemViewModel> Bookmarks { get; } = [];
+
+    [ObservableProperty] private string _currentPath = "";
+    [ObservableProperty] private string _editablePathText = "";
+    [ObservableProperty] private bool _isEditingPath;
+    [ObservableProperty] private string? _selectedDrive;
+    [ObservableProperty] private int _filterIndex;
+    [ObservableProperty] private int _sortIndex;
+    [ObservableProperty] private string _searchQuery = "";
+    [ObservableProperty] private int _cardScaleIndex;
+    [ObservableProperty] private bool _isSidebarOpen = true;
+    [ObservableProperty] private double _sidebarWidth = 280;
+    [ObservableProperty] private bool _isBookmarksPanelOpen = true;
+    [ObservableProperty] private bool _showFileSize = true;
+    [ObservableProperty] private bool _showFoldersInGrid = true;
+    [ObservableProperty] private bool _isBatchExportBusy;
+    [ObservableProperty] private bool _isCurrentFolderBookmarked;
+    [ObservableProperty] private string _statusText = "";
+    [ObservableProperty] private string _coverProgressText = "";
+    [ObservableProperty] private bool _isLoadingCovers;
+    [ObservableProperty] private bool _hasFiles;
+    [ObservableProperty] private bool _hasFolders;
+    [ObservableProperty] private bool _hasFilteredFolders;
+    [ObservableProperty] private bool _hasDisplayItems;
+    [ObservableProperty] private int _selectedFilesCount;
+
+    // Diálogo de añadir/editar marcador
+    [ObservableProperty] private bool _isBookmarkDialogOpen;
+    [ObservableProperty] private string _bookmarkDialogTitle = "";
+    [ObservableProperty] private string _bookmarkCommentInput = "";
+    private long? _editingBookmarkId;
+    private string? _bookmarkTargetPath;
+
+    // Diálogo de marcador inaccesible
+    [ObservableProperty] private bool _isMissingBookmarkDialogOpen;
+    [ObservableProperty] private string _missingBookmarkPromptText = "";
+    private ExplorerBookmarkItemViewModel? _pendingMissingBookmark;
+
+    // Diálogo de propiedades
+    [ObservableProperty] private bool _isPropertiesDialogOpen;
+    [ObservableProperty] private string _propertiesTitle = "";
+    [ObservableProperty] private string _propertiesBody = "";
+
+    public double CardScale => LibraryViewModel.ScaleSteps[Math.Clamp(CardScaleIndex, 0, LibraryViewModel.ScaleSteps.Length - 1)];
+    public double CardWidth => Math.Round(178.0 * CardScale);
+    public double CoverHeight => Math.Round(238.0 * CardScale);
+    public double CardTitleFontSize => Math.Round(13.0 * Math.Clamp(CardScale, 0.9, 1.25), 1);
+
+    public bool CanGoBack => _backStack.Count > 0;
+    public bool CanGoForward => _forwardStack.Count > 0;
+    public bool CanGoUp => !string.IsNullOrEmpty(GetParentPath(CurrentPath));
+    public bool CanGoRoot => !string.IsNullOrEmpty(CurrentPath) &&
+                             !string.Equals(CurrentPath, Path.GetPathRoot(CurrentPath), StringComparison.OrdinalIgnoreCase);
+
+    public event Action<string>? FileOpenRequested;
+    public event Action<IReadOnlyList<string>>? SendToBatchExportRequested;
+    public event Action<IReadOnlyList<string>>? SendFoldersToBatchExportRequested;
+    public event Action? LibraryChanged;
+    public event Action<string>? AlertRequested;
+    public event Action<string>? CopyTextRequested;
+    public event Action? SettingsRequested;
+    public event Action? BatchExportRequested;
+
+    public ExplorerViewModel(
+        ExplorerRepository explorerRepo,
+        LibraryRepository libraryRepo,
+        SettingsRepository settingsRepo,
+        ExplorerCoverService coverService,
+        ImageProcessingService imageSvc,
+        AppSettings settings,
+        LocalizationService loc)
+    {
+        _explorerRepo = explorerRepo;
+        _libraryRepo = libraryRepo;
+        _settingsRepo = settingsRepo;
+        _coverService = coverService;
+        _imageSvc = imageSvc;
+        _settings = settings;
+        _loc = loc;
+
+        _filterIndex = Math.Clamp(_settings.ExplorerFilterIndex, 0, 4);
+        _sortIndex = Math.Clamp(_settings.ExplorerSortIndex, 0, 2);
+        _cardScaleIndex = Math.Clamp(_settings.ExplorerCardScaleIndex, 0, LibraryViewModel.ScaleSteps.Length - 1);
+        _isSidebarOpen = _settings.ExplorerSidebarOpen;
+        _isBookmarksPanelOpen = _settings.ExplorerBookmarksOpen;
+        _sidebarWidth = Math.Max(260, _settings.ExplorerSidebarWidth);
+        _showFileSize = _settings.ExplorerShowFileSize;
+        _showFoldersInGrid = _settings.ExplorerShowFoldersInGrid;
+
+        LoadDriveLastPaths();
+        RefreshDrives();
+        RefreshBookmarks();
+        RefreshQuickAccess();
+
+        _loc.PropertyChanged += (_, _) =>
+        {
+            RefreshQuickAccess();
+            UpdateStatusText();
+        };
+
+        string initial = ResolveInitialDirectory();
+        NavigateTo(initial, recordHistory: false);
+    }
+
+    public void RefreshLibraryBadges()
+    {
+        var libMap = _libraryRepo.GetAll().ToDictionary(e => e.FilePath, e => e, StringComparer.OrdinalIgnoreCase);
+        foreach (var file in _allFilesInDir)
+        {
+            if (libMap.TryGetValue(file.FilePath, out var entry))
+            {
+                file.IsInLibrary = true;
+                file.ReadingProgressPercent = entry.TotalPages > 0
+                    ? (int)Math.Round(entry.CurrentPage * 100.0 / entry.TotalPages)
+                    : 0;
+            }
+            else
+            {
+                file.IsInLibrary = false;
+                file.ReadingProgressPercent = 0;
+            }
+        }
+        RefreshQuickAccess();
+    }
+
+    public void RefreshDrives()
+    {
+        _suppressDriveChange = true;
+        try
+        {
+            Drives.Clear();
+            foreach (var d in DriveInfo.GetDrives())
+            {
+                try
+                {
+                    if (d.IsReady)
+                        Drives.Add(d.Name);
+                }
+                catch { }
+            }
+            if (!string.IsNullOrEmpty(CurrentPath))
+            {
+                string? root = Path.GetPathRoot(CurrentPath);
+                SelectedDrive = Drives.FirstOrDefault(x => string.Equals(x, root, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+        finally
+        {
+            _suppressDriveChange = false;
+        }
+    }
+
+    public void RefreshQuickAccess()
+    {
+        QuickAccess.Clear();
+        AddQuickFolder(_loc["explorer.desktop"], "🖥", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+        AddQuickFolder(_loc["explorer.documents"], "📄", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+        string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        AddQuickFolder(_loc["explorer.downloads"], "⬇", downloads);
+
+        var libFolders = _libraryRepo.GetAll()
+            .Select(e => Path.GetDirectoryName(e.FilePath))
+            .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(3);
+        foreach (var folder in libFolders)
+        {
+            if (folder is null) continue;
+            string label = Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (string.IsNullOrWhiteSpace(label)) label = folder;
+            AddQuickFolder(label, "📚", folder);
+        }
+    }
+
+    private void AddQuickFolder(string label, string icon, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path)) return;
+        if (QuickAccess.Any(q => string.Equals(q.FolderPath, path, StringComparison.OrdinalIgnoreCase))) return;
+        QuickAccess.Add(new ExplorerQuickAccessItem(label, icon, path));
+    }
+
+    public void RefreshBookmarks()
+    {
+        Bookmarks.Clear();
+        var items = _explorerRepo.GetAllBookmarks()
+            .Select(bm => new ExplorerBookmarkItemViewModel(bm))
+            .OrderBy(b => b.FolderName, NaturalSortComparer.Instance)
+            .ThenBy(b => b.FolderPath, NaturalSortComparer.Instance);
+        foreach (var item in items)
+            Bookmarks.Add(item);
+        UpdateCurrentBookmarkFlag();
+    }
+
+    private void UpdateCurrentBookmarkFlag()
+    {
+        IsCurrentFolderBookmarked = !string.IsNullOrEmpty(CurrentPath) && _explorerRepo.IsBookmarked(CurrentPath);
+        var bookmarkedSet = Bookmarks.Select(b => b.FolderPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in Folders)
+            f.IsBookmarked = !f.IsParentEntry && bookmarkedSet.Contains(f.FullPath);
+    }
+
+    partial void OnSelectedDriveChanged(string? value)
+    {
+        if (_suppressDriveChange || string.IsNullOrWhiteSpace(value)) return;
+        string target = value;
+        if (_settings.ExplorerRememberDriveFolder &&
+            _driveLastPaths.TryGetValue(value, out var remembered) &&
+            Directory.Exists(remembered))
+        {
+            target = remembered;
+        }
+        NavigateTo(target);
+    }
+
+    partial void OnFilterIndexChanged(int value)
+    {
+        int clamped = Math.Clamp(value, 0, 4);
+        _settings.ExplorerFilterIndex = clamped;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerFilterIndex), clamped);
+        if (!string.IsNullOrEmpty(CurrentPath))
+            ReloadCurrentDirectoryFilesOnly();
+    }
+
+    partial void OnSortIndexChanged(int value)
+    {
+        int clamped = Math.Clamp(value, 0, 2);
+        _settings.ExplorerSortIndex = clamped;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerSortIndex), clamped);
+        ApplyFileFilterAndSort();
+    }
+
+    partial void OnSearchQueryChanged(string value)
+    {
+        ApplyFileFilterAndSort();
+        ApplyFolderFilter();
+    }
+
+    partial void OnCardScaleIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(CardScale));
+        OnPropertyChanged(nameof(CardWidth));
+        OnPropertyChanged(nameof(CoverHeight));
+        OnPropertyChanged(nameof(CardTitleFontSize));
+        int clamped = Math.Clamp(value, 0, LibraryViewModel.ScaleSteps.Length - 1);
+        _settings.ExplorerCardScaleIndex = clamped;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerCardScaleIndex), clamped);
+    }
+
+    partial void OnIsSidebarOpenChanged(bool value)
+    {
+        _settings.ExplorerSidebarOpen = value;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerSidebarOpen), value);
+    }
+
+    partial void OnIsBookmarksPanelOpenChanged(bool value)
+    {
+        _settings.ExplorerBookmarksOpen = value;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerBookmarksOpen), value);
+    }
+
+    partial void OnSidebarWidthChanged(double value)
+    {
+        double clamped = Math.Max(260, value);
+        _settings.ExplorerSidebarWidth = clamped;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerSidebarWidth), clamped);
+    }
+
+    partial void OnShowFileSizeChanged(bool value)
+    {
+        _settings.ExplorerShowFileSize = value;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerShowFileSize), value);
+    }
+
+    partial void OnShowFoldersInGridChanged(bool value)
+    {
+        _settings.ExplorerShowFoldersInGrid = value;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerShowFoldersInGrid), value);
+        RebuildDisplayItems();
+        if (ShowFoldersInGrid && HasFilteredFolders)
+            StartFolderPreviewsLoading();
+        else
+            CancelFolderPreviewsLoading();
+    }
+
+    public void SelectFolder(ExplorerFolderItemViewModel folder)
+    {
+        for (int i = 0; i < Folders.Count; i++)
+            Folders[i].IsSelected = ReferenceEquals(Folders[i], folder);
+        foreach (var f in Files)
+            f.IsSelected = false;
+        FocusedFolderIndex = Folders.IndexOf(folder);
+        FocusedDisplayIndex = DisplayItems.IndexOf(folder);
+        UpdateSelectionCount();
+    }
+
+    public int MoveFolderSelection(int targetIndex)
+    {
+        if (FilteredFolders.Count == 0) return -1;
+        int idx = Math.Clamp(targetIndex, 0, FilteredFolders.Count - 1);
+        foreach (var f in Folders) f.IsSelected = false;
+        FilteredFolders[idx].IsSelected = true;
+        FocusedFolderIndex = idx;
+        return idx;
+    }
+
+    public void OpenSelectedFolder()
+    {
+        var folder = (FocusedFolderIndex >= 0 && FocusedFolderIndex < FilteredFolders.Count)
+            ? FilteredFolders[FocusedFolderIndex]
+            : FilteredFolders.FirstOrDefault(f => f.IsSelected);
+        if (folder is not null)
+            NavigateTo(folder.FullPath);
+    }
+
+    [RelayCommand]
+    private void ToggleSidebar() => IsSidebarOpen = !IsSidebarOpen;
+
+    [RelayCommand]
+    private void OpenSettings() => SettingsRequested?.Invoke();
+
+    [RelayCommand]
+    private void OpenBatchExport() => BatchExportRequested?.Invoke();
+
+    public void StepCardScale(int delta)
+    {
+        int next = Math.Clamp(CardScaleIndex + delta, 0, LibraryViewModel.ScaleSteps.Length - 1);
+        if (next != CardScaleIndex)
+            CardScaleIndex = next;
+    }
+
+    public bool RestoreSessionFolder(string? targetDir)
+    {
+        if (!string.IsNullOrWhiteSpace(targetDir) && TryNavigate(targetDir, recordHistory: false, showAlerts: false))
+            return true;
+
+        string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        if (Directory.Exists(downloads) && TryNavigate(downloads, recordHistory: false, showAlerts: false))
+            return false;
+
+        string fallback = ResolveInitialDirectory();
+        TryNavigate(fallback, recordHistory: false, showAlerts: false);
+        return false;
+    }
+
+    public void NavigateTo(string path, bool recordHistory = true) =>
+        TryNavigate(path, recordHistory, showAlerts: true);
+
+    private bool TryNavigate(string path, bool recordHistory, bool showAlerts)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string fullPath;
+        try
+        {
+            fullPath = NormalizeDirPath(path);
+            if (!Directory.Exists(fullPath))
+            {
+                if (showAlerts)
+                    AlertRequested?.Invoke(_loc.Translate("explorer.dirNotFound", ("path", path)));
+                return false;
+            }
+            // Comprobar permisos enumerando entradas iniciales
+            _ = Directory.EnumerateFileSystemEntries(fullPath).Take(1).ToList();
+        }
+        catch (Exception ex)
+        {
+            if (showAlerts)
+                AlertRequested?.Invoke(_loc.Translate("explorer.dirAccessError", ("msg", ex.Message)));
+            return false;
+        }
+
+        CancelCoverLoading();
+
+        if (recordHistory && !string.IsNullOrEmpty(CurrentPath) &&
+            !string.Equals(CurrentPath, fullPath, StringComparison.OrdinalIgnoreCase))
+        {
+            _backStack.Push(CurrentPath);
+            _forwardStack.Clear();
+        }
+
+        CurrentPath = fullPath;
+        EditablePathText = fullPath;
+        IsEditingPath = false;
+
+        string? root = Path.GetPathRoot(fullPath);
+        if (!string.IsNullOrEmpty(root))
+        {
+            _driveLastPaths[root] = fullPath;
+            SaveDriveLastPaths();
+
+            _suppressDriveChange = true;
+            try
+            {
+                if (!Drives.Any(d => string.Equals(d, root, StringComparison.OrdinalIgnoreCase)))
+                    RefreshDrives();
+                SelectedDrive = Drives.FirstOrDefault(d => string.Equals(d, root, StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                _suppressDriveChange = false;
+            }
+        }
+
+        _settings.ExplorerLastFolder = fullPath;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerLastFolder), fullPath);
+
+        BuildBreadcrumbs(fullPath);
+        LoadDirectoryContents(fullPath);
+        SetupWatcher(fullPath);
+        UpdateNavCanExecute();
+        UpdateCurrentBookmarkFlag();
+        return true;
+    }
+
+    private void ReloadCurrentDirectoryFilesOnly()
+    {
+        if (string.IsNullOrEmpty(CurrentPath) || !Directory.Exists(CurrentPath)) return;
+        CancelCoverLoading();
+        LoadDirectoryFiles(CurrentPath);
+    }
+
+    private void LoadDirectoryContents(string fullPath)
+    {
+        Folders.Clear();
+        FocusedFolderIndex = -1;
+
+        string? parentPath = GetParentPath(fullPath);
+        if (!string.IsNullOrEmpty(parentPath))
+        {
+            Folders.Add(new ExplorerFolderItemViewModel(
+                parentPath,
+                _loc["explorer.parentFolderEntry"],
+                DateTime.MinValue,
+                isBookmarked: false,
+                isParentEntry: true));
+        }
+
+        var bookmarkedSet = Bookmarks.Select(b => b.FolderPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var dirInfos = new DirectoryInfo(fullPath)
+                .EnumerateDirectories()
+                .Where(d => !d.Attributes.HasFlag(FileAttributes.System))
+                .OrderBy(d => d.Name, NaturalSortComparer.Instance);
+
+            foreach (var d in dirInfos)
+            {
+                Folders.Add(new ExplorerFolderItemViewModel(
+                    d.FullName,
+                    d.Name,
+                    d.LastWriteTimeUtc,
+                    bookmarkedSet.Contains(d.FullName)));
+            }
+        }
+        catch { }
+
+        HasFolders = Folders.Count > 0;
+        ApplyFolderFilter();
+        LoadDirectoryFiles(fullPath);
+    }
+
+    private void ApplyFolderFilter()
+    {
+        FilteredFolders.Clear();
+        IEnumerable<ExplorerFolderItemViewModel> query = Folders.Where(f => !f.IsParentEntry);
+        if (!string.IsNullOrWhiteSpace(SearchQuery))
+        {
+            string q = SearchQuery.Trim();
+            query = query.Where(f => f.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+        }
+        foreach (var f in query)
+            FilteredFolders.Add(f);
+
+        HasFilteredFolders = FilteredFolders.Count > 0;
+        FocusedFolderIndex = -1;
+        RebuildDisplayItems();
+        if (ShowFoldersInGrid && HasFilteredFolders)
+            StartFolderPreviewsLoading();
+        else
+            CancelFolderPreviewsLoading();
+    }
+
+    private void RebuildDisplayItems()
+    {
+        DisplayItems.Clear();
+        if (ShowFoldersInGrid)
+        {
+            foreach (var folder in FilteredFolders)
+                DisplayItems.Add(folder);
+        }
+        foreach (var file in Files)
+            DisplayItems.Add(file);
+
+        HasDisplayItems = DisplayItems.Count > 0;
+        FocusedDisplayIndex = -1;
+    }
+
+    private void LoadDirectoryFiles(string fullPath)
+    {
+        _allFilesInDir.Clear();
+        Files.Clear();
+        _anchorIndex = -1;
+        FocusedFileIndex = -1;
+        SelectedFilesCount = 0;
+
+        var libMap = _libraryRepo.GetAll().ToDictionary(e => e.FilePath, e => e, StringComparer.OrdinalIgnoreCase);
+        int filter = FilterIndex;
+
+        try
+        {
+            var dirInfo = new DirectoryInfo(fullPath);
+            foreach (var f in dirInfo.EnumerateFiles())
+            {
+                if (!ExplorerCoverService.IsFilterMatch(f.FullName, filter))
+                    continue;
+
+                bool inLib = libMap.TryGetValue(f.FullName, out var entry);
+                int pct = inLib && entry!.TotalPages > 0
+                    ? (int)Math.Round(entry.CurrentPage * 100.0 / entry.TotalPages)
+                    : 0;
+
+                _allFilesInDir.Add(new ExplorerFileItemViewModel(
+                    f.FullName,
+                    fullPath,
+                    f.Name,
+                    f.Length,
+                    f.LastWriteTimeUtc,
+                    ExplorerCoverService.ClassifyFile(f.FullName),
+                    inLib,
+                    pct));
+            }
+        }
+        catch { }
+
+        ApplyFileFilterAndSort();
+        StartBackgroundCoverLoading();
+        if (ShowFoldersInGrid && HasFilteredFolders)
+            StartFolderPreviewsLoading();
+        else
+            CancelFolderPreviewsLoading();
+    }
+
+    private void ApplyFileFilterAndSort()
+    {
+        IEnumerable<ExplorerFileItemViewModel> query = _allFilesInDir;
+
+        if (!string.IsNullOrWhiteSpace(SearchQuery))
+        {
+            string q = SearchQuery.Trim();
+            query = query.Where(f => f.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+        }
+
+        query = SortIndex switch
+        {
+            1 => query.OrderByDescending(f => f.ModifiedUtc).ThenBy(f => f.Name, NaturalSortComparer.Instance),
+            2 => query.OrderByDescending(f => f.FileSize).ThenBy(f => f.Name, NaturalSortComparer.Instance),
+            _ => query.OrderBy(f => f.Name, NaturalSortComparer.Instance)
+        };
+
+        var sorted = query.ToList();
+        Files.Clear();
+        foreach (var item in sorted)
+            Files.Add(item);
+
+        HasFiles = Files.Count > 0;
+        _anchorIndex = -1;
+        FocusedFileIndex = -1;
+        RebuildDisplayItems();
+        UpdateSelectionCount();
+        UpdateStatusText();
+    }
+
+    public void PrioritizeFileCover(ExplorerFileItemViewModel item)
+    {
+        if (item.CoverQueuedOrLoaded) return;
+        item.PriorityScore = 1;
+        _priorityQueue.Enqueue(item);
+    }
+
+    private void StartBackgroundCoverLoading()
+    {
+        CancelCoverLoading();
+        var items = Files.ToList();
+        if (items.Count == 0)
+        {
+            IsLoadingCovers = false;
+            CoverProgressText = "";
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _coverCts = cts;
+        var ct = cts.Token;
+
+        int total = items.Count;
+        int done = 0;
+        IsLoadingCovers = true;
+        CoverProgressText = _loc.Translate("explorer.coversProgress", ("done", 0), ("total", total));
+
+        _ = Task.Run(async () =>
+        {
+            // 1. Carga rápida desde SQLite para todos los archivos con caché válida
+            var pending = new List<ExplorerFileItemViewModel>();
+            foreach (var item in items)
+            {
+                if (ct.IsCancellationRequested) return;
+                byte[]? cached = null;
+                try
+                {
+                    cached = _explorerRepo.GetCover(item.FilePath, item.FileSize, item.ModifiedTicks);
+                }
+                catch { }
+
+                if (cached is { Length: > 0 })
+                {
+                    var bmp = DecodeUiBitmap(cached);
+                    item.CoverQueuedOrLoaded = true;
+                    int currentDone = Interlocked.Increment(ref done);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!ct.IsCancellationRequested)
+                        {
+                            if (bmp is not null) item.CoverImage = bmp;
+                            CoverProgressText = _loc.Translate("explorer.coversProgress", ("done", currentDone), ("total", total));
+                        }
+                    });
+                }
+                else
+                {
+                    pending.Add(item);
+                }
+            }
+
+            if (pending.Count == 0 || ct.IsCancellationRequested)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!ct.IsCancellationRequested)
+                    {
+                        IsLoadingCovers = false;
+                        CoverProgressText = "";
+                    }
+                });
+                return;
+            }
+
+            // 2. Extracción paralela controlada priorizando elementos visibles
+            int workers = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
+            var remainingSet = new ConcurrentDictionary<string, ExplorerFileItemViewModel>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in pending) remainingSet[p.FilePath] = p;
+            var fallbackQueue = new ConcurrentQueue<ExplorerFileItemViewModel>(pending);
+
+            var tasks = Enumerable.Range(0, workers).Select(_ => Task.Run(async () =>
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    ExplorerFileItemViewModel? next = null;
+                    while (_priorityQueue.TryDequeue(out var prio))
+                    {
+                        if (remainingSet.TryRemove(prio.FilePath, out next))
+                            break;
+                        next = null;
+                    }
+                    if (next is null)
+                    {
+                        while (fallbackQueue.TryDequeue(out var fb))
+                        {
+                            if (remainingSet.TryRemove(fb.FilePath, out next))
+                                break;
+                            next = null;
+                        }
+                    }
+                    if (next is null) break;
+
+                    next.CoverQueuedOrLoaded = true;
+                    Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested) next.IsLoadingCover = true; });
+
+                    Bitmap? bmp = null;
+                    try
+                    {
+                        byte[]? jpg = await _coverService.ExtractCoverJpegAsync(next.FilePath, ct).ConfigureAwait(false);
+                        if (jpg is { Length: > 0 } && !ct.IsCancellationRequested)
+                        {
+                            _explorerRepo.UpsertCover(next.FilePath, next.FolderPath, next.FileSize, next.ModifiedTicks, jpg);
+                            bmp = DecodeUiBitmap(jpg);
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch { }
+
+                    int currentDone = Interlocked.Increment(ref done);
+                    var target = next;
+                    var finalBmp = bmp;
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!ct.IsCancellationRequested)
+                        {
+                            target.IsLoadingCover = false;
+                            if (finalBmp is not null) target.CoverImage = finalBmp;
+                            CoverProgressText = _loc.Translate("explorer.coversProgress", ("done", currentDone), ("total", total));
+                        }
+                    });
+                }
+            }, ct));
+
+            try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!ct.IsCancellationRequested)
+                {
+                    IsLoadingCovers = false;
+                    CoverProgressText = "";
+                }
+            });
+        }, ct);
+    }
+
+    private static Bitmap? DecodeUiBitmap(byte[] bytes)
+    {
+        try
+        {
+            using var ms = new MemoryStream(bytes);
+            return Bitmap.DecodeToWidth(ms, 600);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void StartFolderPreviewsLoading()
+    {
+        CancelFolderPreviewsLoading();
+        var folders = FilteredFolders.ToList();
+        if (folders.Count == 0) return;
+
+        int filter = FilterIndex;
+        var cts = new CancellationTokenSource();
+        _folderPreviewCts = cts;
+        var ct = cts.Token;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            foreach (var f in folders)
+                f.PreviewCovers.Clear();
+        });
+
+        _ = Task.Run(async () =>
+        {
+            foreach (var folder in folders)
+            {
+                if (ct.IsCancellationRequested) break;
+
+                List<FileInfo> topFiles;
+                try
+                {
+                    topFiles = new DirectoryInfo(folder.FullPath)
+                        .EnumerateFiles()
+                        .Where(fi => ExplorerCoverService.IsFilterMatch(fi.FullName, filter))
+                        .OrderBy(fi => fi.Name, NaturalSortComparer.Instance)
+                        .Take(4)
+                        .ToList();
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (topFiles.Count == 0) continue;
+
+                var bitmaps = new List<Bitmap>(4);
+                foreach (var fi in topFiles)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    try
+                    {
+                        byte[]? jpg = _explorerRepo.GetCover(fi.FullName, fi.Length, fi.LastWriteTimeUtc.Ticks);
+                        if (jpg is null)
+                        {
+                            jpg = await _coverService.ExtractCoverJpegAsync(fi.FullName, ct).ConfigureAwait(false);
+                            if (jpg is { Length: > 0 } && !ct.IsCancellationRequested)
+                                _explorerRepo.UpsertCover(fi.FullName, folder.FullPath, fi.Length, fi.LastWriteTimeUtc.Ticks, jpg);
+                        }
+                        if (jpg is { Length: > 0 })
+                        {
+                            var bmp = DecodeUiBitmap(jpg);
+                            if (bmp is not null) bitmaps.Add(bmp);
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch { }
+                }
+
+                if (bitmaps.Count > 0 && !ct.IsCancellationRequested)
+                {
+                    var target = folder;
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        target.PreviewCovers.Clear();
+                        foreach (var b in bitmaps)
+                            target.PreviewCovers.Add(b);
+                    });
+                }
+            }
+        }, ct);
+    }
+
+    private void CancelFolderPreviewsLoading()
+    {
+        if (_folderPreviewCts is not null)
+        {
+            try { _folderPreviewCts.Cancel(); } catch { }
+            try { _folderPreviewCts.Dispose(); } catch { }
+            _folderPreviewCts = null;
+        }
+    }
+
+    private void CancelCoverLoading()
+    {
+        CancelFolderPreviewsLoading();
+        if (_coverCts is not null)
+        {
+            try { _coverCts.Cancel(); } catch { }
+            try { _coverCts.Dispose(); } catch { }
+            _coverCts = null;
+        }
+        while (_priorityQueue.TryDequeue(out _)) { }
+        IsLoadingCovers = false;
+        CoverProgressText = "";
+    }
+
+    public void SelectFile(ExplorerFileItemViewModel item, bool ctrl, bool shift, bool isRightClick = false)
+    {
+        int idx = Files.IndexOf(item);
+        if (idx < 0) return;
+
+        if (isRightClick && item.IsSelected)
+        {
+            FocusedFileIndex = idx;
+            UpdateSelectionCount();
+            return;
+        }
+
+        if (shift && _anchorIndex >= 0 && _anchorIndex < Files.Count)
+        {
+            int start = Math.Min(_anchorIndex, idx);
+            int end = Math.Max(_anchorIndex, idx);
+            if (!ctrl)
+            {
+                foreach (var f in Files) f.IsSelected = false;
+            }
+            for (int i = start; i <= end; i++)
+                Files[i].IsSelected = true;
+            FocusedFileIndex = idx;
+        }
+        else if (ctrl)
+        {
+            item.IsSelected = !item.IsSelected;
+            _anchorIndex = idx;
+            FocusedFileIndex = idx;
+        }
+        else
+        {
+            foreach (var f in Files) f.IsSelected = false;
+            item.IsSelected = true;
+            _anchorIndex = idx;
+            FocusedFileIndex = idx;
+        }
+
+        FocusedDisplayIndex = DisplayItems.IndexOf(item);
+        if (!ctrl && !shift)
+        {
+            foreach (var f in Folders) f.IsSelected = false;
+        }
+        UpdateSelectionCount();
+    }
+
+    public int MoveDisplaySelection(int targetIndex, bool extendSelection)
+    {
+        if (DisplayItems.Count == 0) return -1;
+        int idx = Math.Clamp(targetIndex, 0, DisplayItems.Count - 1);
+        var targetItem = DisplayItems[idx];
+
+        if (targetItem is ExplorerFolderItemViewModel folder)
+        {
+            SelectFolder(folder);
+            return idx;
+        }
+
+        if (targetItem is ExplorerFileItemViewModel file)
+        {
+            int fileIdx = Files.IndexOf(file);
+            if (fileIdx >= 0)
+            {
+                MoveFileSelection(fileIdx, extendSelection);
+                foreach (var fl in Folders) fl.IsSelected = false;
+                FocusedDisplayIndex = idx;
+            }
+        }
+        return idx;
+    }
+
+    public int MoveFileSelection(int targetIndex, bool extendSelection)
+    {
+        if (Files.Count == 0) return -1;
+        int idx = Math.Clamp(targetIndex, 0, Files.Count - 1);
+
+        if (extendSelection)
+        {
+            if (_anchorIndex < 0 || _anchorIndex >= Files.Count)
+                _anchorIndex = FocusedFileIndex >= 0 && FocusedFileIndex < Files.Count ? FocusedFileIndex : idx;
+
+            int start = Math.Min(_anchorIndex, idx);
+            int end = Math.Max(_anchorIndex, idx);
+            foreach (var f in Files) f.IsSelected = false;
+            for (int i = start; i <= end; i++)
+                Files[i].IsSelected = true;
+        }
+        else
+        {
+            foreach (var f in Files) f.IsSelected = false;
+            Files[idx].IsSelected = true;
+            _anchorIndex = idx;
+        }
+
+        FocusedFileIndex = idx;
+        UpdateSelectionCount();
+        return idx;
+    }
+
+    [RelayCommand]
+    public void SelectAllFiles()
+    {
+        foreach (var f in Files) f.IsSelected = true;
+        if (Files.Count > 0) _anchorIndex = 0;
+        UpdateSelectionCount();
+    }
+
+    public List<ExplorerFileItemViewModel> GetSelectedFiles() =>
+        Files.Where(f => f.IsSelected).ToList();
+
+    private void UpdateSelectionCount()
+    {
+        SelectedFilesCount = Files.Count(f => f.IsSelected);
+        UpdateStatusText();
+    }
+
+    private void UpdateStatusText()
+    {
+        long totalBytes = Files.Sum(f => f.FileSize);
+        int realFolderCount = Folders.Count(f => !f.IsParentEntry);
+        string baseText = _loc.Translate("explorer.statusSummary",
+            ("folders", realFolderCount),
+            ("files", Files.Count),
+            ("size", ExplorerFileItemViewModel.FormatBytes(totalBytes)));
+
+        if (SelectedFilesCount > 0)
+        {
+            long selBytes = Files.Where(f => f.IsSelected).Sum(f => f.FileSize);
+            baseText += "  ·  " + _loc.Translate("explorer.statusSelected",
+                ("count", SelectedFilesCount),
+                ("size", ExplorerFileItemViewModel.FormatBytes(selBytes)));
+        }
+
+        StatusText = baseText;
+    }
+
+    [RelayCommand]
+    private void GoBack()
+    {
+        if (_backStack.Count == 0) return;
+        string target = _backStack.Pop();
+        if (!string.IsNullOrEmpty(CurrentPath))
+            _forwardStack.Push(CurrentPath);
+        NavigateTo(target, recordHistory: false);
+    }
+
+    [RelayCommand]
+    private void GoForward()
+    {
+        if (_forwardStack.Count == 0) return;
+        string target = _forwardStack.Pop();
+        if (!string.IsNullOrEmpty(CurrentPath))
+            _backStack.Push(CurrentPath);
+        NavigateTo(target, recordHistory: false);
+    }
+
+    [RelayCommand]
+    private void GoUp()
+    {
+        string? parent = GetParentPath(CurrentPath);
+        if (!string.IsNullOrEmpty(parent))
+            NavigateTo(parent);
+    }
+
+    [RelayCommand]
+    private void GoRoot()
+    {
+        if (string.IsNullOrEmpty(CurrentPath)) return;
+        string? root = Path.GetPathRoot(CurrentPath);
+        if (!string.IsNullOrEmpty(root))
+            NavigateTo(root);
+    }
+
+    [RelayCommand]
+    private void Refresh()
+    {
+        if (!string.IsNullOrEmpty(CurrentPath))
+        {
+            RefreshDrives();
+            NavigateTo(CurrentPath, recordHistory: false);
+        }
+    }
+
+    [RelayCommand]
+    private void CommitEditablePath()
+    {
+        IsEditingPath = false;
+        if (!string.IsNullOrWhiteSpace(EditablePathText))
+            NavigateTo(EditablePathText.Trim());
+        else
+            EditablePathText = CurrentPath;
+    }
+
+    [RelayCommand]
+    private void CancelEditablePath()
+    {
+        IsEditingPath = false;
+        EditablePathText = CurrentPath;
+    }
+
+    [RelayCommand]
+    private void BeginEditPath()
+    {
+        EditablePathText = CurrentPath;
+        IsEditingPath = true;
+    }
+
+    [RelayCommand]
+    private void ToggleBookmarksPanel() => IsBookmarksPanelOpen = !IsBookmarksPanelOpen;
+
+    [RelayCommand]
+    private void OpenBookmarkCurrentDialog()
+    {
+        if (string.IsNullOrEmpty(CurrentPath)) return;
+        OpenBookmarkDialogForPath(CurrentPath);
+    }
+
+    [RelayCommand]
+    private void BookmarkFolder(ExplorerFolderItemViewModel? folder)
+    {
+        if (folder is null || folder.IsParentEntry || string.IsNullOrEmpty(folder.FullPath)) return;
+        OpenBookmarkDialogForPath(folder.FullPath);
+    }
+
+    [RelayCommand]
+    private void OpenFolder(ExplorerFolderItemViewModel? folder)
+    {
+        if (folder is not null)
+            NavigateTo(folder.FullPath);
+    }
+
+    [RelayCommand]
+    private void ShowFolderInOs(ExplorerFolderItemViewModel? folder)
+    {
+        if (folder is not null && Directory.Exists(folder.FullPath))
+            PlatformService.ShowInFolder(folder.FullPath);
+    }
+
+    [RelayCommand]
+    private void CopyFolderPath(ExplorerFolderItemViewModel? folder)
+    {
+        if (folder is not null && !string.IsNullOrEmpty(folder.FullPath))
+            CopyTextRequested?.Invoke(folder.FullPath);
+    }
+
+    [RelayCommand]
+    private void SendFolderToBatchExport(ExplorerFolderItemViewModel? folder)
+    {
+        if (folder is null || folder.IsParentEntry || !Directory.Exists(folder.FullPath)) return;
+        SendFoldersToBatchExportRequested?.Invoke([folder.FullPath]);
+    }
+
+    private void OpenBookmarkDialogForPath(string folderPath)
+    {
+        var existing = Bookmarks.FirstOrDefault(b => string.Equals(b.FolderPath, folderPath, StringComparison.OrdinalIgnoreCase));
+        _editingBookmarkId = existing?.Id;
+        _bookmarkTargetPath = folderPath;
+        BookmarkDialogTitle = Path.GetFileName(folderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (string.IsNullOrWhiteSpace(BookmarkDialogTitle)) BookmarkDialogTitle = folderPath;
+        BookmarkCommentInput = existing?.Comment ?? "";
+        IsBookmarkDialogOpen = true;
+    }
+
+    [RelayCommand]
+    private void OpenEditBookmarkDialog(ExplorerBookmarkItemViewModel? item)
+    {
+        if (item is null) return;
+        _editingBookmarkId = item.Id;
+        _bookmarkTargetPath = item.FolderPath;
+        BookmarkDialogTitle = item.FolderName;
+        BookmarkCommentInput = item.Comment;
+        IsBookmarkDialogOpen = true;
+    }
+
+    [RelayCommand]
+    private void SaveBookmarkDialog()
+    {
+        IsBookmarkDialogOpen = false;
+        string target = !string.IsNullOrEmpty(_bookmarkTargetPath) ? _bookmarkTargetPath : CurrentPath;
+        if (_editingBookmarkId.HasValue)
+            _explorerRepo.UpdateBookmarkComment(_editingBookmarkId.Value, BookmarkCommentInput.Trim());
+        else if (!string.IsNullOrEmpty(target))
+            _explorerRepo.UpsertBookmark(target, BookmarkCommentInput.Trim());
+
+        _editingBookmarkId = null;
+        _bookmarkTargetPath = null;
+        RefreshBookmarks();
+    }
+
+    [RelayCommand]
+    private void CancelBookmarkDialog()
+    {
+        IsBookmarkDialogOpen = false;
+        _editingBookmarkId = null;
+        _bookmarkTargetPath = null;
+    }
+
+    [RelayCommand]
+    private void DeleteBookmark(ExplorerBookmarkItemViewModel? item)
+    {
+        if (item is null) return;
+        _explorerRepo.DeleteBookmark(item.Id);
+        RefreshBookmarks();
+    }
+
+    public void OpenBookmark(ExplorerBookmarkItemViewModel item)
+    {
+        if (Directory.Exists(item.FolderPath))
+        {
+            NavigateTo(item.FolderPath);
+            return;
+        }
+
+        _pendingMissingBookmark = item;
+        MissingBookmarkPromptText = _loc.Translate("explorer.missingBookmarkPrompt", ("path", item.FolderPath));
+        IsMissingBookmarkDialogOpen = true;
+    }
+
+    [RelayCommand]
+    private void ConfirmDeleteMissingBookmark()
+    {
+        IsMissingBookmarkDialogOpen = false;
+        var bm = _pendingMissingBookmark;
+        _pendingMissingBookmark = null;
+        if (bm is null) return;
+
+        _explorerRepo.DeleteBookmark(bm.Id);
+        _explorerRepo.DeleteCoversInFolder(bm.FolderPath);
+        RefreshBookmarks();
+    }
+
+    [RelayCommand]
+    private void CancelDeleteMissingBookmark()
+    {
+        IsMissingBookmarkDialogOpen = false;
+        _pendingMissingBookmark = null;
+    }
+
+    [RelayCommand]
+    public void OpenSelectedFiles()
+    {
+        var selected = GetSelectedFiles();
+        foreach (var f in selected)
+            FileOpenRequested?.Invoke(f.FilePath);
+    }
+
+    public void OpenFile(ExplorerFileItemViewModel? item)
+    {
+        if (item is not null)
+            FileOpenRequested?.Invoke(item.FilePath);
+    }
+
+    [RelayCommand]
+    public async Task AddSelectedToLibraryAsync()
+    {
+        var selected = GetSelectedFiles();
+        if (selected.Count == 0) return;
+
+        var defaults = ComicImageSettings.FromDefaults(_settings);
+        foreach (var item in selected)
+        {
+            if (!File.Exists(item.FilePath)) continue;
+            try
+            {
+                if (ExplorerCoverService.IsEbookFileForExplorer(item.FilePath))
+                {
+                    await AddEbookToLibraryAsync(item, defaults);
+                }
+                else
+                {
+                    await AddComicToLibraryAsync(item, defaults);
+                }
+                item.IsInLibrary = true;
+            }
+            catch { }
+        }
+
+        LibraryChanged?.Invoke();
+        RefreshQuickAccess();
+    }
+
+    private async Task AddComicToLibraryAsync(ExplorerFileItemViewModel item, ComicImageSettings defaults)
+    {
+        int totalPages = 0;
+        ComicMetadata? meta = null;
+        byte[]? coverBytes = _explorerRepo.GetCover(item.FilePath, item.FileSize, item.ModifiedTicks);
+
+        await Task.Run(async () =>
+        {
+            using var source = ComicSourceFactory.Open(item.FilePath);
+            totalPages = source.Pages.Count;
+            meta = source.Metadata;
+            if (coverBytes is null && totalPages > 0)
+            {
+                var raw = await source.GetPageBytesAsync(0, CancellationToken.None).ConfigureAwait(false);
+                if (raw is { Length: > 0 })
+                {
+                    using var bmp = ComicSourceHelpers.DecodeBitmap(raw);
+                    if (bmp is not null)
+                        coverBytes = _imageSvc.CreateCoverJpeg(bmp, 540, 720, 85);
+                }
+            }
+        });
+
+        if (totalPages > 0)
+        {
+            _libraryRepo.TouchOpened(item.FilePath, totalPages, defaults, meta);
+            if (coverBytes is { Length: > 0 })
+                _libraryRepo.UpdateCoverIfMissing(item.FilePath, coverBytes);
+        }
+    }
+
+    private async Task AddEbookToLibraryAsync(ExplorerFileItemViewModel item, ComicImageSettings defaults)
+    {
+        byte[]? coverBytes = _explorerRepo.GetCover(item.FilePath, item.FileSize, item.ModifiedTicks);
+        int totalChapters = 0;
+        ComicMetadata? meta = null;
+
+        await Task.Run(() =>
+        {
+            var book = EpubBook.OpenDocument(item.FilePath);
+            totalChapters = book.Chapters.Count;
+            meta = book.Metadata;
+            coverBytes ??= book.CoverBytes;
+        });
+
+        _libraryRepo.TouchOpened(item.FilePath, Math.Max(1, totalChapters), defaults, meta);
+        if (coverBytes is { Length: > 0 })
+            _libraryRepo.UpdateCoverIfMissing(item.FilePath, coverBytes);
+    }
+
+    [RelayCommand]
+    public void SendSelectedToBatchExport()
+    {
+        var paths = GetSelectedFiles()
+            .Where(f => f.Kind is ExplorerFileKind.Comic or ExplorerFileKind.Pdf)
+            .Select(f => f.FilePath)
+            .ToList();
+        if (paths.Count > 0)
+            SendToBatchExportRequested?.Invoke(paths);
+    }
+
+    [RelayCommand]
+    private void ShowSelectedInFolder()
+    {
+        var first = GetSelectedFiles().FirstOrDefault();
+        if (first is not null)
+            PlatformService.ShowInFolder(first.FilePath);
+    }
+
+    [RelayCommand]
+    private void CopySelectedPaths()
+    {
+        var paths = GetSelectedFiles().Select(f => f.FilePath).ToList();
+        if (paths.Count > 0)
+            CopyTextRequested?.Invoke(string.Join(Environment.NewLine, paths));
+    }
+
+    [RelayCommand]
+    private void ShowSelectedProperties()
+    {
+        var selected = GetSelectedFiles();
+        if (selected.Count == 0) return;
+
+        if (selected.Count == 1)
+        {
+            var f = selected[0];
+            PropertiesTitle = f.Name;
+            PropertiesBody = string.Join(Environment.NewLine,
+                $"{_loc["explorer.propType"]}: {f.KindLabel}",
+                $"{_loc["explorer.propSize"]}: {f.FileSizeText} ({f.FileSize:N0} bytes)",
+                $"{_loc["explorer.propModified"]}: {f.ModifiedText}",
+                $"{_loc["explorer.propPath"]}: {f.FilePath}",
+                $"{_loc["explorer.propLibrary"]}: {(f.IsInLibrary ? _loc["common.yes"] : _loc["common.no"])}");
+        }
+        else
+        {
+            long totalSize = selected.Sum(x => x.FileSize);
+            PropertiesTitle = _loc.Translate("explorer.propMultiTitle", ("count", selected.Count));
+            PropertiesBody = string.Join(Environment.NewLine,
+                $"{_loc["explorer.propCount"]}: {selected.Count}",
+                $"{_loc["explorer.propSize"]}: {ExplorerFileItemViewModel.FormatBytes(totalSize)} ({totalSize:N0} bytes)",
+                $"{_loc["explorer.propPath"]}: {CurrentPath}");
+        }
+
+        IsPropertiesDialogOpen = true;
+    }
+
+    [RelayCommand]
+    private void ClosePropertiesDialog() => IsPropertiesDialogOpen = false;
+
+    private void BuildBreadcrumbs(string fullPath)
+    {
+        Breadcrumbs.Clear();
+        string? root = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrEmpty(root)) return;
+
+        Breadcrumbs.Add(new ExplorerBreadcrumbItem(root.TrimEnd(Path.DirectorySeparatorChar), root));
+        string relative = fullPath[root.Length..].Trim(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrEmpty(relative)) return;
+
+        string acc = root;
+        foreach (var part in relative.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            acc = Path.Combine(acc, part);
+            Breadcrumbs.Add(new ExplorerBreadcrumbItem(part, acc));
+        }
+    }
+
+    private void SetupWatcher(string fullPath)
+    {
+        try
+        {
+            _watcher?.Dispose();
+            _watcher = new FileSystemWatcher(fullPath)
+            {
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size
+            };
+            _watcher.Created += OnFsChanged;
+            _watcher.Deleted += OnFsChanged;
+            _watcher.Renamed += OnFsChanged;
+            _watcher.EnableRaisingEvents = true;
+        }
+        catch
+        {
+            _watcher = null;
+        }
+    }
+
+    private void OnFsChanged(object sender, FileSystemEventArgs e)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_watcherDebounce is null)
+            {
+                _watcherDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+                _watcherDebounce.Tick += (_, _) =>
+                {
+                    _watcherDebounce.Stop();
+                    if (!string.IsNullOrEmpty(CurrentPath) && Directory.Exists(CurrentPath))
+                        LoadDirectoryContents(CurrentPath);
+                };
+            }
+            _watcherDebounce.Stop();
+            _watcherDebounce.Start();
+        });
+    }
+
+    private void UpdateNavCanExecute()
+    {
+        OnPropertyChanged(nameof(CanGoBack));
+        OnPropertyChanged(nameof(CanGoForward));
+        OnPropertyChanged(nameof(CanGoUp));
+        OnPropertyChanged(nameof(CanGoRoot));
+    }
+
+    private string ResolveInitialDirectory()
+    {
+        if (!string.IsNullOrWhiteSpace(_settings.ExplorerLastFolder) && Directory.Exists(_settings.ExplorerLastFolder))
+            return _settings.ExplorerLastFolder;
+
+        string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (!string.IsNullOrWhiteSpace(docs) && Directory.Exists(docs))
+            return docs;
+
+        string? firstDrive = Drives.FirstOrDefault();
+        if (!string.IsNullOrEmpty(firstDrive) && Directory.Exists(firstDrive))
+            return firstDrive;
+
+        return Environment.CurrentDirectory;
+    }
+
+    private static string? GetParentPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try { return Directory.GetParent(path)?.FullName; }
+        catch { return null; }
+    }
+
+    private static string NormalizeDirPath(string path)
+    {
+        string full = Path.GetFullPath(path);
+        string? root = Path.GetPathRoot(full);
+        if (!string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+            full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return full;
+    }
+
+    private void LoadDriveLastPaths()
+    {
+        try
+        {
+            var dict = JsonSerializer.Deserialize<Dictionary<string, string>>(_settings.ExplorerDrivePathsJson);
+            if (dict is null) return;
+            foreach (var kv in dict)
+                _driveLastPaths[kv.Key] = kv.Value;
+        }
+        catch { }
+    }
+
+    private void SaveDriveLastPaths()
+    {
+        try
+        {
+            string json = JsonSerializer.Serialize(_driveLastPaths);
+            _settings.ExplorerDrivePathsJson = json;
+            _settingsRepo.Set(nameof(AppSettings.ExplorerDrivePathsJson), json);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        CancelCoverLoading();
+        _watcher?.Dispose();
+        _watcherDebounce?.Stop();
+    }
+}

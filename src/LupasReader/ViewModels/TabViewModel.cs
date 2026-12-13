@@ -11,13 +11,15 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty] private bool _isReaderMode;
     [ObservableProperty] private bool _isEpubMode;
+    [ObservableProperty] private bool _isExplorerMode;
     [ObservableProperty] private bool _isActive;
     [ObservableProperty] private ReaderViewModel? _reader;
     [ObservableProperty] private EpubReaderViewModel? _epubReader;
+    [ObservableProperty] private ExplorerViewModel? _explorer;
     [ObservableProperty] private string _title;
     [ObservableProperty] private string _toolTipText;
 
-    public bool IsAnyReaderMode => IsReaderMode || IsEpubMode;
+    public bool IsAnyReaderMode => IsReaderMode || IsEpubMode || IsExplorerMode;
 
     public TabViewModel(LocalizationService loc)
     {
@@ -26,7 +28,12 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         _toolTipText = loc["tabs.library"];
         _loc.PropertyChanged += (_, _) =>
         {
-            if (!IsReaderMode)
+            if (IsExplorerMode)
+            {
+                Title = _loc["tabs.explorer"];
+                ToolTipText = _loc["tabs.explorer"];
+            }
+            else if (!IsReaderMode && !IsEpubMode)
             {
                 Title = _loc["tabs.library"];
                 ToolTipText = _loc["tabs.library"];
@@ -41,6 +48,8 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         EpubReader?.Dispose();
         EpubReader = null;
         IsEpubMode = false;
+        Explorer = null;
+        IsExplorerMode = false;
         Reader = reader;
         IsReaderMode = true;
         Title = reader.ComicTitle;
@@ -54,11 +63,30 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         Reader?.Dispose();
         Reader = null;
         IsReaderMode = false;
+        Explorer = null;
+        IsExplorerMode = false;
         EpubReader?.Dispose();
         EpubReader = epubReader;
         IsEpubMode = true;
         Title = epubReader.BookTitle;
         ToolTipText = epubReader.BookPath;
+        OnPropertyChanged(nameof(IsAnyReaderMode));
+    }
+
+    public void SetExplorer(ExplorerViewModel explorer)
+    {
+        Reader?.SaveProgressNow();
+        Reader?.Dispose();
+        Reader = null;
+        IsReaderMode = false;
+        EpubReader?.SaveProgressNow();
+        EpubReader?.Dispose();
+        EpubReader = null;
+        IsEpubMode = false;
+        Explorer = explorer;
+        IsExplorerMode = true;
+        Title = _loc["tabs.explorer"];
+        ToolTipText = _loc["tabs.explorer"];
         OnPropertyChanged(nameof(IsAnyReaderMode));
     }
 
@@ -72,6 +100,8 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         EpubReader?.Dispose();
         EpubReader = null;
         IsEpubMode = false;
+        Explorer = null;
+        IsExplorerMode = false;
         Title = _loc["tabs.library"];
         ToolTipText = _loc["tabs.library"];
         OnPropertyChanged(nameof(IsAnyReaderMode));

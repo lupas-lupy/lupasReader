@@ -79,6 +79,7 @@
             <StackPanel Spacing="10" IsVisible="{Binding IsGeneralTab}">
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.toggleSettings]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="S" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.toggleHelp]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="F1" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.openExplorer]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="L" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[file.open]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + O" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.newTab]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + T" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.closeTab]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + W" /></Border></Grid>

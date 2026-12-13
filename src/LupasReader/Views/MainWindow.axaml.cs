@@ -100,6 +100,7 @@ public partial class MainWindow : Window
         _vm.MaximizeRestoreRequested += ToggleMaximizeRestore;
         _vm.CloseWindowRequested += Close;
         _vm.FullscreenToggleRequested += ToggleFullscreen;
+        _vm.CopyTextToClipboard = text => { _ = TopLevel.GetTopLevel(this)?.Clipboard?.SetTextAsync(text); };
 
         PositionChanged += (_, _) => TrackNormalBounds();
         SizeChanged += (_, _) => TrackNormalBounds();
@@ -729,6 +730,30 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 break;
 
+            case Key.L when !e.KeyModifiers.HasFlag(KeyModifiers.Control) && !e.KeyModifiers.HasFlag(KeyModifiers.Alt):
+                _vm.OpenExplorerTab();
+                e.Handled = true;
+                break;
+
+            case Key.F5 when _vm.IsExplorerActive:
+                _vm.Explorer.RefreshCommand.Execute(null);
+                e.Handled = true;
+                break;
+        }
+
+        if (!e.Handled && _vm.IsExplorerActive &&
+            !_vm.SettingsVm.IsOpen && !_vm.HelpVm.IsOpen &&
+            this.FindDescendantOfType<ExplorerView>() is { } explorerView &&
+            explorerView.HandleExplorerKeyDown(e))
+        {
+            return;
+        }
+
+        if (e.Handled) return;
+
+        switch (e.Key)
+        {
+
             case Key.Escape:
                 if (this.FindDescendantOfType<ReaderView>() is { } rv && rv.TryCancelProgressScrub())
                 {
@@ -757,7 +782,12 @@ public partial class MainWindow : Window
 
             case Key.Down:
             case Key.Up:
-                if (reader is { IsWebtoonMode: true })
+                if (_vm.IsExplorerActive && e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+                {
+                    _vm.Explorer.GoUpCommand.Execute(null);
+                    e.Handled = true;
+                }
+                else if (reader is { IsWebtoonMode: true })
                 {
                     this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonBy(e.Key == Key.Down ? 180.0 : -180.0);
                     e.Handled = true;
@@ -804,7 +834,12 @@ public partial class MainWindow : Window
 
             case Key.Right:
             case Key.Space:
-                if (reader is not null)
+                if (_vm.IsExplorerActive && e.Key == Key.Right && e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+                {
+                    _vm.Explorer.GoForwardCommand.Execute(null);
+                    e.Handled = true;
+                }
+                else if (reader is not null)
                 {
                     if (reader.MangaMode) reader.PrevPage();
                     else reader.NextPage();
@@ -819,7 +854,12 @@ public partial class MainWindow : Window
 
             case Key.Left:
             case Key.Back:
-                if (reader is not null)
+                if (_vm.IsExplorerActive && e.Key == Key.Left && e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+                {
+                    _vm.Explorer.GoBackCommand.Execute(null);
+                    e.Handled = true;
+                }
+                else if (reader is not null)
                 {
                     if (reader.MangaMode) reader.NextPage();
                     else reader.PrevPage();
@@ -855,7 +895,8 @@ public partial class MainWindow : Window
                 break;
 
             case Key.T:
-                if (reader is not null) { reader.ToggleThumbs(); e.Handled = true; }
+                if (_vm.IsExplorerActive) { _vm.Explorer.ToggleSidebarCommand.Execute(null); e.Handled = true; }
+                else if (reader is not null) { reader.ToggleThumbs(); e.Handled = true; }
                 else if (epub is not null) { epub.ToggleToc(); e.Handled = true; }
                 break;
 
@@ -884,8 +925,16 @@ public partial class MainWindow : Window
                 break;
 
             case Key.A:
-                reader?.ToggleAutoLevels();
-                e.Handled = reader is not null;
+                if (_vm.IsExplorerActive && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+                {
+                    _vm.Explorer.SelectAllFiles();
+                    e.Handled = true;
+                }
+                else
+                {
+                    reader?.ToggleAutoLevels();
+                    e.Handled = reader is not null;
+                }
                 break;
 
             case Key.E:
@@ -926,13 +975,15 @@ public partial class MainWindow : Window
 
             case Key.OemPlus:
             case Key.Add:
-                if (reader is not null) { reader.ZoomIn(); e.Handled = true; }
+                if (_vm.IsExplorerActive && e.KeyModifiers.HasFlag(KeyModifiers.Control)) { _vm.Explorer.StepCardScale(1); e.Handled = true; }
+                else if (reader is not null) { reader.ZoomIn(); e.Handled = true; }
                 else if (epub is not null) { epub.IncreaseFont(); e.Handled = true; }
                 break;
 
             case Key.OemMinus:
             case Key.Subtract:
-                if (reader is not null) { reader.ZoomOut(); e.Handled = true; }
+                if (_vm.IsExplorerActive && e.KeyModifiers.HasFlag(KeyModifiers.Control)) { _vm.Explorer.StepCardScale(-1); e.Handled = true; }
+                else if (reader is not null) { reader.ZoomOut(); e.Handled = true; }
                 else if (epub is not null) { epub.DecreaseFont(); e.Handled = true; }
                 break;
 

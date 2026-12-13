@@ -105,6 +105,18 @@ public sealed class AppSettings
     public bool WindowMaximized { get; set; } = false;
     public bool WindowFullscreen { get; set; } = false;
 
+    public bool ExplorerRememberDriveFolder { get; set; } = false;
+    public string ExplorerLastFolder { get; set; } = "";
+    public int ExplorerFilterIndex { get; set; } = 2;
+    public int ExplorerSortIndex { get; set; } = 0;
+    public int ExplorerCardScaleIndex { get; set; } = 1;
+    public string ExplorerDrivePathsJson { get; set; } = "{}";
+    public bool ExplorerSidebarOpen { get; set; } = true;
+    public bool ExplorerBookmarksOpen { get; set; } = true;
+    public double ExplorerSidebarWidth { get; set; } = 280;
+    public bool ExplorerShowFileSize { get; set; } = true;
+    public bool ExplorerShowFoldersInGrid { get; set; } = true;
+
     public EpubReadingMode EpubReadingMode { get; set; } = EpubReadingMode.Scroll;
     public EpubTheme EpubTheme { get; set; } = EpubTheme.Dark;
     public EpubFontFamily EpubFontFamily { get; set; } = EpubFontFamily.Serif;

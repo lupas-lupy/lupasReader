@@ -47,8 +47,9 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 ### Biblioteca local y pestañas múltiples
 - **Base de datos local (SQLite)**: almacena tu colección con portadas cacheadas, barra de progreso por obra, último acceso, búsqueda en tiempo real y ordenación (recientes, nombre o progreso).
 - **Acceso rápido**: tooltip con la ruta completa de cada obra, botón para abrir la carpeta contenedora y eliminación individual o limpieza de registros.
-- **Pestañas mixtas y sesión persistente**: abre varios cómics y eBooks a la vez en pestañas independientes; al cerrar y volver a abrir LupasReader se restaura la sesión anterior.
-- **Mantenimiento en *Ajustes → Otros***: consulta el tamaño de la base de datos en disco, compacta la base de datos (`VACUUM`) y vacía la caché de miniaturas (con limpieza automática de registros huérfanos).
+- **Pestañas mixtas y sesión persistente**: abre varios cómics, eBooks y la pestaña del Explorador a la vez en pestañas independientes; al cerrar y volver a abrir LupasReader se restaura la sesión anterior (incluyendo la carpeta del Explorador, o *Descargas* con aviso si ya no es accesible).
+- **Explorador de archivos integrado (`L`)**: pestaña dedicada con panel lateral izquierdo unificado y redimensionable (carpetas arriba con `<Subir un nivel>`, selección y menú contextual *Marcar carpeta*; accesos rápidos y marcadores debajo, colapsable con `T`), barra de herramientas sobre la vista derecha (unidades, historial `Alt+←`/`→`/`↑`, `F5`, botones laterales del ratón, ruta en migas de pan clicables o editable, 5 filtros de extensión, buscador por nombre, 4 tamaños con `Ctrl + Rueda`, opción *"Mostrar tamaño"* y acceso a *Ajustes*), vista de directorios grandes filtrable cuando no hay archivos, navegación completa por teclado (flechas, `Shift`, `RePág`/`AvPág`, `Inicio`/`Fin`, `Enter`, tecla Menú `Apps`), carga en segundo plano de portadas cacheadas en SQLite y selección múltiple con menú contextual (*Abrir*, *Añadir a biblioteca*, *Enviar a conversión por lotes*, *Copiar ruta*, *Propiedades*).
+- **Mantenimiento en *Ajustes → Otros***: consulta el tamaño de la base de datos en disco, compacta la base de datos (`VACUUM`) y vacía todas las miniaturas y portadas cacheadas (librería y explorador) con compactación automática.
 
 ### Lector de Cómics
 - **Modos de lectura**: página simple, doble página (con opción de desfase de portada y detección automática de páginas panorámicas), **Webtoon** (scroll vertical continuo sincronizado a los Hz del monitor) y modo **Manga** (lectura de derecha a izquierda).
@@ -120,6 +121,7 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 | Atajo | Acción |
 | :--- | :--- |
 | `Ctrl + O` | Abrir archivo (cómic, PDF o EPUB) |
+| `L` | Abrir / activar pestaña del Explorador de archivos |
 | `Ctrl + T` | Nueva pestaña (biblioteca) |
 | `Ctrl + W` | Cerrar pestaña actual |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Siguiente / anterior pestaña |

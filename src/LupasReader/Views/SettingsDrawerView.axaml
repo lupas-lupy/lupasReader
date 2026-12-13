@@ -41,6 +41,10 @@
                   Classes="tb-icon" Classes.active="{Binding IsEpubTabSelected}"
                   Height="32" Padding="12,0"
                   Content="{Binding Loc[settings.tabEpub]}" />
+          <Button Command="{Binding SelectTabCommand}" CommandParameter="6"
+                  Classes="tb-icon" Classes.active="{Binding IsExplorerTabSelected}"
+                  Height="32" Padding="12,0"
+                  Content="{Binding Loc[settings.tabExplorer]}" />
           <Button Command="{Binding SelectTabCommand}" CommandParameter="5"
                   Classes="tb-icon" Classes.active="{Binding IsSystemTabSelected}"
                   IsVisible="{Binding IsFileAssocSupported}"
@@ -580,6 +584,19 @@
                 <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
                         Command="{Binding ResetSliderCommand}" CommandParameter="NightFilterIntensity" ToolTip.Tip="30" />
               </Grid>
+            </StackPanel>
+          </StackPanel>
+
+          <!-- PESTAÑA 6: EXPLORADOR -->
+          <StackPanel IsVisible="{Binding IsExplorerTabSelected}" Spacing="8">
+            <TextBlock Text="{Binding Loc[settings.explorerSection]}" FontWeight="Bold"
+                       Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,6" />
+            <StackPanel Spacing="3">
+              <TextBlock Text="{Binding Loc[settings.explorerDriveBehavior]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Classes="setting-field" SelectedIndex="{Binding ExplorerDriveBehaviorIndex}" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="{Binding Loc[settings.explorerDriveRoot]}" />
+                <ComboBoxItem Content="{Binding Loc[settings.explorerDriveRemember]}" />
+              </ComboBox>
             </StackPanel>
           </StackPanel>
 

@@ -4,6 +4,35 @@ Registro cronológico de funcionalidades, mejoras y correcciones realizadas en e
 
 ---
 
+## 2026-12-13 — Mejoras de interfaz, navegación por teclado y persistencia de sesión del Explorador
+
+- **Explorador (diseño, navegación y sesión)**:
+  - Barra de herramientas reubicada directamente sobre la vista de archivos, botón de **Ajustes (`⚙`)** al final de la barra, opción persistente **"Mostrar tamaño"** en las tarjetas y margen inferior en la cuadrícula para evitar portadas cortadas.
+  - Panel lateral izquierdo unificado (carpetas arriba con entrada **`<Subir un nivel>`** fuera de la raíz, y marcadores/accesos rápidos debajo), redimensionable libremente en anchura y colapsable con **`T`**.
+  - Vista de **directorios grandes en fila completa** cuando no hay archivos visibles, con filtro de búsqueda por nombre aplicado en tiempo real (sin afectar al panel lateral).
+  - Ordenación natural estilo Windows en `NaturalSortComparer` colocando carpetas con `_` y símbolos antes que números y letras.
+  - Navegación completa por teclado (`↑`/`↓`/`←`/`→`, `RePág`/`AvPág`, `Inicio`/`Fin`, `Ctrl+Inicio`/`Ctrl+Fin`, `Enter`, selección múltiple con `Shift` y tecla Menú `Apps`/`Shift+F10`) y botones laterales del ratón (`Atrás` / `Adelante`).
+  - **Persistencia de sesión**: si la pestaña del Explorador estaba abierta al cerrar la aplicación, se restaura automáticamente en la carpeta en la que se encontraba (o en *Descargas* con aviso si la ruta no es accesible).
+- **Mantenimiento de caché y lector de eBooks**:
+  - Unificado el botón de **Ajustes → Otros** a **"Vaciar caché de miniaturas y portadas"**, eliminando todas las imágenes cacheadas (librería y explorador) y ejecutando compactación automática (`VACUUM`).
+  - Mejorada la visibilidad del **resaltado del párrafo activo en TTS** en modo eBook con mayor contraste y barra lateral de acento.
+
+---
+
+## 2026-12-13 — Explorador de archivos integrado en pestaña propia
+
+- **Nueva pestaña Explorador (atajo `L` y botón `🗂` en la Biblioteca)**:
+  - **Barra de herramientas dedicada**: selector de discos/unidades, navegación (`Atrás`, `Adelante`, `Subir`, `Raíz`, `Actualizar`), botón y atajo **`T`** para mostrar/ocultar el panel lateral izquierdo, ruta con migas de pan clicables y modo editable, 5 filtros de extensión (solo cómics, cómics + comprimidos, cómics + PDF + eBooks `epub`/`fb2`/`fb2.zip`, todos + comprimidos + PDF + eBooks, y solo PDF + eBooks), ordenación (*Nombre*, *Fecha*, *Tamaño*), buscador rápido por nombre, selector de los 4 tamaños de miniatura (también con `Ctrl + Rueda` / `Ctrl + +` / `Ctrl + −`), marcadores (`★` / `🔖`) y botón de **Ajustes (`⚙`)** al final de la barra.
+  - **Panel lateral izquierdo unificado y redimensionable**: combina la lista de carpetas arriba (con selección al hacer clic, doble clic para navegar y menú contextual para *"Marcar carpeta"* o *"Mostrar en el Explorador"*) y el bloque colapsable de accesos rápidos y marcadores debajo (separados por un `GridSplitter` horizontal), redimensionable libremente en anchura y persistido en la configuración; a la derecha se muestra la cuadrícula de miniaturas con portadas extraídas en segundo plano y caché persistente en `ExplorerCovers`.
+  - **Selección múltiple y menú contextual**: `Ctrl` / `Shift` + clic y `Ctrl+A`, con acciones para *Abrir* (reutilizando pestañas ya abiertas), *Añadir a la biblioteca*, *Enviar a conversión por lotes (CBZ)*, *Mostrar en el Explorador*, *Copiar ruta* y *Propiedades*, además de insignias `✔` y barra de progreso cuando el archivo está en la biblioteca.
+  - **Panel lateral izquierdo de marcadores y accesos rápidos**: columna colapsable con accesos directos (*Escritorio*, *Documentos*, *Descargas*, carpetas de biblioteca) y marcadores de carpeta con comentario opcional en `ExplorerBookmarks`; al abrir un marcador inaccesible pregunta si eliminarlo junto con las portadas cacheadas de esa carpeta.
+  - **Actualización en vivo y barra de estado**: `FileSystemWatcher` para refrescar cambios en el directorio actual y barra inferior con resumen de carpetas, archivos, selección y progreso de portadas.
+- **Ajustes**:
+  - Nueva pestaña **Explorador** para elegir si al cambiar de unidad se va a la raíz o se recuerda la última carpeta visitada en ese disco.
+  - En **Otros**, renombrado el botón existente a *"Vaciar caché de miniaturas de páginas de cómics"* y añadido debajo *"Vaciar caché de portadas del explorador"*.
+
+---
+
 ## 2026-12-11 — Scroll suave en Webtoon, formato JPG en exportación y mejoras en conversión por lotes
 
 - **Modo Webtoon (scroll suave, zoom y teclado)**:

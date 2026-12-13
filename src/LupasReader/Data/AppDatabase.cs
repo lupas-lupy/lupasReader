@@ -160,6 +160,24 @@ public sealed class AppDatabase
                     Note         TEXT NOT NULL DEFAULT '',
                     CreatedUtc   TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS ExplorerCovers (
+                    FilePath      TEXT PRIMARY KEY,
+                    FolderPath    TEXT NOT NULL,
+                    FileSize      INTEGER NOT NULL,
+                    ModifiedTicks INTEGER NOT NULL,
+                    CoverBlob     BLOB NOT NULL,
+                    UpdatedUtc    TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS IX_ExplorerCovers_Folder ON ExplorerCovers (FolderPath);
+
+                CREATE TABLE IF NOT EXISTS ExplorerBookmarks (
+                    Id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    FolderPath TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    Comment    TEXT NOT NULL DEFAULT '',
+                    CreatedUtc TEXT NOT NULL
+                );
                 """;
             cmd.ExecuteNonQuery();
         }

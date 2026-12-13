@@ -56,6 +56,11 @@
                   Content="📁" Margin="0,0,6,0" />
 
           <Button Classes="icon-btn"
+                  Command="{Binding OpenExplorerTabCommand}"
+                  ToolTip.Tip="{Binding Loc[explorer.openTooltip]}"
+                  Content="🗂" Margin="0,0,6,0" />
+
+          <Button Classes="icon-btn"
                   Command="{Binding OpenBatchExportCommand}"
                   IsEnabled="{Binding !BatchExportVm.IsProgressModalOpen}"
                   ToolTip.Tip="{Binding Loc[batch.title]}"

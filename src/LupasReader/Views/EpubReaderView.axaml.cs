@@ -21,7 +21,8 @@ public partial class EpubReaderView : UserControl
 {
     private const double EdgeRevealZonePx = 16.0;
     private static readonly IBrush SearchMatchBrush = new SolidColorBrush(Color.FromArgb(145, 255, 210, 63));
-    private static readonly IBrush TtsHighlightBrush = new SolidColorBrush(Color.FromArgb(36, 123, 97, 255));
+    private static readonly IBrush TtsHighlightBrush = new SolidColorBrush(Color.FromArgb(78, 123, 97, 255));
+    private static readonly IBrush TtsHighlightBorderBrush = new SolidColorBrush(Color.FromArgb(220, 145, 120, 255));
 
     private EpubReaderViewModel? _vm;
     private bool _isResizingToc;
@@ -488,7 +489,7 @@ public partial class EpubReaderView : UserControl
             bool hasChapterHighlights = vm.ShowHighlights && vm.Highlights.Any(h => h.ChapterIndex == vm.CurrentChapterIndex);
             if (vm.JustifyText ||
                 !string.IsNullOrWhiteSpace(vm.SearchQuery) ||
-                isTtsActive ||
+                isCurrentTtsBlock ||
                 hasChapterHighlights ||
                 block.Kind is EpubBlockKind.Image or EpubBlockKind.Quote or EpubBlockKind.Divider)
             {
@@ -642,8 +643,10 @@ public partial class EpubReaderView : UserControl
             return new Border
             {
                 Background = TtsHighlightBrush,
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(6, 3),
+                BorderBrush = TtsHighlightBorderBrush,
+                BorderThickness = new Thickness(3, 0, 0, 0),
+                CornerRadius = new CornerRadius(0, 6, 6, 0),
+                Padding = new Thickness(10, 4, 6, 4),
                 Child = result
             };
         }

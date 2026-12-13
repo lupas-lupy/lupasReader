@@ -1,0 +1,668 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LupasReader.ViewModels"
+             x:Class="LupasReader.Views.ExplorerView"
+             x:DataType="vm:ExplorerViewModel"
+             Background="{DynamicResource BgPrimaryBrush}"
+             Focusable="True">
+
+  <Grid>
+    <!-- ÁREA PRINCIPAL -->
+    <Grid RowDefinitions="*,Auto">
+      <!-- DOS PANELES PRINCIPALES: IZQUIERDA (DIRECTORIOS + MARCADORES) | DERECHA (TOOLBAR + ARCHIVOS) -->
+      <Grid x:Name="ContentSplitGrid" Grid.Row="0" ColumnDefinitions="280,Auto,*">
+        <!-- PANEL IZQUIERDO UNIFICADO (CARPETAS ARRIBA + MARCADORES DEBAJO) -->
+        <Border Grid.Column="0"
+                IsVisible="{Binding IsSidebarOpen}"
+                Background="{DynamicResource BgSecondaryBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="0,0,1,0">
+          <Grid x:Name="SidebarSplitGrid" RowDefinitions="260,Auto,*">
+            <!-- SUBPANEL SUPERIOR: MARCADORES Y ACCESOS RÁPIDOS -->
+            <Grid Grid.Row="0" RowDefinitions="Auto,Auto,*"
+                  IsVisible="{Binding IsBookmarksPanelOpen}"
+                  MinHeight="110"
+                  Background="{DynamicResource BgSecondaryBrush}">
+              <Border Grid.Row="0" Padding="12,8" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[explorer.bookmarksPanel]}" FontWeight="Bold" FontSize="13"
+                             Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" Classes="tb-icon" Command="{Binding ToggleBookmarksPanelCommand}"
+                          Content="✕" Width="22" Height="22" FontSize="10.5" />
+                </Grid>
+              </Border>
+
+              <!-- Accesos rápidos -->
+              <StackPanel Grid.Row="1" Margin="10,6,10,4" Spacing="2">
+                <TextBlock Text="{Binding Loc[explorer.quickAccess]}" FontSize="10.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextMutedBrush}" Margin="2,0,0,2" />
+                <ItemsControl ItemsSource="{Binding QuickAccess}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ExplorerQuickAccessItem">
+                      <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                              Background="Transparent" BorderThickness="0" Padding="6,3" CornerRadius="5"
+                              Cursor="Hand" Click="QuickAccess_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                          <TextBlock Text="{Binding Icon}" FontSize="12" />
+                          <TextBlock Text="{Binding Label}" FontSize="12"
+                                     Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                      </Button>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,4,0,2" />
+                <TextBlock Text="{Binding Loc[explorer.bookmarksList]}" FontSize="10.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextMutedBrush}" Margin="2,0,0,0" />
+              </StackPanel>
+
+              <!-- Lista de marcadores guardados -->
+              <ScrollViewer Grid.Row="2" Padding="8,0,8,8">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="{Binding Loc[explorer.noBookmarks]}"
+                             IsVisible="{Binding !Bookmarks.Count}"
+                             FontSize="12" Foreground="{DynamicResource TextMutedBrush}"
+                             TextWrapping="Wrap" Margin="6,6" />
+                  <ItemsControl ItemsSource="{Binding Bookmarks}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:ExplorerBookmarkItemViewModel">
+                        <Border CornerRadius="6" Padding="8,5" Margin="0,2"
+                                Background="{DynamicResource BgPrimaryBrush}"
+                                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                BorderThickness="1"
+                                Cursor="Hand"
+                                PointerPressed="BookmarkItem_PointerPressed">
+                          <Grid ColumnDefinitions="*,Auto,Auto">
+                            <StackPanel Grid.Column="0" Spacing="1" Margin="0,0,4,0">
+                              <TextBlock Text="{Binding FolderName}" FontSize="12" FontWeight="SemiBold"
+                                         Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Text="{Binding FolderPath}" FontSize="10.5"
+                                         Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Text="{Binding Comment}" IsVisible="{Binding HasComment}"
+                                         FontSize="11" Foreground="{DynamicResource AccentLightBrush}"
+                                         TextWrapping="Wrap" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Classes="tb-icon" Width="22" Height="22" Padding="0" FontSize="11"
+                                    ToolTip.Tip="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.editBookmark]}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).OpenEditBookmarkDialogCommand}"
+                                    CommandParameter="{Binding}"
+                                    Content="✎" VerticalAlignment="Top" />
+                            <Button Grid.Column="2" Classes="tb-icon" Width="22" Height="22" Padding="0" FontSize="11"
+                                    ToolTip.Tip="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[library.remove]}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).DeleteBookmarkCommand}"
+                                    CommandParameter="{Binding}"
+                                    Content="✕" VerticalAlignment="Top" />
+                          </Grid>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </ScrollViewer>
+            </Grid>
+
+            <!-- DIVISOR HORIZONTAL INTERNO ENTRE MARCADORES Y CARPETAS -->
+            <GridSplitter Grid.Row="1" Height="6" ResizeDirection="Rows"
+                          IsVisible="{Binding IsBookmarksPanelOpen}"
+                          Background="{DynamicResource BorderSubtleBrush}" />
+
+            <!-- SUBPANEL INFERIOR: DIRECTORIOS -->
+            <Grid Grid.Row="2" RowDefinitions="Auto,*" MinHeight="110">
+              <Border Grid.Row="0" Padding="12,8" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1">
+                <TextBlock Text="{Binding Loc[explorer.foldersHeader]}" FontWeight="Bold" FontSize="13"
+                           Foreground="{DynamicResource AccentLightBrush}" />
+              </Border>
+
+              <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <ItemsControl ItemsSource="{Binding Folders}" Margin="6,6">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ExplorerFolderItemViewModel">
+                      <Border CornerRadius="5" Padding="8,5" Margin="0,1"
+                              Background="Transparent"
+                              BorderBrush="Transparent"
+                              BorderThickness="1"
+                              Cursor="Hand"
+                              PointerPressed="FolderItem_PointerPressed"
+                              DoubleTapped="FolderItem_DoubleTapped">
+                        <Border.Styles>
+                          <Style Selector="Border:pointerover">
+                            <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
+                          </Style>
+                          <Style Selector="Border.selected-folder">
+                            <Setter Property="Background" Value="{DynamicResource BgTertiaryBrush}" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                          </Style>
+                        </Border.Styles>
+                        <Classes.selected-folder>
+                          <Binding Path="IsSelected" />
+                        </Classes.selected-folder>
+
+                        <Border.ContextMenu>
+                          <ContextMenu>
+                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxBookmarkFolder]}"
+                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).BookmarkFolderCommand}"
+                                      CommandParameter="{Binding}" />
+                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[library.showInFolder]}"
+                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowFolderInOsCommand}"
+                                      CommandParameter="{Binding}" />
+                          </ContextMenu>
+                        </Border.ContextMenu>
+
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                          <TextBlock Grid.Column="0" Text="📁" FontSize="13.5" Margin="0,0,7,0" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="12.5"
+                                     Foreground="{DynamicResource TextPrimaryBrush}"
+                                     TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="2" Text="🔖" FontSize="11.5" Margin="6,0"
+                                     IsVisible="{Binding IsBookmarked}" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="3" Text="{Binding ModifiedText}" FontSize="11"
+                                     Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+
+              <TextBlock Grid.Row="1" Text="{Binding Loc[explorer.noFolders]}"
+                         IsVisible="{Binding !HasFolders}"
+                         FontSize="12.5" Foreground="{DynamicResource TextMutedBrush}"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Grid>
+          </Grid>
+        </Border>
+
+        <!-- DIVISOR VERTICAL LIBRE PARA REDIMENSIONAR EL PANEL IZQUIERDO -->
+        <GridSplitter x:Name="SidebarSplitter"
+                      Grid.Column="1"
+                      Width="6"
+                      ResizeDirection="Columns"
+                      IsVisible="{Binding IsSidebarOpen}"
+                      Background="{DynamicResource BorderSubtleBrush}" />
+
+        <!-- PANEL DERECHO: TOOLBAR ARRIBA + ARCHIVOS EN MINIATURAS (O CARPETAS GRANDES SI NO HAY ARCHIVOS) -->
+        <Grid Grid.Column="2" RowDefinitions="Auto,*" MinWidth="240">
+          <!-- TOOLBAR DEL EXPLORADOR (justo encima de la vista de archivos) -->
+          <Border Grid.Row="0"
+                  Background="{DynamicResource BgToolbarBrush}"
+                  BorderBrush="{DynamicResource BorderSubtleBrush}"
+                  BorderThickness="0,0,0,1"
+                  Padding="10,6">
+            <StackPanel Spacing="6">
+              <!-- Fila 1: Discos, navegación, panel lateral, ruta/breadcrumbs, marcadores y ajustes -->
+              <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+                <ComboBox Grid.Column="0"
+                          ItemsSource="{Binding Drives}"
+                          SelectedItem="{Binding SelectedDrive}"
+                          ToolTip.Tip="{Binding Loc[explorer.drive]}"
+                          Width="78" Margin="0,0,6,0"
+                          Background="{DynamicResource BgInputBrush}"
+                          Foreground="{DynamicResource TextPrimaryBrush}"
+                          BorderBrush="{DynamicResource BorderSubtleBrush}" />
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" Margin="0,0,8,0">
+                  <Button Classes="tb-icon" Command="{Binding GoBackCommand}" IsEnabled="{Binding CanGoBack}"
+                          ToolTip.Tip="{Binding Loc[explorer.back]}" Content="◀" />
+                  <Button Classes="tb-icon" Command="{Binding GoForwardCommand}" IsEnabled="{Binding CanGoForward}"
+                          ToolTip.Tip="{Binding Loc[explorer.forward]}" Content="▶" />
+                  <Button Classes="tb-icon" Command="{Binding GoUpCommand}" IsEnabled="{Binding CanGoUp}"
+                          ToolTip.Tip="{Binding Loc[explorer.up]}" Content="⬆" />
+                  <Button Classes="tb-icon" Command="{Binding GoRootCommand}" IsEnabled="{Binding CanGoRoot}"
+                          ToolTip.Tip="{Binding Loc[explorer.root]}" Content="⌂" />
+                  <Button Classes="tb-icon" Command="{Binding RefreshCommand}"
+                          ToolTip.Tip="{Binding Loc[explorer.refresh]}" Content="↻" />
+                  <Button Classes="tb-icon" Classes.active="{Binding IsSidebarOpen}"
+                          Command="{Binding ToggleSidebarCommand}"
+                          ToolTip.Tip="{Binding Loc[explorer.toggleSidebar]}" Content="◧" />
+                </StackPanel>
+
+                <!-- Barra de ruta: breadcrumbs clicables o TextBox editable -->
+                <Border Grid.Column="2"
+                        Background="{DynamicResource BgInputBrush}"
+                        BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="6,2"
+                        MinHeight="30"
+                        Margin="0,0,8,0">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <ScrollViewer Grid.Column="0"
+                                  IsVisible="{Binding !IsEditingPath}"
+                                  HorizontalScrollBarVisibility="Auto"
+                                  VerticalScrollBarVisibility="Disabled"
+                                  PointerPressed="BreadcrumbsArea_PointerPressed">
+                      <ItemsControl ItemsSource="{Binding Breadcrumbs}" VerticalAlignment="Center">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" Spacing="2" />
+                          </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:ExplorerBreadcrumbItem">
+                            <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                              <Button Content="{Binding Label}"
+                                      Click="Breadcrumb_Click"
+                                      Background="Transparent" BorderThickness="0"
+                                      Padding="5,2" CornerRadius="4" FontSize="12.5"
+                                      Foreground="{DynamicResource TextPrimaryBrush}"
+                                      Cursor="Hand" />
+                              <TextBlock Text="›" FontSize="12" VerticalAlignment="Center"
+                                         Foreground="{DynamicResource TextMutedBrush}" />
+                            </StackPanel>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
+
+                    <TextBox x:Name="PathEditBox"
+                             Grid.Column="0"
+                             IsVisible="{Binding IsEditingPath}"
+                             Text="{Binding EditablePathText}"
+                             FontSize="12.5"
+                             BorderThickness="0"
+                             Background="Transparent"
+                             VerticalContentAlignment="Center"
+                             KeyDown="PathEditBox_KeyDown" />
+
+                    <Button Grid.Column="1" Classes="tb-icon" Width="24" Height="24" Padding="0" FontSize="11.5"
+                            Command="{Binding BeginEditPathCommand}"
+                            IsVisible="{Binding !IsEditingPath}"
+                            ToolTip.Tip="{Binding Loc[explorer.editPath]}"
+                            Content="✎" />
+                  </Grid>
+                </Border>
+
+                <!-- Marcadores + Ajustes (último botón) -->
+                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="2">
+                  <Button Classes="tb-icon" Classes.active="{Binding IsCurrentFolderBookmarked}"
+                          Command="{Binding OpenBookmarkCurrentDialogCommand}"
+                          ToolTip.Tip="{Binding Loc[explorer.bookmarkCurrent]}"
+                          Content="★" />
+                  <Button Classes="tb-icon" Classes.active="{Binding IsBookmarksPanelOpen}"
+                          Command="{Binding ToggleBookmarksPanelCommand}"
+                          ToolTip.Tip="{Binding Loc[explorer.toggleBookmarks]}"
+                          Content="🔖" />
+                  <Button Classes="tb-icon"
+                          Command="{Binding OpenBatchExportCommand}"
+                          IsEnabled="{Binding !IsBatchExportBusy}"
+                          ToolTip.Tip="{Binding Loc[batch.title]}"
+                          Content="📦" />
+                  <Button Classes="tb-icon"
+                          Command="{Binding OpenSettingsCommand}"
+                          ToolTip.Tip="{Binding Loc[settings.tooltip]}"
+                          Content="⚙" />
+                </StackPanel>
+              </Grid>
+
+              <!-- Fila 2: Filtro de extensiones, ordenación, buscador, tamaño de miniatura y mostrar tamaño -->
+              <WrapPanel Orientation="Horizontal" ItemHeight="32">
+                <ComboBox SelectedIndex="{Binding FilterIndex}"
+                          ToolTip.Tip="{Binding Loc[explorer.filterTip]}"
+                          Width="230" Margin="0,0,8,0"
+                          Background="{DynamicResource BgInputBrush}"
+                          Foreground="{DynamicResource TextPrimaryBrush}"
+                          BorderBrush="{DynamicResource BorderSubtleBrush}">
+                  <ComboBoxItem Content="{Binding Loc[explorer.filterComics]}" />
+                  <ComboBoxItem Content="{Binding Loc[explorer.filterComicsArchives]}" />
+                  <ComboBoxItem Content="{Binding Loc[explorer.filterComicsPdfEbooks]}" />
+                  <ComboBoxItem Content="{Binding Loc[explorer.filterAllWithArchives]}" />
+                  <ComboBoxItem Content="{Binding Loc[explorer.filterPdfEbooks]}" />
+                </ComboBox>
+
+                <ComboBox SelectedIndex="{Binding SortIndex}"
+                          ToolTip.Tip="{Binding Loc[library.sortTitle]}"
+                          Width="135" Margin="0,0,8,0"
+                          Background="{DynamicResource BgInputBrush}"
+                          Foreground="{DynamicResource TextPrimaryBrush}"
+                          BorderBrush="{DynamicResource BorderSubtleBrush}">
+                  <ComboBoxItem Content="{Binding Loc[explorer.sortName]}" />
+                  <ComboBoxItem Content="{Binding Loc[explorer.sortDate]}" />
+                  <ComboBoxItem Content="{Binding Loc[explorer.sortSize]}" />
+                </ComboBox>
+
+                <TextBox Text="{Binding SearchQuery}"
+                         Watermark="{Binding Loc[explorer.search]}"
+                         Width="200" Margin="0,0,8,0"
+                         Background="{DynamicResource BgInputBrush}"
+                         Foreground="{DynamicResource TextPrimaryBrush}"
+                         BorderBrush="{DynamicResource BorderSubtleBrush}"
+                         CornerRadius="6" Padding="8,4"
+                         VerticalContentAlignment="Center" />
+
+                <ComboBox SelectedIndex="{Binding CardScaleIndex}"
+                          ToolTip.Tip="{Binding Loc[settings.libraryThumbSize]}"
+                          Width="145" Margin="0,0,10,0"
+                          Background="{DynamicResource BgInputBrush}"
+                          Foreground="{DynamicResource TextPrimaryBrush}"
+                          BorderBrush="{DynamicResource BorderSubtleBrush}">
+                  <ComboBoxItem Content="{Binding Loc[library.sizeSmall]}" />
+                  <ComboBoxItem Content="{Binding Loc[library.sizeNormal]}" />
+                  <ComboBoxItem Content="{Binding Loc[library.sizeLarge]}" />
+                  <ComboBoxItem Content="{Binding Loc[library.sizeExtraLarge]}" />
+                </ComboBox>
+
+                <CheckBox IsChecked="{Binding ShowFileSize}"
+                          Content="{Binding Loc[explorer.showFileSize]}"
+                          VerticalAlignment="Center"
+                          FontSize="12.5"
+                          Foreground="{DynamicResource TextPrimaryBrush}" />
+
+                <CheckBox IsChecked="{Binding ShowFoldersInGrid}"
+                          Content="{Binding Loc[explorer.showFolders]}"
+                          VerticalAlignment="Center"
+                          Margin="12,0,0,0"
+                          FontSize="12.5"
+                          Foreground="{DynamicResource TextPrimaryBrush}" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
+          <!-- CONTENIDO DERECHO: CARPETAS + ARCHIVOS EN MINIATURAS -->
+          <Grid Grid.Row="1">
+            <ScrollViewer x:Name="FilesScroll"
+                          IsVisible="{Binding HasDisplayItems}"
+                          VerticalScrollBarVisibility="Auto">
+              <ItemsControl x:Name="FilesItemsControl" ItemsSource="{Binding DisplayItems}" Margin="20,16,20,36">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel Orientation="Horizontal" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+
+                <ItemsControl.DataTemplates>
+                  <!-- Plantilla de Carpeta -->
+                  <DataTemplate DataType="vm:ExplorerFolderItemViewModel">
+                    <Border Width="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CardWidth}"
+                            Margin="8"
+                            CornerRadius="10"
+                            ClipToBounds="True"
+                            Background="{DynamicResource BgSecondaryBrush}"
+                            BorderBrush="{DynamicResource BorderSubtleBrush}"
+                            BorderThickness="1"
+                            Cursor="Hand"
+                            ToolTip.Tip="{Binding FullPath}"
+                            PointerPressed="FolderItem_PointerPressed"
+                            DoubleTapped="FolderItem_DoubleTapped">
+                      <Border.Styles>
+                        <Style Selector="Border:pointerover">
+                          <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
+                        </Style>
+                        <Style Selector="Border.selected-folder">
+                          <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                          <Setter Property="BorderThickness" Value="2" />
+                        </Style>
+                      </Border.Styles>
+                      <Classes.selected-folder>
+                        <Binding Path="IsSelected" />
+                      </Classes.selected-folder>
+
+                      <Border.ContextMenu>
+                        <ContextMenu>
+                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxOpen]}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).OpenFolderCommand}"
+                                    CommandParameter="{Binding}" />
+                          <Separator />
+                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxBookmarkFolder]}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).BookmarkFolderCommand}"
+                                    CommandParameter="{Binding}" />
+                          <Separator />
+                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxBatchExport]}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).SendFolderToBatchExportCommand}"
+                                    IsEnabled="{Binding !$parent[UserControl].((vm:ExplorerViewModel)DataContext).IsBatchExportBusy}"
+                                    CommandParameter="{Binding}" />
+                          <Separator />
+                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[library.showInFolder]}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowFolderInOsCommand}"
+                                    CommandParameter="{Binding}" />
+                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxCopyPath]}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CopyFolderPathCommand}"
+                                    CommandParameter="{Binding}" />
+                        </ContextMenu>
+                      </Border.ContextMenu>
+
+                      <StackPanel>
+                        <Grid Height="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CoverHeight}"
+                              Background="{DynamicResource BgTertiaryBrush}">
+                          <TextBlock Text="📁" FontSize="54"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     IsVisible="{Binding !HasPreviewCovers}" />
+
+                          <Grid IsVisible="{Binding HasPreviewCovers}" Margin="10">
+                            <Grid RowDefinitions="Auto,*">
+                              <Border Grid.Row="0" HorizontalAlignment="Left"
+                                      Background="#D4A63B" CornerRadius="6,6,0,0"
+                                      Padding="8,2">
+                                <TextBlock Text="📁" FontSize="11" />
+                              </Border>
+                              <Border Grid.Row="1"
+                                      Background="#2AD4A63B"
+                                      BorderBrush="#B0D4A63B"
+                                      BorderThickness="1.5"
+                                      CornerRadius="0,8,8,8"
+                                      Padding="5">
+                                <ItemsControl ItemsSource="{Binding PreviewCovers}">
+                                  <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                      <UniformGrid Columns="2" Rows="2" />
+                                    </ItemsPanelTemplate>
+                                  </ItemsControl.ItemsPanel>
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                      <Border Margin="2" CornerRadius="4" ClipToBounds="True"
+                                              Background="{DynamicResource BgSecondaryBrush}">
+                                        <Image Source="{Binding}" Stretch="UniformToFill" />
+                                      </Border>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                              </Border>
+                            </Grid>
+                          </Grid>
+
+                          <Border IsVisible="{Binding IsBookmarked}"
+                                  Background="#B012121a" CornerRadius="4"
+                                  Padding="5,2" Margin="6"
+                                  HorizontalAlignment="Right" VerticalAlignment="Top">
+                            <TextBlock Text="🔖" FontSize="11" />
+                          </Border>
+                        </Grid>
+
+                        <StackPanel Margin="10,8,10,10" Spacing="2">
+                          <TextBlock Text="{Binding Name}"
+                                     FontWeight="SemiBold"
+                                     FontSize="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CardTitleFontSize}"
+                                     Foreground="{DynamicResource TextPrimaryBrush}"
+                                     TextTrimming="CharacterEllipsis" />
+                          <TextBlock Text="{Binding ModifiedText}"
+                                     FontSize="11"
+                                     Foreground="{DynamicResource TextMutedBrush}" />
+                        </StackPanel>
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+
+                  <!-- Plantilla de Archivo -->
+                  <DataTemplate DataType="vm:ExplorerFileItemViewModel">
+                    <Border Width="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CardWidth}"
+                            Margin="8"
+                            Background="{DynamicResource BgSecondaryBrush}"
+                            BorderBrush="{DynamicResource BorderSubtleBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            ClipToBounds="True"
+                            Cursor="Hand"
+                            ToolTip.Tip="{Binding FilePath}"
+                            EffectiveViewportChanged="FileCard_ViewportChanged"
+                            PointerPressed="FileCard_PointerPressed"
+                            DoubleTapped="FileCard_DoubleTapped">
+                      <Border.Styles>
+                        <Style Selector="Border.selected-card">
+                          <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                          <Setter Property="BorderThickness" Value="2" />
+                        </Style>
+                      </Border.Styles>
+                      <Classes.selected-card>
+                        <Binding Path="IsSelected" />
+                      </Classes.selected-card>
+
+                      <Border.ContextMenu>
+                        <ContextMenu>
+                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxOpen]}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).OpenSelectedFilesCommand}" />
+                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxAddToLibrary]}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).AddSelectedToLibraryCommand}" />
+                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxBatchExport]}"
+                                    IsEnabled="{Binding !$parent[UserControl].((vm:ExplorerViewModel)DataContext).IsBatchExportBusy}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).SendSelectedToBatchExportCommand}" />
+                          <Separator />
+                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[library.showInFolder]}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowSelectedInFolderCommand}" />
+                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxCopyPath]}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CopySelectedPathsCommand}" />
+                          <Separator />
+                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxProperties]}"
+                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowSelectedPropertiesCommand}" />
+                        </ContextMenu>
+                      </Border.ContextMenu>
+
+                      <StackPanel>
+                        <Grid Height="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CoverHeight}"
+                              Background="{DynamicResource BgTertiaryBrush}">
+                          <TextBlock Text="{Binding DefaultIconGlyph}" FontSize="44"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     IsVisible="{Binding !HasCover}" />
+                          <Image Source="{Binding CoverImage}"
+                                 Stretch="{Binding CoverStretch}"
+                                 IsVisible="{Binding HasCover}" />
+
+                          <Border IsVisible="{Binding IsInLibrary}"
+                                  Background="#CC1B8A4B" CornerRadius="4"
+                                  Padding="5,2" Margin="6"
+                                  HorizontalAlignment="Right" VerticalAlignment="Top">
+                            <TextBlock Text="✔" FontSize="11" FontWeight="Bold" Foreground="#ffffff" />
+                          </Border>
+
+                          <Border Background="#B012121a" CornerRadius="4"
+                                  Padding="5,2" Margin="6"
+                                  HorizontalAlignment="Left" VerticalAlignment="Top">
+                            <TextBlock Text="{Binding KindLabel}" FontSize="10" FontWeight="SemiBold" Foreground="#e2e8f0" />
+                          </Border>
+
+                          <Grid VerticalAlignment="Bottom" Height="4"
+                                IsVisible="{Binding HasReadingProgress}"
+                                Background="#66000000">
+                            <ProgressBar Minimum="0" Maximum="1"
+                                         Value="{Binding ProgressFraction}"
+                                         Height="4" MinWidth="0"
+                                         Foreground="{DynamicResource AccentBrush}"
+                                         Background="Transparent" />
+                          </Grid>
+                        </Grid>
+
+                        <StackPanel Margin="10,8,10,10" Spacing="2">
+                          <TextBlock Text="{Binding Name}"
+                                     FontWeight="SemiBold"
+                                     FontSize="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CardTitleFontSize}"
+                                     Foreground="{DynamicResource TextPrimaryBrush}"
+                                     TextTrimming="CharacterEllipsis" />
+                          <TextBlock Text="{Binding FileSizeText}"
+                                     IsVisible="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowFileSize}"
+                                     FontSize="11"
+                                     Foreground="{DynamicResource TextMutedBrush}" />
+                        </StackPanel>
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.DataTemplates>
+              </ItemsControl>
+            </ScrollViewer>
+
+            <TextBlock Text="{Binding Loc[explorer.noFiles]}"
+                       IsVisible="{Binding !HasDisplayItems}"
+                       FontSize="14" Foreground="{DynamicResource TextMutedBrush}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Grid>
+        </Grid>
+      </Grid>
+
+      <!-- BARRA DE ESTADO INFERIOR -->
+      <Border Grid.Row="1"
+              Background="{DynamicResource BgToolbarBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}"
+              BorderThickness="0,1,0,0"
+              Padding="12,5">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0" Text="{Binding StatusText}" FontSize="12"
+                     Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+          <TextBlock Grid.Column="1" Text="{Binding CoverProgressText}" FontSize="12"
+                     IsVisible="{Binding IsLoadingCovers}"
+                     Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+        </Grid>
+      </Border>
+    </Grid>
+
+    <!-- MODAL: AÑADIR / EDITAR MARCADOR DE CARPETA -->
+    <Grid Background="#99000000" IsVisible="{Binding IsBookmarkDialogOpen}" ZIndex="50">
+      <Border Width="420" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+              CornerRadius="12" Padding="22"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{Binding Loc[explorer.bookmarkDialogTitle]}" FontSize="15" FontWeight="Bold"
+                     Foreground="{DynamicResource AccentLightBrush}" />
+          <TextBlock Text="{Binding BookmarkDialogTitle}" FontSize="13" FontWeight="SemiBold"
+                     Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+          <TextBox x:Name="BookmarkCommentBox"
+                   Text="{Binding BookmarkCommentInput}"
+                   Watermark="{Binding Loc[explorer.bookmarkCommentHint]}"
+                   AcceptsReturn="False"
+                   KeyDown="BookmarkCommentBox_KeyDown" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+            <Button Classes="secondary-btn" Command="{Binding CancelBookmarkDialogCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+            <Button Classes="primary-btn" Command="{Binding SaveBookmarkDialogCommand}"
+                    Content="{Binding Loc[common.save]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- MODAL: MARCADOR INACCESIBLE -->
+    <Grid Background="#99000000" IsVisible="{Binding IsMissingBookmarkDialogOpen}" ZIndex="52">
+      <Border Width="440" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+              CornerRadius="12" Padding="24"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="16">
+          <TextBlock Text="{Binding MissingBookmarkPromptText}" TextWrapping="Wrap"
+                     FontSize="14" TextAlignment="Center"
+                     Foreground="{DynamicResource TextPrimaryBrush}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12">
+            <Button Classes="primary-btn" Command="{Binding ConfirmDeleteMissingBookmarkCommand}"
+                    Content="{Binding Loc[common.yes]}" />
+            <Button Classes="secondary-btn" Command="{Binding CancelDeleteMissingBookmarkCommand}"
+                    Content="{Binding Loc[common.no]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- MODAL: PROPIEDADES -->
+    <Grid Background="#99000000" IsVisible="{Binding IsPropertiesDialogOpen}" ZIndex="54">
+      <Border Width="460" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+              CornerRadius="12" Padding="22"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="14">
+          <TextBlock Text="{Binding PropertiesTitle}" FontSize="15" FontWeight="Bold"
+                     Foreground="{DynamicResource AccentLightBrush}" TextTrimming="CharacterEllipsis" />
+          <TextBox Text="{Binding PropertiesBody}" IsReadOnly="True" AcceptsReturn="True"
+                   TextWrapping="Wrap" BorderThickness="0" Background="Transparent" />
+          <Button Classes="primary-btn" HorizontalAlignment="Right"
+                  Command="{Binding ClosePropertiesDialogCommand}"
+                  Content="{Binding Loc[common.close]}" />
+        </StackPanel>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>
