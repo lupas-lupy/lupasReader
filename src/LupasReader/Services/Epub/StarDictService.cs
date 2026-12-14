@@ -1,0 +1,591 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace LupasReader.Services.Epub;
+
+public sealed record DictionaryLookupResult(
+    string DictionaryName,
+    string MatchedWord,
+    string Definition);
+
+internal sealed class StarDictEntry
+{
+    public required string Word { get; init; }
+    public required long Offset { get; init; }
+    public required int Size { get; init; }
+}
+
+/// <summary>
+/// Pure C# StarDict (.ifo + .idx[.gz] + .dict[.dz]) reader with random-access dictzip support.
+/// </summary>
+public sealed partial class StarDictDictionary
+{
+    private readonly object _sync = new();
+    private readonly string _ifoPath;
+    private readonly string _idxPath;
+    private readonly string _dictPath;
+    private readonly bool _isIdxGz;
+    private readonly bool _isDictDz;
+    private readonly int _offsetBits;
+    private readonly string _sameTypeSequence;
+
+    private List<StarDictEntry>? _entries;
+    private DictZipHeader? _dzHeader;
+
+    public string BookName { get; }
+    public int WordCount { get; }
+
+    private StarDictDictionary(
+        string ifoPath,
+        string idxPath,
+        bool isIdxGz,
+        string dictPath,
+        bool isDictDz,
+        string bookName,
+        int wordCount,
+        int offsetBits,
+        string sameTypeSequence)
+    {
+        _ifoPath = ifoPath;
+        _idxPath = idxPath;
+        _isIdxGz = isIdxGz;
+        _dictPath = dictPath;
+        _isDictDz = isDictDz;
+        BookName = bookName;
+        WordCount = wordCount;
+        _offsetBits = offsetBits;
+        _sameTypeSequence = sameTypeSequence;
+    }
+
+    public static StarDictDictionary? TryOpen(string ifoPath)
+    {
+        try
+        {
+            var meta = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var line in File.ReadLines(ifoPath, Encoding.UTF8))
+            {
+                int eq = line.IndexOf('=');
+                if (eq > 0)
+                    meta[line[..eq].Trim()] = line[(eq + 1)..].Trim();
+            }
+
+            string dir = Path.GetDirectoryName(ifoPath) ?? "";
+            string stem = Path.GetFileNameWithoutExtension(ifoPath);
+
+            string idxPath = Path.Combine(dir, stem + ".idx");
+            bool isIdxGz = false;
+            if (!File.Exists(idxPath))
+            {
+                string gz = idxPath + ".gz";
+                if (!File.Exists(gz)) return null;
+                idxPath = gz;
+                isIdxGz = true;
+            }
+
+            string dictPath = Path.Combine(dir, stem + ".dict.dz");
+            bool isDictDz = true;
+            if (!File.Exists(dictPath))
+            {
+                dictPath = Path.Combine(dir, stem + ".dict");
+                isDictDz = false;
+                if (!File.Exists(dictPath)) return null;
+            }
+
+            string bookName = meta.TryGetValue("bookname", out var bn) && !string.IsNullOrWhiteSpace(bn)
+                ? bn
+                : stem;
+            int wordCount = meta.TryGetValue("wordcount", out var wc) && int.TryParse(wc, out int w) ? w : 0;
+            int offsetBits = meta.TryGetValue("idxoffsetbits", out var ob) && int.TryParse(ob, out int b) && b == 64 ? 64 : 32;
+            string sameType = meta.TryGetValue("sametypesequence", out var sts) ? sts : "";
+
+            return new StarDictDictionary(ifoPath, idxPath, isIdxGz, dictPath, isDictDz, bookName, wordCount, offsetBits, sameType);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public IReadOnlyList<DictionaryLookupResult> Lookup(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return Array.Empty<DictionaryLookupResult>();
+
+        EnsureLoaded();
+        if (_entries is null || _entries.Count == 0)
+            return Array.Empty<DictionaryLookupResult>();
+
+        string clean = query.Trim();
+        var candidates = BuildCandidateForms(clean);
+
+        var matches = new List<StarDictEntry>();
+        var seenOffsets = new HashSet<long>();
+
+        foreach (var cand in candidates)
+        {
+            FindExactMatches(cand, matches, seenOffsets);
+            if (matches.Count >= 6) break;
+        }
+
+        if (matches.Count == 0)
+        {
+            // Folded accent-insensitive scan as fallback
+            string folded = RemoveDiacritics(clean);
+            foreach (var entry in _entries)
+            {
+                if (string.Equals(RemoveDiacritics(entry.Word), folded, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (seenOffsets.Add(entry.Offset))
+                        matches.Add(entry);
+                    if (matches.Count >= 4) break;
+                }
+            }
+        }
+
+        var results = new List<DictionaryLookupResult>(matches.Count);
+        foreach (var m in matches)
+        {
+            string? def = ReadDefinition(m);
+            if (!string.IsNullOrWhiteSpace(def))
+                results.Add(new DictionaryLookupResult(BookName, m.Word, def));
+        }
+        return results;
+    }
+
+    private void FindExactMatches(string target, List<StarDictEntry> matches, HashSet<long> seenOffsets)
+    {
+        if (_entries is null) return;
+
+        // Binary search using OrdinalIgnoreCase (StarDict indices are ASCII/UTF-8 sorted)
+        int lo = 0, hi = _entries.Count - 1;
+        int found = -1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            int cmp = string.Compare(_entries[mid].Word, target, StringComparison.OrdinalIgnoreCase);
+            if (cmp == 0)
+            {
+                found = mid;
+                break;
+            }
+            if (cmp < 0) lo = mid + 1;
+            else hi = mid - 1;
+        }
+
+        if (found < 0) return;
+
+        int i = found;
+        while (i > 0 && string.Equals(_entries[i - 1].Word, target, StringComparison.OrdinalIgnoreCase))
+            i--;
+
+        while (i < _entries.Count && string.Equals(_entries[i].Word, target, StringComparison.OrdinalIgnoreCase))
+        {
+            if (seenOffsets.Add(_entries[i].Offset))
+                matches.Add(_entries[i]);
+            i++;
+        }
+    }
+
+    private void EnsureLoaded()
+    {
+        lock (_sync)
+        {
+            if (_entries is not null) return;
+
+            byte[] idxBytes;
+            if (_isIdxGz)
+            {
+                using var fs = new FileStream(_idxPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var gz = new GZipStream(fs, CompressionMode.Decompress);
+                using var ms = new MemoryStream();
+                gz.CopyTo(ms);
+                idxBytes = ms.ToArray();
+            }
+            else
+            {
+                idxBytes = File.ReadAllBytes(_idxPath);
+            }
+
+            var list = new List<StarDictEntry>(Math.Max(16, WordCount));
+            int pos = 0;
+            int offsetLen = _offsetBits == 64 ? 8 : 4;
+
+            while (pos < idxBytes.Length)
+            {
+                int zero = Array.IndexOf(idxBytes, (byte)0, pos);
+                if (zero < 0 || zero + 1 + offsetLen + 4 > idxBytes.Length)
+                    break;
+
+                string word = Encoding.UTF8.GetString(idxBytes, pos, zero - pos);
+                pos = zero + 1;
+
+                long offset = offsetLen == 8
+                    ? BinaryPrimitives.ReadInt64BigEndian(idxBytes.AsSpan(pos, 8))
+                    : BinaryPrimitives.ReadUInt32BigEndian(idxBytes.AsSpan(pos, 4));
+                pos += offsetLen;
+
+                int size = (int)BinaryPrimitives.ReadUInt32BigEndian(idxBytes.AsSpan(pos, 4));
+                pos += 4;
+
+                if (!string.IsNullOrEmpty(word) && size > 0)
+                    list.Add(new StarDictEntry { Word = word, Offset = offset, Size = size });
+            }
+
+            list.Sort((a, b) => string.Compare(a.Word, b.Word, StringComparison.OrdinalIgnoreCase));
+            _entries = list;
+
+            if (_isDictDz)
+                _dzHeader = DictZipHeader.TryRead(_dictPath);
+        }
+    }
+
+    private string? ReadDefinition(StarDictEntry entry)
+    {
+        try
+        {
+            byte[] raw;
+            if (_isDictDz)
+            {
+                raw = _dzHeader is not null
+                    ? ReadDictZipRange(_dictPath, _dzHeader, entry.Offset, entry.Size)
+                    : ReadGZipSequentialRange(_dictPath, entry.Offset, entry.Size);
+            }
+            else
+            {
+                using var fs = new FileStream(_dictPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                fs.Seek(entry.Offset, SeekOrigin.Begin);
+                raw = new byte[entry.Size];
+                int read = fs.Read(raw, 0, raw.Length);
+                if (read < raw.Length) Array.Resize(ref raw, read);
+            }
+
+            return FormatEntryBytes(raw);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private string FormatEntryBytes(byte[] raw)
+    {
+        if (raw.Length == 0) return "";
+
+        char typeChar = !string.IsNullOrEmpty(_sameTypeSequence) ? _sameTypeSequence[0] : (char)raw[0];
+        int startOffset = string.IsNullOrEmpty(_sameTypeSequence) ? 1 : 0;
+        if (startOffset >= raw.Length) return "";
+
+        string text = Encoding.UTF8.GetString(raw, startOffset, raw.Length - startOffset);
+        if (typeChar is 'h' or 'g' or 'x')
+        {
+            text = HtmlBreakRegex().Replace(text, "\n");
+            text = HtmlLineEndRegex().Replace(text, "\n");
+            text = HtmlBlockEndRegex().Replace(text, "\n\n");
+            text = HtmlTagRegex().Replace(text, "");
+            text = WebUtility.HtmlDecode(text);
+        }
+
+        text = text.Replace("\r\n", "\n");
+        text = InlineSenseBreakRegex().Replace(text, "\n");
+        text = SectionHeaderRegex().Replace(text, "\n\n");
+        text = MultiBlankLinesRegex().Replace(text, "\n\n").Trim();
+        text = NumberedSenseRegex().Replace(text, "${n} - ");
+        return text;
+    }
+
+    private static byte[] ReadDictZipRange(string path, DictZipHeader hdr, long offset, int size)
+    {
+        var output = new byte[size];
+        int written = 0;
+        int startChunk = (int)(offset / hdr.ChunkLength);
+        int endChunk = (int)((offset + size - 1) / hdr.ChunkLength);
+
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        for (int c = startChunk; c <= endChunk && c < hdr.ChunkOffsets.Length; c++)
+        {
+            long chunkFileStart = hdr.DataStart + hdr.ChunkOffsets[c];
+            int compressedLen = hdr.ChunkSizes[c];
+            fs.Seek(chunkFileStart, SeekOrigin.Begin);
+            byte[] comp = new byte[compressedLen];
+            int got = 0;
+            while (got < compressedLen)
+            {
+                int r = fs.Read(comp, got, compressedLen - got);
+                if (r <= 0) break;
+                got += r;
+            }
+
+            using var compMs = new MemoryStream(comp, 0, got);
+            using var deflate = new DeflateStream(compMs, CompressionMode.Decompress);
+            using var decompMs = new MemoryStream();
+            deflate.CopyTo(decompMs);
+            byte[] chunkData = decompMs.ToArray();
+
+            long chunkLogicalStart = (long)c * hdr.ChunkLength;
+            int copyFrom = (int)Math.Max(0, offset - chunkLogicalStart);
+            int avail = chunkData.Length - copyFrom;
+            int toCopy = Math.Min(avail, size - written);
+            if (toCopy > 0)
+            {
+                Buffer.BlockCopy(chunkData, copyFrom, output, written, toCopy);
+                written += toCopy;
+            }
+        }
+
+        if (written < size) Array.Resize(ref output, written);
+        return output;
+    }
+
+    private static byte[] ReadGZipSequentialRange(string path, long offset, int size)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var gz = new GZipStream(fs, CompressionMode.Decompress);
+        byte[] skip = new byte[8192];
+        long remaining = offset;
+        while (remaining > 0)
+        {
+            int r = gz.Read(skip, 0, (int)Math.Min(skip.Length, remaining));
+            if (r <= 0) break;
+            remaining -= r;
+        }
+
+        byte[] result = new byte[size];
+        int total = 0;
+        while (total < size)
+        {
+            int r = gz.Read(result, total, size - total);
+            if (r <= 0) break;
+            total += r;
+        }
+        if (total < size) Array.Resize(ref result, total);
+        return result;
+    }
+
+    private static List<string> BuildCandidateForms(string word)
+    {
+        var forms = new List<string> { word };
+        string lower = word.ToLowerInvariant();
+        if (lower != word) forms.Add(lower);
+
+        // Strip trailing punctuation if user selected a word with punctuation
+        string trimmed = lower.Trim('.', ',', ';', ':', '!', '?', '¡', '¿', '"', '\'', '(', ')', '[', ']', '«', '»');
+        if (!string.IsNullOrEmpty(trimmed) && !forms.Contains(trimmed))
+            forms.Add(trimmed);
+
+        // Basic plural/inflection fallbacks (EN/ES)
+        if (trimmed.Length > 3)
+        {
+            if (trimmed.EndsWith("ies", StringComparison.Ordinal))
+                forms.Add(trimmed[..^3] + "y");
+            if (trimmed.EndsWith("es", StringComparison.Ordinal))
+                forms.Add(trimmed[..^2]);
+            if (trimmed.EndsWith("s", StringComparison.Ordinal))
+                forms.Add(trimmed[..^1]);
+            if (trimmed.EndsWith("ed", StringComparison.Ordinal) && trimmed.Length > 4)
+                forms.Add(trimmed[..^2]);
+            if (trimmed.EndsWith("ing", StringComparison.Ordinal) && trimmed.Length > 5)
+                forms.Add(trimmed[..^3]);
+        }
+        return forms;
+    }
+
+    private static string RemoveDiacritics(string text)
+    {
+        var norm = text.Normalize(NormalizationForm.FormD);
+        var sb = new StringBuilder(norm.Length);
+        foreach (char c in norm)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)
+                sb.Append(c);
+        }
+        return sb.ToString().Normalize(NormalizationForm.FormC);
+    }
+
+    private sealed class DictZipHeader
+    {
+        public required int ChunkLength { get; init; }
+        public required long DataStart { get; init; }
+        public required int[] ChunkSizes { get; init; }
+        public required long[] ChunkOffsets { get; init; }
+
+        public static DictZipHeader? TryRead(string path)
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var br = new BinaryReader(fs);
+                byte id1 = br.ReadByte();
+                byte id2 = br.ReadByte();
+                byte cm = br.ReadByte();
+                byte flg = br.ReadByte();
+                if (id1 != 0x1F || id2 != 0x8B || cm != 8 || (flg & 0x04) == 0)
+                    return null;
+
+                fs.Seek(6, SeekOrigin.Current); // MTIME + XFL + OS
+                ushort xlen = br.ReadUInt16();
+                long extraEnd = fs.Position + xlen;
+
+                int chunkLength = 0;
+                int[]? chunkSizes = null;
+
+                while (fs.Position + 4 <= extraEnd)
+                {
+                    byte s1 = br.ReadByte();
+                    byte s2 = br.ReadByte();
+                    ushort slen = br.ReadUInt16();
+                    if (s1 == (byte)'R' && s2 == (byte)'A' && slen >= 6)
+                    {
+                        ushort ver = br.ReadUInt16();
+                        if (ver == 1)
+                        {
+                            chunkLength = br.ReadUInt16();
+                            ushort chunkCount = br.ReadUInt16();
+                            chunkSizes = new int[chunkCount];
+                            for (int i = 0; i < chunkCount; i++)
+                                chunkSizes[i] = br.ReadUInt16();
+                        }
+                        break;
+                    }
+                    fs.Seek(slen, SeekOrigin.Current);
+                }
+
+                if (chunkLength <= 0 || chunkSizes is null || chunkSizes.Length == 0)
+                    return null;
+
+                fs.Position = extraEnd;
+                if ((flg & 0x08) != 0) while (fs.ReadByte() > 0) { } // FNAME
+                if ((flg & 0x10) != 0) while (fs.ReadByte() > 0) { } // FCOMMENT
+                if ((flg & 0x02) != 0) fs.Seek(2, SeekOrigin.Current); // FHCRC
+
+                long dataStart = fs.Position;
+                var offsets = new long[chunkSizes.Length];
+                long acc = 0;
+                for (int i = 0; i < chunkSizes.Length; i++)
+                {
+                    offsets[i] = acc;
+                    acc += chunkSizes[i];
+                }
+
+                return new DictZipHeader
+                {
+                    ChunkLength = chunkLength,
+                    DataStart = dataStart,
+                    ChunkSizes = chunkSizes,
+                    ChunkOffsets = offsets
+                };
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    [GeneratedRegex(@"<br\s*/?>", RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlBreakRegex();
+
+    [GeneratedRegex(@"</(?:li|tr|dd|dt)>", RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlLineEndRegex();
+
+    [GeneratedRegex(@"</(?:p|div|ul|ol|dl|h[1-6]|blockquote)>", RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlBlockEndRegex();
+
+    [GeneratedRegex(@"<[^>]+>")]
+    private static partial Regex HtmlTagRegex();
+
+    [GeneratedRegex(@"(?m)(?<=[^\n])\n(?=(?:Sin[oó]nimos|Ant[oó]nimos|Etimolog[ií]a|Pronunciaci[oó]n|Traducciones|Derivados|Compuestos|Locuciones|V[eé]ase tambi[eé]n|Ejemplos|Notas|Synonyms|Antonyms|Etymology|Pronunciation|Translations|Derived terms|Related terms|See also|Usage notes|Examples|Notes)(?:\s*:|\s*$))", RegexOptions.IgnoreCase)]
+    private static partial Regex SectionHeaderRegex();
+
+    [GeneratedRegex(@"\n{3,}")]
+    private static partial Regex MultiBlankLinesRegex();
+
+    [GeneratedRegex(@"(?<=[.!?;:)\]""»])\s*(?=[1-9]\d?(?:[.)]\s*|(?=(?!st\b|nd\b|rd\b|th\b)[\p{Lu}(\[])))")]
+    private static partial Regex InlineSenseBreakRegex();
+
+    [GeneratedRegex(@"(?m)^(?<n>[1-9]\d?)(?:[.)]\s*|(?=(?!st\b|nd\b|rd\b|th\b)[\p{L}(\[«""¡¿]))")]
+    private static partial Regex NumberedSenseRegex();
+}
+
+/// <summary>
+/// Discovers and queries StarDict dictionaries from &lt;exe&gt;\dictionaries\ and %AppData%\LupasReader\dictionaries\.
+/// </summary>
+public sealed class DictionaryService
+{
+    private readonly object _sync = new();
+    private List<StarDictDictionary> _dictionaries = [];
+
+    public static string ExecutableDictionariesRoot => Path.Combine(AppContext.BaseDirectory, "dictionaries");
+
+    public static string UserDataDictionariesRoot => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "LupasReader",
+        "dictionaries");
+
+    public static string GetPreferredDictionariesFolder()
+    {
+        if (Directory.Exists(ExecutableDictionariesRoot))
+            return ExecutableDictionariesRoot;
+        Directory.CreateDirectory(UserDataDictionariesRoot);
+        return UserDataDictionariesRoot;
+    }
+
+    public DictionaryService()
+    {
+        RefreshDictionaries();
+    }
+
+    public int DictionaryCount
+    {
+        get { lock (_sync) return _dictionaries.Count; }
+    }
+
+    public void RefreshDictionaries()
+    {
+        var loaded = new List<StarDictDictionary>();
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var root in new[] { ExecutableDictionariesRoot, UserDataDictionariesRoot })
+        {
+            if (!Directory.Exists(root)) continue;
+
+            IEnumerable<string> ifos;
+            try
+            {
+                ifos = Directory.EnumerateFiles(root, "*.ifo", SearchOption.AllDirectories);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var ifo in ifos)
+            {
+                var dict = StarDictDictionary.TryOpen(ifo);
+                if (dict is not null && seenNames.Add(dict.BookName))
+                    loaded.Add(dict);
+            }
+        }
+
+        lock (_sync)
+            _dictionaries = loaded;
+    }
+
+    public IReadOnlyList<DictionaryLookupResult> Lookup(string word)
+    {
+        List<StarDictDictionary> snapshot;
+        lock (_sync)
+            snapshot = [.. _dictionaries];
+
+        var results = new List<DictionaryLookupResult>();
+        foreach (var dict in snapshot)
+            results.AddRange(dict.Lookup(word));
+        return results;
+    }
+}

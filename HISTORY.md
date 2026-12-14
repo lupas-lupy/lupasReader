@@ -4,6 +4,19 @@ Registro cronológico de funcionalidades, mejoras y correcciones realizadas en e
 
 ---
 
+## 2026-12-14 — Diccionario StarDict integrado, barra de selección flotante y utilidades
+
+- **Diccionario offline integrado (StarDict)**:
+  - Implementado `StarDictService` en C# puro compatible con `.ifo` + `.idx[.gz]` + `.dict[.dz]` y sinónimos (`.syn`), con búsqueda exacta, por variantes y sin diacríticos, descubierto automáticamente en `dictionaries\` junto al ejecutable o en `%AppData%\LupasReader\dictionaries\`.
+  - Panel flotante **movible** con buscador, pronunciación por TTS (`🔊`), botones de **recargar diccionarios (`↻`)** y **abrir carpeta (`📁`)**, y formateo legible de acepciones numeradas (`1 - ...`), etiquetas `<dl>`/`<dd>` y líneas en blanco entre definiciones, sinónimos y etimología.
+  - Añadido `downloadDictionaries.bat` para descargar diccionarios **FreeDict** (`eng-spa`, `spa-eng`), **WikDict** (`wikdict-en-es`, `wikdict-es-en`) y **Wiktionary** (`wikt-es`, `wikt-en`, con soporte `.tar.zst` y `-all`), junto con sus avisos de licencia en `THIRD-PARTY-NOTICES.txt`.
+- **Barra flotante de selección**:
+  - `SelectionToolbar` aislada de `ReadingHost` y posicionada dinámicamente centrada sobre la selección (justo encima o debajo según el espacio disponible), preservando la selección al pulsar en el fondo de la barra o en el botón de diccionario y cerrándose automáticamente al usar cualquier opción del menú contextual.
+- **Utilidades**:
+  - Añadido `downloadFFmpeg.bat` para descargar `ffmpeg.exe` en `src\LupasReader\Assets\Tools\` y excluido el binario en `.gitignore`.
+
+---
+
 ## 2026-12-14 — TTS neuronal offline (`sherpa-onnx`/Piper), exportación de audio, tablas/HTML en Markdown y mejoras de navegación
 
 - **TTS neuronal offline multiplataforma (`sherpa-onnx` + OpenAL Soft)**:

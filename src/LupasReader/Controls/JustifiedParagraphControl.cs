@@ -44,6 +44,62 @@ public sealed class JustifiedParagraphControl : Control
     public int SelectionEnd => _selEnd;
     public string SelectedText => HasSelection ? _fullText[_selStart.._selEnd] : "";
 
+    public Rect? GetSelectionBounds()
+    {
+        if (!HasSelection) return null;
+        double w = Bounds.Width > 0 ? Bounds.Width : _targetWidth;
+        var layout = EnsureLayout(w);
+        var lines = layout.TextLines;
+        if (lines is null || lines.Count == 0) return null;
+
+        double y = 0;
+        double minY = double.MaxValue;
+        double maxY = double.MinValue;
+        double minX = double.MaxValue;
+        double maxX = double.MinValue;
+        for (int i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            int lineStart = line.FirstTextSourceIndex;
+            int lineEnd = lineStart + line.Length;
+            if (_selEnd > lineStart && _selStart < lineEnd)
+            {
+                minY = Math.Min(minY, y);
+                maxY = Math.Max(maxY, y + line.Height);
+
+                int selLineStart = Math.Max(_selStart, lineStart);
+                int selLineEnd = Math.Min(_selEnd, lineEnd);
+                var cachedWords = i < _justifiedLines.Count ? _justifiedLines[i] : null;
+                if (cachedWords is { Count: > 0 })
+                {
+                    foreach (var (wl, wx, wStart, wLen) in cachedWords)
+                    {
+                        int wEnd = wStart + wLen;
+                        if (selLineEnd <= wStart || selLineStart >= wEnd) continue;
+                        int localStart = Math.Max(0, selLineStart - wStart);
+                        int localEnd = Math.Min(wLen, selLineEnd - wStart);
+                        double x1 = wx + wl.HitTestTextPosition(localStart).X;
+                        double x2 = wx + wl.HitTestTextPosition(localEnd).X;
+                        minX = Math.Min(minX, Math.Min(x1, x2));
+                        maxX = Math.Max(maxX, Math.Max(x1, x2));
+                    }
+                }
+                else
+                {
+                    double x1 = layout.HitTestTextPosition(selLineStart).X;
+                    double x2 = layout.HitTestTextPosition(selLineEnd).X;
+                    minX = Math.Min(minX, Math.Min(x1, x2));
+                    maxX = Math.Max(maxX, Math.Max(x1, x2));
+                }
+            }
+            y += line.Height;
+        }
+
+        if (maxY <= minY) return null;
+        if (maxX <= minX) { minX = 0; maxX = w; }
+        return new Rect(minX, minY, Math.Max(1, maxX - minX), maxY - minY);
+    }
+
     public event Action? SelectionStarted;
     public event Action? SelectionCompleted;
 

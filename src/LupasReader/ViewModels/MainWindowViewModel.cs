@@ -21,6 +21,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private readonly ImageProcessingService _imgProc;
     private readonly LogService _logService;
     private readonly ITtsService _ttsService;
+    private readonly DictionaryService _dictionaryService;
     private readonly LocalizationService _loc;
     private readonly AppSettings _settings;
 
@@ -119,6 +120,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         ImageProcessingService imgProc,
         LogService logService,
         ITtsService ttsService,
+        DictionaryService dictionaryService,
         LocalizationService loc,
         AppSettings settings,
         LibraryViewModel library,
@@ -137,6 +139,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         _imgProc = imgProc;
         _logService = logService;
         _ttsService = ttsService;
+        _dictionaryService = dictionaryService;
         _loc = loc;
         _settings = settings;
         Library = library;
@@ -716,7 +719,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             initialIdx,
             PersistSession,
             _annotationRepo,
-            _ttsService);
+            _ttsService,
+            _dictionaryService);
 
         epubVm.SettingsRequested += () => SettingsVm.Toggle();
         epubVm.HelpRequested += () => HelpVm.Open();

@@ -182,3 +182,56 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+================================================================================
+8. sherpa-onnx (org.k2fsa.sherpa.onnx) & eSpeak-NG Data
+   Licenses: Apache License, Version 2.0 (sherpa-onnx)
+             GNU General Public License v3.0 (eSpeak-NG phonemization data)
+   Projects: https://github.com/k2-fsa/sherpa-onnx
+             https://github.com/espeak-ng/espeak-ng
+             https://huggingface.co/rhasspy/piper-voices
+================================================================================
+
+sherpa-onnx is licensed under the Apache License, Version 2.0.
+eSpeak-NG and its phoneme data (espeak-ng-data, optional external download)
+are licensed under the GNU General Public License v3.0 (GPLv3).
+Individual Piper voice models carry their own dataset licenses as documented
+in each voice's MODEL_CARD.
+
+================================================================================
+9. Silk.NET.OpenAL & OpenAL Soft
+   Licenses: MIT License (Silk.NET.OpenAL)
+             GNU Lesser General Public License v2.0+ (OpenAL Soft)
+   Projects: https://github.com/dotnet/Silk.NET
+             https://openal-soft.org/
+================================================================================
+
+Silk.NET.OpenAL is licensed under the MIT License.
+OpenAL Soft (soft_oal) is licensed under the GNU Library/Lesser General
+Public License (LGPL v2.0 or later).
+
+================================================================================
+10. FFmpeg (optional / embedded audio export tool)
+    License: GNU Lesser General Public License (LGPL) / GPL (depending on build)
+    Project: https://ffmpeg.org/
+             https://www.gyan.dev/ffmpeg/builds/
+================================================================================
+
+FFmpeg is a trademark of Fabrice Bellard. Binaries downloaded via
+downloadFfmpeg.bat or embedded at build time are governed by the FFmpeg
+LGPL/GPL license terms shipped with the build.
+
+================================================================================
+11. Offline StarDict Dictionaries (optional external downloads via downloadDictionaries.bat)
+    - FreeDict (eng-spa, spa-eng): GNU General Public License v2.0+ (GPLv2+)
+      Project: https://freedict.org/ / https://github.com/freedict/fd-dictionaries
+    - Wiktionary / WikDict / xxyzz/wiktionary_stardict: Creative Commons
+      Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+      Projects: https://www.wiktionary.org/
+                https://www.wikdict.com/
+                https://github.com/xxyzz/wiktionary_stardict
+================================================================================
+
+Dictionary files are not bundled in LupasReader source code and are downloaded
+by the user into the external "dictionaries" folder under their respective
+open licenses (GPLv2+ / CC BY-SA 4.0).

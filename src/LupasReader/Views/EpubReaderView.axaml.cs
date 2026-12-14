@@ -35,6 +35,13 @@ public partial class EpubReaderView : UserControl
     private Point _ttsDragStartOffset;
     private readonly TranslateTransform _ttsPlayerTransform = new(14, 50);
     private readonly TranslateTransform _ttsSettingsTransform = new(14, 126);
+    private bool _isDraggingDictionary;
+    private Point _dictionaryDragStartPointer;
+    private Point _dictionaryDragStartOffset;
+    private bool _dictionaryPositioned;
+    private readonly TranslateTransform _dictionaryTransform = new(0, 54);
+    private readonly TranslateTransform _selectionToolbarTransform = new(0, 12);
+    private Control? _activeSelectionControl;
     private readonly DispatcherTimer _topHideTimer;
     private readonly DispatcherTimer _bottomHideTimer;
     private readonly Dictionary<string, Size?> _imageSizeCache = new(StringComparer.OrdinalIgnoreCase);
@@ -52,6 +59,13 @@ public partial class EpubReaderView : UserControl
         InitializeComponent();
         TtsPlayerPanel.RenderTransform = _ttsPlayerTransform;
         TtsSettingsPanel.RenderTransform = _ttsSettingsTransform;
+        DictionaryPanel.RenderTransform = _dictionaryTransform;
+        SelectionToolbar.RenderTransform = _selectionToolbarTransform;
+        ChapterScroll.ScrollChanged += (_, _) =>
+        {
+            if (SelectionToolbar.IsVisible && _activeSelectionControl is not null)
+                UpdateSelectionToolbarPosition();
+        };
 
         _topHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _topHideTimer.Tick += (_, _) => OnHideTimerTick(isTop: true);
@@ -144,6 +158,22 @@ public partial class EpubReaderView : UserControl
         {
             Dispatcher.UIThread.Post(ClampTtsPlayerPosition, DispatcherPriority.Loaded);
         }
+        else if (e.PropertyName == nameof(EpubReaderViewModel.IsDictionaryOpen))
+        {
+            if (_vm.IsDictionaryOpen)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    PositionOrClampDictionaryPanel();
+                    if (!HasAnyTextSelection())
+                        DictionaryQueryBox.Focus();
+                }, DispatcherPriority.Loaded);
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(RestoreSelectionFocusOrReadingHost, DispatcherPriority.Input);
+            }
+        }
         else if (e.PropertyName == nameof(EpubReaderViewModel.PagePadding) && _vm.IsScrollMode && _vm.IsFullPageFirstImage)
         {
             Dispatcher.UIThread.Post(RenderBlocks);
@@ -234,7 +264,7 @@ public partial class EpubReaderView : UserControl
                 if (current.HasSelection && current.Tag is int chBlkIdx)
                 {
                     _pendingSelection = (chBlkIdx, current.SelectionStart, current.SelectionEnd, current.SelectedText);
-                    SelectionToolbar.IsVisible = true;
+                    ShowSelectionToolbarNear(current);
                 }
                 else
                 {
@@ -267,7 +297,7 @@ public partial class EpubReaderView : UserControl
                     int s = Math.Min(current.SelectionStart, current.SelectionEnd);
                     int end = Math.Max(current.SelectionStart, current.SelectionEnd);
                     _pendingSelection = (chBlkIdx, s, end, current.SelectedText);
-                    SelectionToolbar.IsVisible = true;
+                    ShowSelectionToolbarNear(current);
                 }
                 else if (SelectionToolbar.IsVisible)
                 {
@@ -288,7 +318,7 @@ public partial class EpubReaderView : UserControl
                     if (jpc.HasSelection)
                     {
                         _pendingSelection = (idx, jpc.SelectionStart, jpc.SelectionEnd, jpc.SelectedText);
-                        SelectionToolbar.IsVisible = true;
+                        ShowSelectionToolbarNear(jpc);
                         restored = true;
                     }
                     break;
@@ -309,7 +339,7 @@ public partial class EpubReaderView : UserControl
                             stb.SelectionStart = s;
                             stb.SelectionEnd = e;
                             _pendingSelection = (idx, s, e, sel.SelectedText);
-                            SelectionToolbar.IsVisible = true;
+                            ShowSelectionToolbarNear(stb);
                             if (!_vm.IsSearchOpen)
                                 Dispatcher.UIThread.Post(() => stb.Focus(), DispatcherPriority.Input);
                         }
@@ -375,8 +405,16 @@ public partial class EpubReaderView : UserControl
         copyItem.Click += async (_, _) =>
         {
             await TryCopySelectedTextAsync();
-            SelectionToolbar.IsVisible = false;
-            _pendingSelection = null;
+            HideSelectionToolbar();
+        };
+
+        var dictItem = new MenuItem { Header = _vm?.Loc["epub.dictionary"] ?? "Dictionary" };
+        dictItem.Click += (_, _) =>
+        {
+            var sel = GetSelectedText();
+            HideSelectionToolbar();
+            if (!string.IsNullOrWhiteSpace(sel))
+                _vm?.LookupWord(sel);
         };
 
         var googleItem = new MenuItem { Header = _vm?.Loc["epub.translateGoogle"] ?? "Google Translate" };
@@ -396,20 +434,29 @@ public partial class EpubReaderView : UserControl
 
         var menu = new ContextMenu
         {
-            Items = { copyItem, new Separator(), translateItem }
+            Items = { copyItem, dictItem, new Separator(), translateItem }
         };
         menu.Opening += (_, _) =>
         {
             bool hasSelection = !string.IsNullOrWhiteSpace(GetSelectedText());
             copyItem.IsEnabled = hasSelection;
+            dictItem.IsEnabled = hasSelection;
             translateItem.IsEnabled = hasSelection;
         };
         return menu;
     }
 
+    private void HideSelectionToolbar()
+    {
+        SelectionToolbar.IsVisible = false;
+        _pendingSelection = null;
+        _activeSelectionControl = null;
+    }
+
     private void OpenTranslationInBrowser(string provider)
     {
         string text = GetSelectedText();
+        HideSelectionToolbar();
         if (string.IsNullOrWhiteSpace(text)) return;
 
         string targetLang = _vm?.Loc.CurrentLanguage ?? "es";
@@ -1251,6 +1298,7 @@ public partial class EpubReaderView : UserControl
         if (_vm is null || _pendingSelection is not { } sel) return;
         string hex = (sender as Button)?.Tag as string ?? "#FFE066";
         _vm.AddHighlight(sel.ChapterBlockIndex, sel.StartChar, sel.EndChar, hex, sel.SelectedText);
+        ReadingHost.Focus();
         SelectionToolbar.IsVisible = false;
         _pendingSelection = null;
     }
@@ -1277,6 +1325,7 @@ public partial class EpubReaderView : UserControl
     private async void SelectionCopy_Click(object? sender, RoutedEventArgs e)
     {
         await TryCopySelectedTextAsync();
+        RestoreSelectionFocusOrReadingHost();
         SelectionToolbar.IsVisible = false;
         _pendingSelection = null;
     }
@@ -1475,6 +1524,171 @@ public partial class EpubReaderView : UserControl
             await win.ShowDialog(owner);
         else
             win.Show();
+    }
+
+    private void ShowSelectionToolbarNear(Control targetControl)
+    {
+        _activeSelectionControl = targetControl;
+        SelectionToolbar.IsVisible = true;
+        UpdateSelectionToolbarPosition();
+        Dispatcher.UIThread.Post(UpdateSelectionToolbarPosition, DispatcherPriority.Loaded);
+    }
+
+    private void UpdateSelectionToolbarPosition()
+    {
+        if (!SelectionToolbar.IsVisible)
+            return;
+
+        const double margin = 12;
+        const double gap = 8;
+
+        double hostW = ReadingHost.Bounds.Width > 0 ? ReadingHost.Bounds.Width : 900;
+        double hostH = ReadingHost.Bounds.Height > 0 ? ReadingHost.Bounds.Height : 600;
+        double barW = SelectionToolbar.Bounds.Width;
+        double barH = SelectionToolbar.Bounds.Height;
+        if (barW <= 0 || barH <= 0)
+        {
+            SelectionToolbar.Measure(Size.Infinity);
+            if (barW <= 0) barW = SelectionToolbar.DesiredSize.Width > 0 ? SelectionToolbar.DesiredSize.Width : 280;
+            if (barH <= 0) barH = SelectionToolbar.DesiredSize.Height > 0 ? SelectionToolbar.DesiredSize.Height : 40;
+        }
+
+        double maxX = Math.Max(margin, hostW - barW - margin);
+        double maxY = Math.Max(margin, hostH - barH - margin);
+        Rect? localSel = GetSelectionBoundsInControl(_activeSelectionControl);
+        if (localSel is { } r && _activeSelectionControl is not null)
+        {
+            var topLeftPt = _activeSelectionControl.TranslatePoint(new Point(r.Left, r.Top), ReadingHost);
+            var botRightPt = _activeSelectionControl.TranslatePoint(new Point(r.Right, r.Bottom), ReadingHost);
+            if (topLeftPt is { } tl && botRightPt is { } br)
+            {
+                double selCenterX = (tl.X + br.X) * 0.5;
+                _selectionToolbarTransform.X = Math.Clamp(selCenterX - barW * 0.5, margin, maxX);
+
+                double aboveY = tl.Y - barH - gap;
+                _selectionToolbarTransform.Y = aboveY >= margin
+                    ? Math.Clamp(aboveY, margin, maxY)
+                    : Math.Clamp(br.Y + gap, margin, maxY);
+                return;
+            }
+        }
+
+        _selectionToolbarTransform.X = Math.Clamp((hostW - barW) * 0.5, margin, maxX);
+        _selectionToolbarTransform.Y = margin;
+    }
+
+    private static Rect? GetSelectionBoundsInControl(Control? control)
+    {
+        if (control is JustifiedParagraphControl jpc)
+            return jpc.GetSelectionBounds();
+
+        if (control is SelectableTextBlock stb && !string.IsNullOrEmpty(stb.SelectedText))
+        {
+            int s = Math.Min(stb.SelectionStart, stb.SelectionEnd);
+            int e = Math.Max(stb.SelectionStart, stb.SelectionEnd);
+            if (e > s)
+            {
+                double minX = double.MaxValue;
+                double maxX = double.MinValue;
+                double minY = double.MaxValue;
+                double maxY = double.MinValue;
+                foreach (var rect in stb.TextLayout.HitTestTextRange(s, e - s))
+                {
+                    minX = Math.Min(minX, rect.Left);
+                    maxX = Math.Max(maxX, rect.Right);
+                    minY = Math.Min(minY, rect.Top);
+                    maxY = Math.Max(maxY, rect.Bottom);
+                }
+                if (maxY > minY)
+                {
+                    if (maxX <= minX) { minX = 0; maxX = stb.Bounds.Width; }
+                    return new Rect(minX, minY, Math.Max(1, maxX - minX), maxY - minY);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private void SelectionToolbar_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+    }
+
+    private void SelectionToolbar_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        e.Handled = true;
+    }
+
+    private void SelectionDictionary_Click(object? sender, RoutedEventArgs e)
+    {
+        var sel = _pendingSelection?.SelectedText;
+        if (string.IsNullOrWhiteSpace(sel))
+            sel = GetSelectedText();
+        if (!string.IsNullOrWhiteSpace(sel))
+            _vm?.LookupWord(sel);
+    }
+
+    private void DictionaryHeader_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(RootGrid).Properties.IsLeftButtonPressed) return;
+        _isDraggingDictionary = true;
+        _dictionaryPositioned = true;
+        _dictionaryDragStartPointer = e.GetPosition(RootGrid);
+        _dictionaryDragStartOffset = new Point(_dictionaryTransform.X, _dictionaryTransform.Y);
+        e.Pointer.Capture(sender as IInputElement);
+        e.Handled = true;
+    }
+
+    private void DictionaryHeader_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isDraggingDictionary) return;
+        var pos = e.GetPosition(RootGrid);
+        var dx = pos.X - _dictionaryDragStartPointer.X;
+        var dy = pos.Y - _dictionaryDragStartPointer.Y;
+        SetClampedDictionaryPosition(_dictionaryDragStartOffset.X + dx, _dictionaryDragStartOffset.Y + dy);
+    }
+
+    private void DictionaryHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isDraggingDictionary) return;
+        _isDraggingDictionary = false;
+        e.Pointer.Capture(null);
+        e.Handled = true;
+    }
+
+    private void PositionOrClampDictionaryPanel()
+    {
+        if (!_dictionaryPositioned)
+        {
+            double rootW = RootGrid.Bounds.Width > 0 ? RootGrid.Bounds.Width : 900;
+            double panelW = DictionaryPanel.Bounds.Width > 0 ? DictionaryPanel.Bounds.Width : 450;
+            SetClampedDictionaryPosition(rootW - panelW - 16, 54);
+            _dictionaryPositioned = true;
+            return;
+        }
+        SetClampedDictionaryPosition(_dictionaryTransform.X, _dictionaryTransform.Y);
+    }
+
+    private void SetClampedDictionaryPosition(double x, double y)
+    {
+        const double margin = 12;
+        double rootW = RootGrid.Bounds.Width > 0 ? RootGrid.Bounds.Width : 900;
+        double rootH = RootGrid.Bounds.Height > 0 ? RootGrid.Bounds.Height : 600;
+        double panelW = DictionaryPanel.Bounds.Width > 0 ? DictionaryPanel.Bounds.Width : 450;
+        double panelH = DictionaryPanel.Bounds.Height > 0 ? DictionaryPanel.Bounds.Height : 220;
+
+        _dictionaryTransform.X = Math.Clamp(x, margin, Math.Max(margin, rootW - panelW - margin));
+        _dictionaryTransform.Y = Math.Clamp(y, margin, Math.Max(margin, rootH - panelH - margin));
+    }
+
+    private void DictionaryQuery_KeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            _vm?.SearchDictionaryCommand.Execute(null);
+            e.Handled = true;
+        }
     }
 
     private void MetadataBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)

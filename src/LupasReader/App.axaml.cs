@@ -123,6 +123,7 @@ public partial class App : Application
 
         services.AddSingleton<LogService>();
         services.AddSingleton(_ => LupasReader.Services.Epub.TtsServiceFactory.Create());
+        services.AddSingleton<LupasReader.Services.Epub.DictionaryService>();
         services.AddSingleton<LocalizationService>();
         services.AddSingleton<ImageProcessingService>();
         services.AddSingleton<ExplorerCoverService>();

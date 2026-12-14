@@ -30,6 +30,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     private readonly SettingsRepository _settingsRepo;
     private readonly EbookAnnotationRepository? _annotationRepo;
     private readonly ITtsService? _tts;
+    private readonly DictionaryService? _dictionary;
     private readonly AppSettings _settings;
     private readonly LocalizationService _loc;
     private readonly Action _onSessionChanged;
@@ -53,6 +54,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public ObservableCollection<EbookBookmarkEntry> Bookmarks { get; } = [];
     public ObservableCollection<EbookHighlightEntry> Highlights { get; } = [];
     public ObservableCollection<EpubSearchMatch> SearchMatches { get; } = [];
+    public ObservableCollection<DictionaryLookupResult> DictionaryResults { get; } = [];
     private readonly List<TtsVoiceChoice> _ttsAllVoices = [];
     public ObservableCollection<TtsVoiceChoice> TtsVoices { get; } = [];
     public ObservableCollection<TtsLanguageFilterChoice> TtsLanguages { get; } = [];
@@ -79,6 +81,11 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public ComicMetadata Metadata => _book.Metadata;
     public bool HasMetadata => _book.Metadata.HasMeaningfulInfo(Path.GetFileNameWithoutExtension(_book.FilePath));
     [ObservableProperty] private bool _isMetadataOpen;
+    [ObservableProperty] private bool _isDictionaryOpen;
+    [ObservableProperty] private string _dictionaryQuery = "";
+    [ObservableProperty] private bool _isDictionarySearching;
+    public bool HasDictionaries => (_dictionary?.DictionaryCount ?? 0) > 0;
+    public bool HasDictionaryNoResults => HasDictionaries && !IsDictionarySearching && !string.IsNullOrWhiteSpace(DictionaryQuery) && DictionaryResults.Count == 0;
 
     public bool IsTtsSupported => _tts?.IsSupported == true;
     [ObservableProperty] private bool _isTtsBarOpen;
@@ -188,13 +195,15 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         int initialChapterIndex,
         Action onSessionChanged,
         EbookAnnotationRepository? annotationRepo = null,
-        ITtsService? ttsService = null)
+        ITtsService? ttsService = null,
+        DictionaryService? dictionaryService = null)
     {
         _book = book;
         _libraryRepo = libraryRepo;
         _settingsRepo = settingsRepo;
         _annotationRepo = annotationRepo;
         _tts = ttsService;
+        _dictionary = dictionaryService;
         _settings = settings;
         _loc = loc;
         _onSessionChanged = onSessionChanged;
@@ -550,6 +559,81 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     [RelayCommand]
     public void CloseMetadata() => IsMetadataOpen = false;
+
+    public void LookupWord(string word)
+    {
+        string clean = word.Trim();
+        DictionaryQuery = clean;
+        IsDictionaryOpen = true;
+        OnPropertyChanged(nameof(HasDictionaries));
+        _ = ExecuteDictionaryLookupAsync(clean);
+    }
+
+    [RelayCommand]
+    private Task SearchDictionaryAsync() => ExecuteDictionaryLookupAsync(DictionaryQuery);
+
+    [RelayCommand]
+    private void RefreshDictionaries()
+    {
+        _dictionary?.RefreshDictionaries();
+        OnPropertyChanged(nameof(HasDictionaries));
+        _ = ExecuteDictionaryLookupAsync(DictionaryQuery);
+    }
+
+    [RelayCommand]
+    private void OpenDictionariesFolder()
+    {
+        try
+        {
+            string dir = DictionaryService.GetPreferredDictionariesFolder();
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = dir,
+                UseShellExecute = true
+            });
+        }
+        catch { }
+    }
+
+    [RelayCommand]
+    private void SpeakDictionaryWord()
+    {
+        if (_tts is not { IsSupported: true } || string.IsNullOrWhiteSpace(DictionaryQuery))
+            return;
+
+        string? voiceId = TtsVoiceIndex >= 0 && TtsVoiceIndex < TtsVoices.Count ? TtsVoices[TtsVoiceIndex].Id : null;
+        string? audioId = TtsAudioOutputIndex >= 0 && TtsAudioOutputIndex < TtsAudioOutputs.Count ? TtsAudioOutputs[TtsAudioOutputIndex].Id : null;
+        _tts.Speak(DictionaryQuery.Trim(), voiceId, TtsRate, TtsVolume, TtsPitch, audioId);
+    }
+
+    [RelayCommand]
+    private void CloseDictionary() => IsDictionaryOpen = false;
+
+    private async Task ExecuteDictionaryLookupAsync(string rawWord)
+    {
+        string q = rawWord.Trim();
+        DictionaryResults.Clear();
+        OnPropertyChanged(nameof(HasDictionaryNoResults));
+
+        if (_dictionary is null || !HasDictionaries || string.IsNullOrWhiteSpace(q))
+            return;
+
+        IsDictionarySearching = true;
+        OnPropertyChanged(nameof(HasDictionaryNoResults));
+        try
+        {
+            var found = await Task.Run(() => _dictionary.Lookup(q));
+            if (!string.Equals(DictionaryQuery.Trim(), q, StringComparison.Ordinal))
+                return;
+            foreach (var r in found)
+                DictionaryResults.Add(r);
+        }
+        finally
+        {
+            IsDictionarySearching = false;
+            OnPropertyChanged(nameof(HasDictionaryNoResults));
+        }
+    }
 
     [RelayCommand]
     public void ToggleToc() => IsTocVisible = !IsTocVisible;
