@@ -7,6 +7,8 @@ out/
 artifacts/
 web/
 voices/
+src/LupasReader/Assets/Tools/ffmpeg.exe
+src/LupasReader/Assets/Tools/ffmpeg
 
 # Test results & coverage
 TestResults/
