@@ -4,7 +4,7 @@
         xmlns:v="using:LupasReader.Views"
         x:Class="LupasReader.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Title="LupasReader"
+        Title="{Binding WindowTitle}"
         Icon="avares://LupasReader/Assets/icon.ico"
         MinWidth="900" MinHeight="600"
         ExtendClientAreaToDecorationsHint="True"
@@ -26,11 +26,12 @@
               PointerPressed="Titlebar_PointerPressed"
               DoubleTapped="Titlebar_DoubleTapped">
         <Grid ColumnDefinitions="*,Auto">
-          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0" VerticalAlignment="Center">
-            <Image Source="avares://LupasReader/Assets/icon.png" Width="18" Height="18" />
-            <TextBlock Text="LupasReader" FontSize="13" FontWeight="Medium"
+          <Grid Grid.Column="0" ColumnDefinitions="Auto,*" Margin="12,0,12,0" VerticalAlignment="Center">
+            <Image Source="avares://LupasReader/Assets/icon.png" Width="18" Height="18" Margin="0,0,8,0" />
+            <TextBlock Grid.Column="1" Text="{Binding WindowTitle}" FontSize="13" FontWeight="Medium"
+                       TextTrimming="CharacterEllipsis"
                        Foreground="{DynamicResource TitlebarTextBrush}" VerticalAlignment="Center" />
-          </StackPanel>
+          </Grid>
 
           <StackPanel Grid.Column="1" Orientation="Horizontal">
             <Button Classes="tb-win-btn" Command="{Binding MinimizeWindowCommand}"
@@ -52,8 +53,11 @@
               BorderThickness="0,0,0,1"
               Padding="8,0">
         <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Bottom">
-          <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-            <ItemsControl ItemsSource="{Binding Tabs}">
+          <ScrollViewer x:Name="TabsScrollViewer" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+            <ItemsControl x:Name="TabsItemsControl" ItemsSource="{Binding Tabs}"
+                          PointerMoved="Tabs_PointerMoved"
+                          PointerReleased="Tabs_PointerReleased"
+                          PointerCaptureLost="Tabs_PointerCaptureLost">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
                   <StackPanel Orientation="Horizontal" Spacing="4" />

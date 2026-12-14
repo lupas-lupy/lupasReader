@@ -67,6 +67,33 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty] private bool _nightFilterEnabled;
     [ObservableProperty] private double _nightOverlayOpacity = 0.25;
 
+    private EpubReaderViewModel? _observedEpubVm;
+    private bool _libraryLoadedOnce;
+    private readonly HashSet<TabViewModel> _materializingTabs = [];
+
+    public string WindowTitle
+    {
+        get
+        {
+            if (ActiveTab?.IsReaderMode == true && ActiveTab.Reader is { } r)
+                return $"LupasReader - {r.ComicTitle}";
+            if (ActiveTab?.IsEpubMode == true && ActiveTab.EpubReader is { } e)
+            {
+                return !string.IsNullOrWhiteSpace(e.CurrentChapterTitle)
+                    ? $"LupasReader - {e.BookTitle} [{e.CurrentChapterTitle}]"
+                    : $"LupasReader - {e.BookTitle}";
+            }
+            if (ActiveTab?.IsExplorerMode == true)
+            {
+                string path = !string.IsNullOrWhiteSpace(Explorer.CurrentPath)
+                    ? Explorer.CurrentPath
+                    : _loc["tabs.explorer"];
+                return $"LupasReader - {path}";
+            }
+            return $"LupasReader - {_loc["tabs.library"]}";
+        }
+    }
+
     public bool IsReaderActive => ActiveTab?.IsReaderMode == true;
     public bool IsEpubActive => ActiveTab?.IsEpubMode == true;
     public bool IsExplorerActive => ActiveTab?.IsExplorerMode == true;
@@ -120,9 +147,34 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         BatchExportVm = batchExportVm;
 
         _loc.SetLanguage(_settings.Language);
+        _loc.PropertyChanged += (_, _) => OnPropertyChanged(nameof(WindowTitle));
+        Explorer.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ExplorerViewModel.CurrentPath) && ActiveTab?.IsExplorerMode == true)
+                OnPropertyChanged(nameof(WindowTitle));
+        };
         UpdateNightOverlay();
 
         Library.ComicOpenRequested += fp => _ = OpenComicAsync(fp);
+        Library.OpenInExplorerRequested += fp =>
+        {
+            string? folder = File.Exists(fp)
+                ? Path.GetDirectoryName(fp)
+                : (Directory.Exists(fp)
+                    ? Path.GetDirectoryName(fp.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? fp
+                    : Path.GetDirectoryName(fp));
+            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
+                return;
+            OpenExplorerTab();
+            Explorer.NavigateTo(folder);
+        };
+        Library.CopyPathRequested += fp => CopyTextToClipboard?.Invoke(fp);
+        Library.SendToBatchExportRequested += fp =>
+        {
+            if (BatchExportVm.IsProgressModalOpen || BatchExportVm.IsConverting) return;
+            BatchExportVm.Open();
+            BatchExportVm.AddFiles([fp]);
+        };
         Explorer.FileOpenRequested += fp => _ = OpenComicAsync(fp, openInNewTabIfReading: true);
         Explorer.SendToBatchExportRequested += paths =>
         {
@@ -165,7 +217,6 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         var firstTab = new TabViewModel(_loc) { IsActive = true };
         Tabs.Add(firstTab);
         ActiveTab = firstTab;
-        Library.Refresh();
     }
 
     private void UpdateNightOverlay()
@@ -176,31 +227,23 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     public async Task InitializeSessionAsync(string? initialCliFile)
     {
+        bool hasCliFile = !string.IsNullOrWhiteSpace(initialCliFile) &&
+                          (File.Exists(initialCliFile) || Directory.Exists(initialCliFile));
+
         var savedTabs = _sessionRepo.GetTabs();
         if (savedTabs.Count > 0)
         {
             _isRestoringSession = true;
+            TabViewModel? targetActive = null;
             try
             {
                 bool firstUsed = false;
-                TabViewModel? targetActive = null;
 
                 foreach (var st in savedTabs)
                 {
                     if (string.Equals(st.FilePath, "library://", StringComparison.OrdinalIgnoreCase))
                     {
-                        TabViewModel libTab;
-                        if (!firstUsed)
-                        {
-                            libTab = Tabs[0];
-                            firstUsed = true;
-                        }
-                        else
-                        {
-                            libTab = new TabViewModel(_loc);
-                            Tabs.Add(libTab);
-                        }
-
+                        var libTab = AcquireInitTab(ref firstUsed);
                         libTab.ResetToLibrary();
                         if (st.IsActive)
                             targetActive = libTab;
@@ -209,61 +252,30 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
                     if (st.FilePath.StartsWith("explorer://", StringComparison.OrdinalIgnoreCase))
                     {
-                        string targetDir = st.FilePath["explorer://".Length..];
-                        TabViewModel expTab;
-                        if (!firstUsed)
-                        {
-                            expTab = Tabs[0];
-                            firstUsed = true;
-                        }
-                        else
-                        {
-                            expTab = new TabViewModel(_loc);
-                            Tabs.Add(expTab);
-                        }
-
-                        expTab.SetExplorer(Explorer);
-                        if (!Explorer.RestoreSessionFolder(targetDir) && !string.IsNullOrWhiteSpace(targetDir))
-                            ShowAlert(_loc.Translate("explorer.sessionDirUnavailable", ("path", targetDir)));
-
+                        var expTab = AcquireInitTab(ref firstUsed);
+                        expTab.SetPending(st.FilePath, 0);
                         if (st.IsActive)
                             targetActive = expTab;
                         continue;
                     }
 
                     if (!File.Exists(st.FilePath) && !Directory.Exists(st.FilePath)) continue;
-                    TabViewModel tab;
-                    if (!firstUsed)
-                    {
-                        tab = Tabs[0];
-                        firstUsed = true;
-                    }
-                    else
-                    {
-                        tab = new TabViewModel(_loc);
-                        Tabs.Add(tab);
-                    }
-
-                    bool ok = await OpenComicInTabAsync(st.FilePath, tab, forcePage: st.CurrentPage, silentErrors: true, activate: false);
-                    if (ok && st.IsActive)
+                    var tab = AcquireInitTab(ref firstUsed);
+                    tab.SetPending(st.FilePath, st.CurrentPage);
+                    if (st.IsActive)
                         targetActive = tab;
-                    else if (!ok && Tabs.Count > 1)
-                        Tabs.Remove(tab);
                 }
 
-                if (targetActive is not null)
+                targetActive ??= Tabs.Count > 0 ? Tabs[0] : null;
+                if (targetActive is not null && !hasCliFile)
                 {
                     if (ReferenceEquals(ActiveTab, targetActive))
                         RefreshActiveTabView();
                     else
                         ActivateTab(targetActive);
-                }
-                else if (Tabs.Count > 0)
-                {
-                    if (ReferenceEquals(ActiveTab, Tabs[0]))
-                        RefreshActiveTabView();
-                    else
-                        ActivateTab(Tabs[0]);
+
+                    if (targetActive.IsPending)
+                        await MaterializePendingTabAsync(targetActive, silentErrors: true);
                 }
             }
             finally
@@ -272,20 +284,62 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 PersistSession();
             }
         }
-
-        if (!string.IsNullOrWhiteSpace(initialCliFile) && (File.Exists(initialCliFile) || Directory.Exists(initialCliFile)))
+        else if (!hasCliFile)
         {
-            var existing = Tabs.FirstOrDefault(t => t.IsReaderMode && string.Equals(t.Reader?.ComicPath, initialCliFile, StringComparison.OrdinalIgnoreCase));
-            if (existing is not null)
+            _libraryLoadedOnce = true;
+            Avalonia.Threading.Dispatcher.UIThread.Post(
+                () => Library.Refresh(),
+                Avalonia.Threading.DispatcherPriority.Background);
+        }
+
+        if (hasCliFile)
+        {
+            await OpenComicAsync(initialCliFile!);
+        }
+    }
+
+    private TabViewModel AcquireInitTab(ref bool firstUsed)
+    {
+        if (!firstUsed && Tabs.Count > 0)
+        {
+            firstUsed = true;
+            return Tabs[0];
+        }
+        firstUsed = true;
+        var tab = new TabViewModel(_loc);
+        Tabs.Add(tab);
+        return tab;
+    }
+
+    private async Task MaterializePendingTabAsync(TabViewModel tab, bool silentErrors = false)
+    {
+        if (!tab.IsPending || !_materializingTabs.Add(tab))
+            return;
+
+        try
+        {
+            if (tab.IsPendingExplorer)
             {
-                ActivateTab(existing);
+                string targetDir = tab.PendingPath!["explorer://".Length..];
+                tab.SetExplorer(Explorer);
+                if (!Explorer.RestoreSessionFolder(targetDir) && !string.IsNullOrWhiteSpace(targetDir))
+                    ShowAlert(_loc.Translate("explorer.sessionDirUnavailable", ("path", targetDir)));
+                if (ReferenceEquals(ActiveTab, tab))
+                    RefreshActiveTabView();
+                PersistSession();
+                return;
             }
-            else
-            {
-                if (ActiveTab?.IsReaderMode == true)
-                    NewTab();
-                await OpenComicAsync(initialCliFile);
-            }
+
+            string fp = tab.PendingPath!;
+            int page = tab.PendingPage;
+            bool ok = await OpenComicInTabAsync(fp, tab, forcePage: page, silentErrors: silentErrors, activate: ReferenceEquals(ActiveTab, tab));
+            if (!ok && Tabs.Count > 1 && Tabs.Contains(tab))
+                CloseTab(tab);
+            PersistSession();
+        }
+        finally
+        {
+            _materializingTabs.Remove(tab);
         }
     }
 
@@ -297,33 +351,63 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         RefreshActiveTabView();
     }
 
-    private void RefreshActiveTabView()
+    private void RefreshActiveTabView(bool renderComic = true)
     {
         var value = ActiveTab;
+        if (_observedEpubVm is not null)
+        {
+            _observedEpubVm.PropertyChanged -= OnObservedEpubPropertyChanged;
+            _observedEpubVm = null;
+        }
+
         SettingsVm.AttachReader(value?.Reader);
         if (value?.Reader is not null)
         {
             value.Reader.SetWindowVisualState(IsFullscreen, BarsHidden);
-            _ = value.Reader.RenderCurrentPageAsync();
+            if (renderComic)
+                _ = value.Reader.RenderCurrentPageAsync();
         }
         else if (value?.EpubReader is not null)
         {
+            _observedEpubVm = value.EpubReader;
+            _observedEpubVm.PropertyChanged += OnObservedEpubPropertyChanged;
             value.EpubReader.SetWindowVisualState(IsFullscreen, BarsHidden);
         }
+        OnPropertyChanged(nameof(WindowTitle));
         OnPropertyChanged(nameof(IsReaderActive));
         OnPropertyChanged(nameof(IsEpubActive));
         OnPropertyChanged(nameof(IsExplorerActive));
         OnPropertyChanged(nameof(IsAnyReaderActive));
         if (value?.IsExplorerMode == true)
             Explorer.RefreshLibraryBadges();
+        else if (value is not null && !value.IsAnyReaderMode && !_libraryLoadedOnce && !_isRestoringSession)
+        {
+            _libraryLoadedOnce = true;
+            Avalonia.Threading.Dispatcher.UIThread.Post(
+                () => Library.Refresh(),
+                Avalonia.Threading.DispatcherPriority.Background);
+        }
+    }
+
+    private void OnObservedEpubPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(EpubReaderViewModel.CurrentChapterTitle) or nameof(EpubReaderViewModel.BookTitle))
+            OnPropertyChanged(nameof(WindowTitle));
     }
 
     public void ActivateTab(TabViewModel tab)
     {
-        if (ReferenceEquals(ActiveTab, tab)) return;
+        if (ReferenceEquals(ActiveTab, tab))
+        {
+            if (tab.IsPending && !_isRestoringSession)
+                _ = MaterializePendingTabAsync(tab);
+            return;
+        }
         ActiveTab?.Reader?.SaveProgressNow();
         ActiveTab?.EpubReader?.SaveProgressNow();
         ActiveTab = tab;
+        if (tab.IsPending && !_isRestoringSession)
+            _ = MaterializePendingTabAsync(tab);
         PersistSession();
     }
 
@@ -340,6 +424,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     [RelayCommand]
     public void SelectTab(TabViewModel tab) => ActivateTab(tab);
+
+    public void MoveTab(TabViewModel tab, int targetIndex)
+    {
+        int oldIndex = Tabs.IndexOf(tab);
+        if (oldIndex < 0) return;
+        int clamped = Math.Clamp(targetIndex, 0, Tabs.Count - 1);
+        if (oldIndex == clamped) return;
+        Tabs.Move(oldIndex, clamped);
+        PersistSession();
+    }
 
     [RelayCommand]
     public void CloseTab(TabViewModel? tab)
@@ -418,22 +512,30 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         await OpenComicInTabAsync(nextPath, ActiveTab);
     }
 
-    public async Task<bool> OpenComicAsync(string filePath, bool openInNewTabIfReading = false)
+    public async Task<bool> OpenComicAsync(string filePath, bool openInNewTabIfReading = true)
     {
         var existing = Tabs.FirstOrDefault(t =>
             (t.IsReaderMode && string.Equals(t.Reader?.ComicPath, filePath, StringComparison.OrdinalIgnoreCase)) ||
-            (t.IsEpubMode && string.Equals(t.EpubReader?.BookPath, filePath, StringComparison.OrdinalIgnoreCase)));
+            (t.IsEpubMode && string.Equals(t.EpubReader?.BookPath, filePath, StringComparison.OrdinalIgnoreCase)) ||
+            (t.IsPending && !t.IsPendingExplorer && string.Equals(t.PendingPath, filePath, StringComparison.OrdinalIgnoreCase)));
         if (existing is not null)
         {
             ActivateTab(existing);
             return true;
         }
 
-        if (openInNewTabIfReading && ActiveTab?.IsAnyReaderMode == true)
+        bool createdNewTab = false;
+        if (openInNewTabIfReading && ActiveTab is not null)
+        {
             NewTab();
+            createdNewTab = true;
+        }
 
         var tab = ActiveTab ?? Tabs[0];
-        return await OpenComicInTabAsync(filePath, tab);
+        bool ok = await OpenComicInTabAsync(filePath, tab);
+        if (!ok && createdNewTab && Tabs.Count > 1 && Tabs.Contains(tab))
+            CloseTab(tab);
+        return ok;
     }
 
     private async Task<bool> OpenComicInTabAsync(
@@ -516,7 +618,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         var comicImg = existingLib?.ImageSettings?.Clone() ?? ComicImageSettings.FromDefaults(_settings);
 
         _libraryRepo.TouchOpened(filePath, source!.Pages.Count, comicImg, source.Metadata);
-        Library.Refresh();
+        if (_libraryLoadedOnce) Library.Refresh();
 
         int initialIdx = forcePage.HasValue
             ? Math.Clamp(savedPage, 0, source.Pages.Count - 1)
@@ -552,25 +654,19 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             SettingsVm.LoadFromAppSettings();
         };
         reader.BoundaryReached += delta => HandleComicBoundary(reader, delta);
+        reader.CoverUpdated += () => Library.Refresh();
 
         targetTab.SetReader(reader);
         PersistSession();
+        _ = reader.EnsureCoverIfMissingAsync();
 
         if (!activate)
             return true;
 
         if (ReferenceEquals(ActiveTab, targetTab))
-        {
-            SettingsVm.AttachReader(reader);
-            reader.SetWindowVisualState(IsFullscreen, BarsHidden);
-            OnPropertyChanged(nameof(IsReaderActive));
-            OnPropertyChanged(nameof(IsEpubActive));
-            OnPropertyChanged(nameof(IsAnyReaderActive));
-        }
+            RefreshActiveTabView(renderComic: false);
         else
-        {
             ActivateTab(targetTab);
-        }
 
         if (!forcePage.HasValue && savedPage > 0 && _settings.ContinuePrevious == ContinueBehavior.Ask)
         {
@@ -603,7 +699,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         _libraryRepo.TouchOpened(filePath, book.Chapters.Count, comicImg, book.Metadata);
         if (existingLib?.CoverBytes is not { Length: > 0 } && book.CoverBytes is { Length: > 0 })
             _libraryRepo.UpdateCoverIfMissing(filePath, book.CoverBytes);
-        Library.Refresh();
+        if (_libraryLoadedOnce) Library.Refresh();
 
         int initialIdx = forceChapter.HasValue
             ? Math.Clamp(savedChapter, 0, Math.Max(0, book.Chapters.Count - 1))
@@ -633,17 +729,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             return true;
 
         if (ReferenceEquals(ActiveTab, targetTab))
-        {
-            SettingsVm.AttachReader(null);
-            epubVm.SetWindowVisualState(IsFullscreen, BarsHidden);
-            OnPropertyChanged(nameof(IsReaderActive));
-            OnPropertyChanged(nameof(IsEpubActive));
-            OnPropertyChanged(nameof(IsAnyReaderActive));
-        }
+            RefreshActiveTabView();
         else
-        {
             ActivateTab(targetTab);
-        }
 
         if (!forceChapter.HasValue && savedChapter > 0 && _settings.ContinuePrevious == ContinueBehavior.Ask)
         {
@@ -697,7 +785,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         if (_settings.EndOfComicAction == EndOfComicBehavior.Auto)
         {
-            _ = OpenComicAsync(sibling);
+            _ = OpenComicAsync(sibling, openInNewTabIfReading: false);
             return;
         }
 
@@ -714,7 +802,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         var path = _pendingAdjacentComicPath;
         _pendingAdjacentComicPath = null;
         if (!string.IsNullOrEmpty(path))
-            await OpenComicAsync(path);
+            await OpenComicAsync(path, openInNewTabIfReading: false);
     }
 
     [RelayCommand]
@@ -788,7 +876,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     public void OpenExplorerTab()
     {
-        var existing = Tabs.FirstOrDefault(t => t.IsExplorerMode);
+        var existing = Tabs.FirstOrDefault(t => t.IsExplorerMode || t.IsPendingExplorer);
         if (existing is not null)
         {
             ActivateTab(existing);
@@ -888,6 +976,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                         IsActive = anyLibraryActive
                     });
                 }
+            }
+            else if (t.IsPending && !string.IsNullOrWhiteSpace(t.PendingPath))
+            {
+                list.Add(new SessionTabEntry
+                {
+                    OrderIndex = order++,
+                    FilePath = t.PendingPath!,
+                    CurrentPage = t.PendingPage,
+                    IsActive = ReferenceEquals(t, ActiveTab)
+                });
             }
             else if (t.IsReaderMode && t.Reader is not null)
             {

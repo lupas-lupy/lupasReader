@@ -368,9 +368,15 @@ public partial class MainWindow : Window
         ToggleMaximizeRestore();
     }
 
+    private TabViewModel? _draggingTab;
+    private Point _tabDragStartPoint;
+    private bool _isDraggingTab;
+
     private void Tab_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (sender is not Border { DataContext: TabViewModel tab }) return;
+        if (sender is not Border border || border.DataContext is not TabViewModel tab) return;
+        if (e.Source is Visual src && src.FindAncestorOfType<Button>() is not null) return;
+
         var props = e.GetCurrentPoint(this).Properties;
         if (props.IsMiddleButtonPressed)
         {
@@ -380,7 +386,60 @@ public partial class MainWindow : Window
         else if (props.IsLeftButtonPressed)
         {
             _vm.SelectTab(tab);
+            _draggingTab = tab;
+            _tabDragStartPoint = e.GetPosition(TabsItemsControl);
+            _isDraggingTab = false;
+            e.Pointer.Capture(TabsItemsControl);
         }
+    }
+
+    private void Tabs_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_draggingTab is null) return;
+        var pos = e.GetPosition(TabsItemsControl);
+        if (!_isDraggingTab)
+        {
+            if (Math.Abs(pos.X - _tabDragStartPoint.X) < 6) return;
+            _isDraggingTab = true;
+        }
+
+        int currentIdx = _vm.Tabs.IndexOf(_draggingTab);
+        if (currentIdx < 0) return;
+
+        for (int i = 0; i < currentIdx; i++)
+        {
+            var container = TabsItemsControl.ContainerFromIndex(i);
+            if (container is not null && pos.X < container.Bounds.Center.X)
+            {
+                _vm.MoveTab(_draggingTab, i);
+                return;
+            }
+        }
+
+        for (int i = _vm.Tabs.Count - 1; i > currentIdx; i--)
+        {
+            var container = TabsItemsControl.ContainerFromIndex(i);
+            if (container is not null && pos.X > container.Bounds.Center.X)
+            {
+                _vm.MoveTab(_draggingTab, i);
+                return;
+            }
+        }
+    }
+
+    private void Tabs_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_draggingTab is null) return;
+        _draggingTab = null;
+        _isDraggingTab = false;
+        if (e.Pointer.Captured == TabsItemsControl)
+            e.Pointer.Capture(null);
+    }
+
+    private void Tabs_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _draggingTab = null;
+        _isDraggingTab = false;
     }
 
     private void TabClose_Click(object? sender, RoutedEventArgs e)

@@ -464,7 +464,7 @@ public partial class EpubReaderView : UserControl
 
             if (forMeasurement)
             {
-                if (vm.JustifyText || block.Kind is EpubBlockKind.Image or EpubBlockKind.Quote or EpubBlockKind.Divider)
+                if (vm.JustifyText || block.Kind is EpubBlockKind.Image or EpubBlockKind.Quote or EpubBlockKind.Divider or EpubBlockKind.Table)
                 {
                     FlushTextGroup();
                     Control? ctrl = block.Kind == EpubBlockKind.Image
@@ -482,7 +482,7 @@ public partial class EpubReaderView : UserControl
                 continue;
             }
 
-            bool isCurrentTtsBlock = visibleIdx >= 0 && visibleIdx == vm.TtsActiveBlockIndex;
+            bool isCurrentTtsBlock = vm.TtsActiveBlock is not null && ReferenceEquals(block, vm.TtsActiveBlock);
             bool isTtsActive = vm.TtsHighlightParagraph && isCurrentTtsBlock;
             int chapterBlockIndex = vm.GetChapterBlockIndex(block);
 
@@ -491,7 +491,7 @@ public partial class EpubReaderView : UserControl
                 !string.IsNullOrWhiteSpace(vm.SearchQuery) ||
                 isCurrentTtsBlock ||
                 hasChapterHighlights ||
-                block.Kind is EpubBlockKind.Image or EpubBlockKind.Quote or EpubBlockKind.Divider)
+                block.Kind is EpubBlockKind.Image or EpubBlockKind.Quote or EpubBlockKind.Divider or EpubBlockKind.Table)
             {
                 FlushTextGroup();
                 Control? ctrl = BuildBlockControl(block, vm, chapterBlockIndex, isTtsActive);
@@ -647,6 +647,7 @@ public partial class EpubReaderView : UserControl
                 BorderThickness = new Thickness(3, 0, 0, 0),
                 CornerRadius = new CornerRadius(0, 6, 6, 0),
                 Padding = new Thickness(10, 4, 6, 4),
+                Margin = new Thickness(-13, -4, -6, -4),
                 Child = result
             };
         }
@@ -665,6 +666,9 @@ public partial class EpubReaderView : UserControl
                     Background = vm.PageMutedBrush,
                     Opacity = 0.35
                 };
+
+            case EpubBlockKind.Table:
+                return BuildTableControl(block, vm);
 
             case EpubBlockKind.Image:
                 if (string.IsNullOrEmpty(block.ImagePath)) return null;
@@ -741,6 +745,112 @@ public partial class EpubReaderView : UserControl
             default:
                 return CreateTextBlock(block, vm, vm.FontSize, FontWeight.Normal, new Thickness(0, 0, 0, 2), chapterBlockIndex: chapterBlockIndex);
         }
+    }
+
+    private static Control? BuildTableControl(EpubContentBlock block, EpubReaderViewModel vm)
+    {
+        var rows = block.TableRows;
+        if (rows is null || rows.Count == 0) return null;
+
+        int colCount = rows.Max(r => r.Cells.Count);
+        if (colCount == 0) return null;
+
+        // Compute proportional column widths based on max text length per column.
+        var maxLens = new int[colCount];
+        foreach (var r in rows)
+        {
+            for (int c = 0; c < r.Cells.Count; c++)
+            {
+                int len = r.Cells[c].Inlines.Sum(s => s.Text.Length);
+                if (len > maxLens[c]) maxLens[c] = len;
+            }
+        }
+
+        var grid = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
+        bool hasStar = false;
+        for (int c = 0; c < colCount; c++)
+        {
+            if (maxLens[c] <= 12 && colCount > 1)
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+            }
+            else
+            {
+                double weight = Math.Clamp(Math.Sqrt(Math.Max(1, maxLens[c])), 1.0, 6.0);
+                grid.ColumnDefinitions.Add(new ColumnDefinition(weight, GridUnitType.Star));
+                hasStar = true;
+            }
+        }
+        if (!hasStar)
+        {
+            grid.ColumnDefinitions.Clear();
+            for (int c = 0; c < colCount; c++)
+                grid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+        }
+
+        for (int r = 0; r < rows.Count; r++)
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+
+        Color fgColor = (vm.PageTextBrush as ISolidColorBrush)?.Color ?? Colors.Gray;
+        var borderBrush = new SolidColorBrush(Color.FromArgb(65, fgColor.R, fgColor.G, fgColor.B));
+        var headerBg = new SolidColorBrush(Color.FromArgb(36, fgColor.R, fgColor.G, fgColor.B));
+        var zebraBg = new SolidColorBrush(Color.FromArgb(14, fgColor.R, fgColor.G, fgColor.B));
+
+        double cellFontSize = Math.Max(11, vm.FontSize * 0.90);
+
+        for (int r = 0; r < rows.Count; r++)
+        {
+            var row = rows[r];
+            for (int c = 0; c < colCount; c++)
+            {
+                var cell = c < row.Cells.Count ? row.Cells[c] : new EpubTableCell([]);
+                var align = cell.Alignment switch
+                {
+                    EpubTableAlignment.Center => TextAlignment.Center,
+                    EpubTableAlignment.Right => TextAlignment.Right,
+                    _ => TextAlignment.Left
+                };
+                FontWeight baseWeight = row.IsHeader ? FontWeight.SemiBold : FontWeight.Normal;
+                var tb = BuildSingleSelectableText(
+                    cell.Inlines,
+                    vm,
+                    cellFontSize,
+                    baseWeight,
+                    new Thickness(0),
+                    align,
+                    double.NaN);
+                tb.Width = double.NaN;
+                tb.HorizontalAlignment = HorizontalAlignment.Stretch;
+                tb.VerticalAlignment = VerticalAlignment.Center;
+
+                IBrush? cellBg = row.IsHeader
+                    ? headerBg
+                    : (r % 2 == 0 ? zebraBg : Brushes.Transparent);
+
+                var cellBorder = new Border
+                {
+                    Background = cellBg,
+                    BorderBrush = borderBrush,
+                    BorderThickness = new Thickness(c > 0 ? 1 : 0, r > 0 ? 1 : 0, 0, 0),
+                    Padding = new Thickness(10, 6),
+                    Child = tb
+                };
+                Grid.SetRow(cellBorder, r);
+                Grid.SetColumn(cellBorder, c);
+                grid.Children.Add(cellBorder);
+            }
+        }
+
+        return new Border
+        {
+            BorderBrush = borderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            ClipToBounds = true,
+            Margin = new Thickness(0, 6, 0, 8),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Child = grid
+        };
     }
 
     private static Control CreateTextBlock(
@@ -1343,5 +1453,32 @@ public partial class EpubReaderView : UserControl
         {
             _vm.GoToHighlightCommand.Execute(entry);
         }
+    }
+
+    private void ExportAudioChapter_Click(object? sender, RoutedEventArgs e)
+        => _ = OpenAudioExportDialogAsync(isWholeBook: false);
+
+    private void ExportAudioBook_Click(object? sender, RoutedEventArgs e)
+        => _ = OpenAudioExportDialogAsync(isWholeBook: true);
+
+    private async System.Threading.Tasks.Task OpenAudioExportDialogAsync(bool isWholeBook)
+    {
+        if (_vm is null) return;
+        _vm.TtsStopCommand.Execute(null);
+
+        var dialogVm = _vm.CreateAudioExportViewModel(isWholeBook);
+        if (dialogVm is null) return;
+
+        var owner = TopLevel.GetTopLevel(this) as Window;
+        var win = new AudioExportWindow { DataContext = dialogVm };
+        if (owner is not null)
+            await win.ShowDialog(owner);
+        else
+            win.Show();
+    }
+
+    private void MetadataBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        _vm?.CloseMetadataCommand.Execute(null);
     }
 }

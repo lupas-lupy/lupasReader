@@ -114,8 +114,16 @@ public sealed class AppSettings
     public bool ExplorerSidebarOpen { get; set; } = true;
     public bool ExplorerBookmarksOpen { get; set; } = true;
     public double ExplorerSidebarWidth { get; set; } = 280;
+    public double ExplorerBookmarksHeight { get; set; } = 260;
     public bool ExplorerShowFileSize { get; set; } = true;
     public bool ExplorerShowFoldersInGrid { get; set; } = true;
+    public bool ExplorerIsDetailView { get; set; } = false;
+    public int ExplorerDetailScaleIndex { get; set; } = 1;
+    public bool ExplorerSortDescending { get; set; } = false;
+    public double ExplorerDetailColImageWidth { get; set; } = 64;
+    public double ExplorerDetailColNameWidth { get; set; } = 420;
+    public double ExplorerDetailColSizeWidth { get; set; } = 110;
+    public double ExplorerDetailColDateWidth { get; set; } = 160;
 
     public EpubReadingMode EpubReadingMode { get; set; } = EpubReadingMode.Scroll;
     public EpubTheme EpubTheme { get; set; } = EpubTheme.Dark;

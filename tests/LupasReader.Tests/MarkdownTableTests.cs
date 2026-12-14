@@ -1,0 +1,129 @@
+using LupasReader.Services.Epub;
+using LupasReader.ViewModels;
+using Xunit;
+
+namespace LupasReader.Tests;
+
+public sealed class MarkdownTableTests
+{
+    [Fact]
+    public void ParseMarkdown_TableGfm_ProducesTableBlockWithHeadersRowsAndAlignments()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"md_table_{Guid.NewGuid():N}.md");
+        try
+        {
+            File.WriteAllText(tmp, """
+                # Propuesta
+
+                | Mejora | Prio | Notas |
+                |:---|---:|:---:|
+                | **Series**: agrupar por `Series` | Alta | Listo |
+                | Estados de lectura | Media | Pendiente |
+                """);
+
+            using var book = EpubBook.OpenDocument(tmp);
+            Assert.Single(book.Chapters);
+            var blocks = book.ReadChapterBlocks(0);
+
+            var table = Assert.Single(blocks, b => b.Kind == EpubBlockKind.Table);
+            Assert.NotNull(table.TableRows);
+            Assert.Equal(3, table.TableRows!.Count);
+
+            var header = table.TableRows[0];
+            Assert.True(header.IsHeader);
+            Assert.Equal(3, header.Cells.Count);
+            Assert.Equal("Mejora", header.Cells[0].Inlines[0].Text);
+            Assert.Equal(EpubTableAlignment.Left, header.Cells[0].Alignment);
+            Assert.Equal(EpubTableAlignment.Right, header.Cells[1].Alignment);
+            Assert.Equal(EpubTableAlignment.Center, header.Cells[2].Alignment);
+
+            var row1 = table.TableRows[1];
+            Assert.False(row1.IsHeader);
+            Assert.Contains(row1.Cells[0].Inlines, s => s.Bold && s.Text == "Series");
+            Assert.Contains(row1.Cells[0].Inlines, s => s.Code && s.Text == "Series");
+
+            string plain = EpubReaderViewModel.ExtractPlainText(table);
+            Assert.Contains("Mejora | Prio | Notas", plain);
+            Assert.Contains("Estados de lectura", plain);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public void ParseMarkdown_TableWithEscapedPipeAndCodePipe_KeepsColumnCount()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"md_table_pipe_{Guid.NewGuid():N}.md");
+        try
+        {
+            File.WriteAllText(tmp, """
+                | Expr | Resultado |
+                |---|---|
+                | `a|b` | A \| B |
+                """);
+
+            using var book = EpubBook.OpenDocument(tmp);
+            var blocks = book.ReadChapterBlocks(0);
+            var table = Assert.Single(blocks, b => b.Kind == EpubBlockKind.Table);
+            Assert.Equal(2, table.TableRows!.Count);
+            Assert.Equal(2, table.TableRows[1].Cells.Count);
+            Assert.Equal("a|b", table.TableRows[1].Cells[0].Inlines[0].Text);
+            Assert.Equal("A | B", table.TableRows[1].Cells[1].Inlines[0].Text);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public void ParseMarkdown_HtmlBlocksAndInlineTags_AreParsedProperly()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"md_html_{Guid.NewGuid():N}.md");
+        try
+        {
+            File.WriteAllText(tmp, """
+                <!-- comentario oculto -->
+                <style>.foo { color: red; }</style>
+
+                # Titulo
+
+                Texto con <b>negrita</b>, <em>cursiva</em>, <u>sub</u>, `<b>literal</b>` y &mdash; raya.
+
+                <hr>
+
+                <table>
+                  <thead><tr><th>Col A</th><th>Col B</th></tr></thead>
+                  <tbody><tr><td>Uno</td><td>Dos</td></tr></tbody>
+                </table>
+                """);
+
+            using var book = EpubBook.OpenDocument(tmp);
+            var blocks = book.ReadChapterBlocks(0);
+
+            Assert.DoesNotContain(blocks, b => EpubReaderViewModel.ExtractPlainText(b).Contains("comentario oculto"));
+            Assert.DoesNotContain(blocks, b => EpubReaderViewModel.ExtractPlainText(b).Contains("color: red"));
+
+            var para = Assert.Single(blocks, b => b.Kind == EpubBlockKind.Paragraph);
+            Assert.Contains(para.Inlines, s => s.Bold && s.Text == "negrita");
+            Assert.Contains(para.Inlines, s => s.Italic && s.Text == "cursiva");
+            Assert.Contains(para.Inlines, s => s.Underline && s.Text == "sub");
+            Assert.Contains(para.Inlines, s => s.Code && s.Text == "<b>literal</b>");
+            Assert.Contains(para.Inlines, s => s.Text.Contains("\u2014"));
+
+            Assert.Contains(blocks, b => b.Kind == EpubBlockKind.Divider);
+
+            var table = Assert.Single(blocks, b => b.Kind == EpubBlockKind.Table);
+            Assert.Equal(2, table.TableRows!.Count);
+            Assert.True(table.TableRows[0].IsHeader);
+            Assert.Equal("Col A", table.TableRows[0].Cells[0].Inlines[0].Text);
+            Assert.Equal("Dos", table.TableRows[1].Cells[1].Inlines[0].Text);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+}

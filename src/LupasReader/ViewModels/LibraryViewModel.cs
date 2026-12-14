@@ -20,19 +20,34 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
     public int ProgressPercent { get; }
     public double ProgressFraction => ProgressPercent / 100.0;
     public string ProgressLabel { get; }
-    public Bitmap? CoverImage { get; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCover))]
+    [NotifyPropertyChangedFor(nameof(CoverStretch))]
+    private Bitmap? _coverImage;
     public bool HasCover => CoverImage is not null;
     public Stretch CoverStretch => CoverImage is not null && CoverImage.PixelSize.Width > CoverImage.PixelSize.Height
         ? Stretch.Uniform
         : Stretch.UniformToFill;
 
+    public ComicMetadata? Metadata { get; }
+    public bool HasMetadata { get; }
+    public bool CanSendToBatchExport => !ComicSourceHelpers.IsEbookFile(FilePath);
+
     private readonly Action<string> _openAction;
+    private readonly Action<string> _openInExplorerAction;
+    private readonly Action<ComicMetadata> _showMetadataAction;
+    private readonly Action<string> _copyPathAction;
+    private readonly Action<string> _batchExportAction;
     private readonly Action<string> _removeAction;
 
     public LibraryCardViewModel(
         LibraryEntry entry,
         LocalizationService loc,
         Action<string> openAction,
+        Action<string> openInExplorerAction,
+        Action<ComicMetadata> showMetadataAction,
+        Action<string> copyPathAction,
+        Action<string> batchExportAction,
         Action<string> removeAction)
     {
         FilePath = entry.FilePath;
@@ -54,25 +69,53 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
             ? loc.Translate("library.read", ("pct", ProgressPercent))
             : loc.Translate("library.notStarted");
 
-        if (entry.CoverBytes is { Length: > 0 })
-        {
-            try
-            {
-                using var ms = new MemoryStream(entry.CoverBytes);
-                CoverImage = Bitmap.DecodeToWidth(ms, 600);
-            }
-            catch
-            {
-                CoverImage = null;
-            }
-        }
+        if (entry.CoverBytes is { Length: > 0 } coverBytes)
+            _ = DecodeCoverAsync(coverBytes);
 
+        Metadata = entry.Metadata;
+        HasMetadata = entry.Metadata?.HasMeaningfulInfo(entry.Title) == true;
         _openAction = openAction;
+        _openInExplorerAction = openInExplorerAction;
+        _showMetadataAction = showMetadataAction;
+        _copyPathAction = copyPathAction;
+        _batchExportAction = batchExportAction;
         _removeAction = removeAction;
+    }
+
+    private async Task DecodeCoverAsync(byte[] coverBytes)
+    {
+        try
+        {
+            var bmp = await Task.Run(() =>
+            {
+                using var ms = new MemoryStream(coverBytes);
+                return Bitmap.DecodeToWidth(ms, 600);
+            });
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => CoverImage = bmp);
+        }
+        catch
+        {
+        }
     }
 
     [RelayCommand]
     private void Open() => _openAction(FilePath);
+
+    [RelayCommand]
+    private void ShowMetadata()
+    {
+        if (Metadata is not null)
+            _showMetadataAction(Metadata);
+    }
+
+    [RelayCommand]
+    private void OpenInExplorer() => _openInExplorerAction(FilePath);
+
+    [RelayCommand]
+    private void CopyPath() => _copyPathAction(FilePath);
+
+    [RelayCommand]
+    private void SendToBatchExport() => _batchExportAction(FilePath);
 
     [RelayCommand]
     private void ShowInFolder() => PlatformService.ShowInFolder(FilePath);
@@ -95,6 +138,8 @@ public sealed partial class LibraryViewModel : ViewModelBase
     [ObservableProperty] private int _sortIndex = 0; // 0: Recent, 1: Name, 2: Progress
     [ObservableProperty] private bool _isEmpty = true;
     [ObservableProperty] private int _cardScaleIndex;
+    [ObservableProperty] private ComicMetadata? _selectedMetadata;
+    [ObservableProperty] private bool _isMetadataOpen;
 
     public double CardScale => ScaleSteps[Math.Clamp(CardScaleIndex, 0, ScaleSteps.Length - 1)];
     public double CardWidth => Math.Round(178.0 * CardScale);
@@ -105,6 +150,9 @@ public sealed partial class LibraryViewModel : ViewModelBase
     public LocalizationService Loc => _loc;
 
     public event Action<string>? ComicOpenRequested;
+    public event Action<string>? OpenInExplorerRequested;
+    public event Action<string>? CopyPathRequested;
+    public event Action<string>? SendToBatchExportRequested;
     public event Action? CardScaleChanged;
 
     public LibraryViewModel(
@@ -186,9 +234,22 @@ public sealed partial class LibraryViewModel : ViewModelBase
                 entry,
                 _loc,
                 fp => ComicOpenRequested?.Invoke(fp),
+                fp => OpenInExplorerRequested?.Invoke(fp),
+                ShowMetadataModal,
+                fp => CopyPathRequested?.Invoke(fp),
+                fp => SendToBatchExportRequested?.Invoke(fp),
                 RemoveEntry));
         }
     }
+
+    private void ShowMetadataModal(ComicMetadata metadata)
+    {
+        SelectedMetadata = metadata;
+        IsMetadataOpen = true;
+    }
+
+    [RelayCommand]
+    private void CloseMetadata() => IsMetadataOpen = false;
 
     public void RemoveByPath(string filePath) => RemoveEntry(filePath);
 

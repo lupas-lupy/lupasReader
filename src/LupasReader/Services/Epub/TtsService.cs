@@ -10,42 +10,213 @@ using Microsoft.Win32;
 
 namespace LupasReader.Services.Epub;
 
+public enum TtsEngineKind
+{
+    System,
+    Sherpa
+}
+
 public sealed record TtsVoiceChoice(
     string Id,
     string DisplayName,
     string LanguageCode = "",
-    string LanguageName = "");
+    string LanguageName = "",
+    TtsEngineKind Engine = TtsEngineKind.System)
+{
+    public string EngineBadge => Engine == TtsEngineKind.Sherpa ? "Piper" : "Sistema";
+}
 
 public sealed record TtsAudioOutputChoice(string Id, string DisplayName);
 
 public interface ITtsService : IDisposable
 {
     bool IsSupported { get; }
+    bool HasEspeakData => true;
+    bool HasSherpaVoices => false;
     IReadOnlyList<TtsVoiceChoice> GetVoices();
     IReadOnlyList<TtsAudioOutputChoice> GetAudioOutputs();
+    bool SupportsPitch(string? voiceId) => true;
+    void RefreshVoices() { }
     void Speak(string text, string? voiceName, int rate, int volume, int pitchPercent, string? audioOutputId = null);
+    bool SynthesizeParagraphsToWavFile(
+        IReadOnlyList<string> paragraphs,
+        string? voiceName,
+        int rate,
+        int volume,
+        int pitchPercent,
+        int paragraphPauseMs,
+        string outputWavPath,
+        Action<double>? onProgress,
+        CancellationToken ct) => false;
     void Pause();
     void Resume();
     void Stop();
     event EventHandler? SpeakCompleted;
+    event Action<bool>? IsLoadingChanged { add { } remove { } }
 }
 
 public static class TtsServiceFactory
 {
     public static ITtsService Create()
     {
+        ITtsService? system = null;
         if (OperatingSystem.IsWindows())
         {
-            try
-            {
-                return new WindowsTtsService();
-            }
-            catch
-            {
-                return new NullTtsService();
-            }
+            try { system = new WindowsTtsService(); } catch { system = null; }
         }
-        return new NullTtsService();
+
+        SherpaTtsService? sherpa = null;
+        try { sherpa = new SherpaTtsService(); } catch { sherpa = null; }
+
+        if (system is null && sherpa is null)
+            return new NullTtsService();
+
+        return new CompositeTtsService(system, sherpa);
+    }
+}
+
+public sealed class CompositeTtsService : ITtsService
+{
+    private readonly ITtsService? _system;
+    private readonly SherpaTtsService? _sherpa;
+    private ITtsService? _active;
+    private bool _disposed;
+
+    public CompositeTtsService(ITtsService? system, SherpaTtsService? sherpa)
+    {
+        _system = system;
+        _sherpa = sherpa;
+        if (_system is not null) _system.SpeakCompleted += OnInnerSpeakCompleted;
+        if (_sherpa is not null)
+        {
+            _sherpa.SpeakCompleted += OnInnerSpeakCompleted;
+            _sherpa.IsLoadingChanged += OnInnerLoadingChanged;
+        }
+    }
+
+    public bool IsSupported => !_disposed && (_system?.IsSupported == true || _sherpa?.IsSupported == true);
+    public bool HasEspeakData => _sherpa?.HasEspeakData ?? true;
+    public bool HasSherpaVoices => _sherpa?.HasVoices ?? false;
+
+    public event EventHandler? SpeakCompleted;
+    public event Action<bool>? IsLoadingChanged;
+
+    public bool SupportsPitch(string? voiceId)
+    {
+        if (!string.IsNullOrWhiteSpace(voiceId) &&
+            voiceId.StartsWith(PiperVoiceDiscovery.IdPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return _system is not null || _sherpa?.SupportsPitch(voiceId) == true;
+    }
+
+    public void RefreshVoices() => _sherpa?.RefreshVoices();
+
+    public IReadOnlyList<TtsVoiceChoice> GetVoices()
+    {
+        var list = new List<TtsVoiceChoice>();
+        if (_system is { IsSupported: true })
+            list.AddRange(_system.GetVoices());
+        if (_sherpa is { IsSupported: true })
+            list.AddRange(_sherpa.GetVoices());
+        return list;
+    }
+
+    public IReadOnlyList<TtsAudioOutputChoice> GetAudioOutputs()
+    {
+        if (_system is { IsSupported: true })
+            return _system.GetAudioOutputs();
+        if (_sherpa is { IsSupported: true })
+            return _sherpa.GetAudioOutputs();
+        return Array.Empty<TtsAudioOutputChoice>();
+    }
+
+    public void Speak(string text, string? voiceName, int rate, int volume, int pitchPercent, string? audioOutputId = null)
+    {
+        if (_disposed) return;
+
+        bool useSherpa = _sherpa is { IsSupported: true } &&
+            ((!string.IsNullOrWhiteSpace(voiceName) &&
+              voiceName.StartsWith(PiperVoiceDiscovery.IdPrefix, StringComparison.OrdinalIgnoreCase)) ||
+             _system is not { IsSupported: true });
+
+        if (useSherpa)
+        {
+            _system?.Stop();
+            _active = _sherpa;
+            _sherpa!.Speak(text, voiceName, rate, volume, pitchPercent, audioOutputId);
+        }
+        else if (_system is { IsSupported: true })
+        {
+            _sherpa?.Stop();
+            _active = _system;
+            _system.Speak(text, voiceName, rate, volume, pitchPercent, audioOutputId);
+        }
+    }
+
+    public bool SynthesizeParagraphsToWavFile(
+        IReadOnlyList<string> paragraphs,
+        string? voiceName,
+        int rate,
+        int volume,
+        int pitchPercent,
+        int paragraphPauseMs,
+        string outputWavPath,
+        Action<double>? onProgress,
+        CancellationToken ct)
+    {
+        if (_disposed || paragraphs.Count == 0) return false;
+
+        bool useSherpa = _sherpa is { IsSupported: true } &&
+            ((!string.IsNullOrWhiteSpace(voiceName) &&
+              voiceName.StartsWith(PiperVoiceDiscovery.IdPrefix, StringComparison.OrdinalIgnoreCase)) ||
+             _system is not { IsSupported: true });
+
+        if (useSherpa)
+        {
+            using var fs = new System.IO.FileStream(outputWavPath, System.IO.FileMode.Create, System.IO.FileAccess.ReadWrite, System.IO.FileShare.None);
+            return _sherpa!.SynthesizeParagraphsToWav(paragraphs, voiceName, rate, volume, paragraphPauseMs, fs, onProgress, ct);
+        }
+
+        if (_system is { IsSupported: true })
+        {
+            return _system.SynthesizeParagraphsToWavFile(paragraphs, voiceName, rate, volume, pitchPercent, paragraphPauseMs, outputWavPath, onProgress, ct);
+        }
+
+        return false;
+    }
+
+    public void Pause() => _active?.Pause();
+
+    public void Resume() => _active?.Resume();
+
+    public void Stop()
+    {
+        _system?.Stop();
+        _sherpa?.Stop();
+    }
+
+    private void OnInnerSpeakCompleted(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(sender, _active))
+            SpeakCompleted?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnInnerLoadingChanged(bool loading) => IsLoadingChanged?.Invoke(loading);
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_system is not null) _system.SpeakCompleted -= OnInnerSpeakCompleted;
+        if (_sherpa is not null)
+        {
+            _sherpa.SpeakCompleted -= OnInnerSpeakCompleted;
+            _sherpa.IsLoadingChanged -= OnInnerLoadingChanged;
+        }
+        try { _system?.Dispose(); } catch { }
+        try { _sherpa?.Dispose(); } catch { }
     }
 }
 
@@ -373,6 +544,126 @@ public sealed class WindowsTtsService : ITtsService
                 try { Marshal.FinalReleaseComObject(tokenObj); } catch { }
             }
         }
+    }
+
+    public bool SynthesizeParagraphsToWavFile(
+        IReadOnlyList<string> paragraphs,
+        string? voiceName,
+        int rate,
+        int volume,
+        int pitchPercent,
+        int paragraphPauseMs,
+        string outputWavPath,
+        Action<double>? onProgress,
+        CancellationToken ct)
+    {
+        if (_disposed || paragraphs.Count == 0) return false;
+
+        object? exportVoiceObj = null;
+        object? fileStreamObj = null;
+        object? tokenObj = null;
+
+        try
+        {
+            var spVoiceType = Type.GetTypeFromProgID("SAPI.SpVoice");
+            var spFileStreamType = Type.GetTypeFromProgID("SAPI.SpFileStream");
+            if (spVoiceType is null || spFileStreamType is null) return false;
+
+            exportVoiceObj = Activator.CreateInstance(spVoiceType);
+            fileStreamObj = Activator.CreateInstance(spFileStreamType);
+            if (exportVoiceObj is null || fileStreamObj is null) return false;
+
+            dynamic exportVoice = exportVoiceObj;
+            dynamic fileStream = fileStreamObj;
+
+            if (!string.IsNullOrWhiteSpace(voiceName))
+            {
+                try
+                {
+                    tokenObj = Activator.CreateInstance(_spTokenType);
+                    if (tokenObj is not null)
+                    {
+                        dynamic token = tokenObj;
+                        token.SetId(voiceName, null, false);
+                        exportVoice.Voice = token;
+                    }
+                }
+                catch { }
+            }
+
+            exportVoice.Rate = Math.Clamp(rate, -10, 10);
+            exportVoice.Volume = Math.Clamp(volume, 0, 100);
+
+            // SSFMCreateForWrite = 3
+            fileStream.Open(outputWavPath, 3, false);
+            exportVoice.AudioOutputStream = fileStream;
+
+            int clampedPitch = Math.Clamp(pitchPercent, -50, 50);
+            int pitchVal = (int)Math.Round(clampedPitch / 5.0);
+
+            for (int i = 0; i < paragraphs.Count; i++)
+            {
+                if (ct.IsCancellationRequested)
+                {
+                    fileStream.Close();
+                    return false;
+                }
+
+                string text = paragraphs[i];
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    onProgress?.Invoke((double)(i + 1) / paragraphs.Count);
+                    continue;
+                }
+
+                string sanitized = StripInvalidXmlChars(text);
+                string escaped = SecurityElement.Escape(sanitized) ?? sanitized;
+                string silenceTag = paragraphPauseMs > 0 && i < paragraphs.Count - 1
+                    ? $"<silence msec=\"{paragraphPauseMs}\"/>"
+                    : "";
+
+                if (pitchVal != 0 || silenceTag.Length > 0)
+                {
+                    string body = pitchVal != 0
+                        ? $"<pitch absmiddle=\"{pitchVal}\">{escaped}</pitch>{silenceTag}"
+                        : $"{escaped}{silenceTag}";
+                    exportVoice.Speak(body, SvsfIsXml);
+                }
+                else
+                {
+                    exportVoice.Speak(text, 0);
+                }
+
+                onProgress?.Invoke((double)(i + 1) / paragraphs.Count);
+            }
+
+            fileStream.Close();
+            return System.IO.File.Exists(outputWavPath) && new System.IO.FileInfo(outputWavPath).Length > 44;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (tokenObj is not null && Marshal.IsComObject(tokenObj))
+                try { Marshal.FinalReleaseComObject(tokenObj); } catch { }
+            if (fileStreamObj is not null && Marshal.IsComObject(fileStreamObj))
+                try { Marshal.FinalReleaseComObject(fileStreamObj); } catch { }
+            if (exportVoiceObj is not null && Marshal.IsComObject(exportVoiceObj))
+                try { Marshal.FinalReleaseComObject(exportVoiceObj); } catch { }
+        }
+    }
+
+    private static string StripInvalidXmlChars(string text)
+    {
+        var sb = new System.Text.StringBuilder(text.Length);
+        foreach (char c in text)
+        {
+            if (c >= 0x20 || c == '\t' || c == '\r' || c == '\n')
+                sb.Append(c);
+        }
+        return sb.ToString();
     }
 
     private void ApplyAudioOutputLocked(string? audioOutputId)

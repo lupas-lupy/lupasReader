@@ -12,6 +12,7 @@ namespace LupasReader.Views;
 public partial class ExplorerView : UserControl
 {
     private ExplorerViewModel? _vm;
+    private bool _applyingDetailColLayout;
 
     public ExplorerView()
     {
@@ -25,6 +26,44 @@ public partial class ExplorerView : UserControl
             if (w >= 260)
                 _vm.SidebarWidth = w;
         };
+        BookmarksSplitter.DragCompleted += (_, _) =>
+        {
+            if (_vm is null || !_vm.IsBookmarksPanelOpen) return;
+            double h = SidebarSplitGrid.RowDefinitions[0].ActualHeight;
+            if (h >= 110)
+                _vm.BookmarksHeight = h;
+        };
+
+        DetailScroll.ScrollChanged += (_, _) =>
+        {
+            DetailHeaderScroll.Offset = new Vector(DetailScroll.Offset.X, 0);
+        };
+
+        ColHeaderImage.SizeChanged += (_, e) =>
+        {
+            if (!_applyingDetailColLayout && _vm is not null && _vm.IsDetailView && e.NewSize.Width >= 44)
+                _vm.DetailColImageWidth = Math.Round(e.NewSize.Width);
+        };
+        ColHeaderName.SizeChanged += (_, e) =>
+        {
+            if (_vm is not null && _vm.IsDetailView && e.NewSize.Width >= 140)
+                _vm.DetailColNameWidth = Math.Round(e.NewSize.Width);
+        };
+        ColHeaderSize.SizeChanged += (_, e) =>
+        {
+            if (_vm is not null && _vm.IsDetailView && e.NewSize.Width >= 70)
+                _vm.DetailColSizeWidth = Math.Round(e.NewSize.Width);
+        };
+        ColHeaderDate.SizeChanged += (_, e) =>
+        {
+            if (_vm is not null && _vm.IsDetailView && e.NewSize.Width >= 100)
+                _vm.DetailColDateWidth = Math.Round(e.NewSize.Width);
+        };
+
+        ColSplitterImage.DragCompleted += (_, _) => _vm?.SaveDetailColumnWidths();
+        ColSplitterName.DragCompleted += (_, _) => _vm?.SaveDetailColumnWidths();
+        ColSplitterSize.DragCompleted += (_, _) => _vm?.SaveDetailColumnWidths();
+        ColSplitterDate.DragCompleted += (_, _) => _vm?.SaveDetailColumnWidths();
     }
 
     protected override void OnDataContextChanged(EventArgs e)
@@ -40,6 +79,7 @@ public partial class ExplorerView : UserControl
 
         ApplySidebarLayout();
         ApplyBookmarksRowLayout();
+        ApplyDetailColumnLayout();
     }
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -68,6 +108,12 @@ public partial class ExplorerView : UserControl
         {
             ApplyBookmarksRowLayout();
         }
+        else if ((e.PropertyName == nameof(ExplorerViewModel.IsDetailView) ||
+                  e.PropertyName == nameof(ExplorerViewModel.DetailScaleIndex)) &&
+                 _vm is { IsDetailView: true })
+        {
+            ApplyDetailColumnLayout();
+        }
     }
 
     private void ApplySidebarLayout()
@@ -91,13 +137,32 @@ public partial class ExplorerView : UserControl
         if (_vm is { IsBookmarksPanelOpen: true })
         {
             row.MinHeight = 110;
-            if (row.Height.Value <= 0)
-                row.Height = new GridLength(260, GridUnitType.Pixel);
+            row.Height = new GridLength(Math.Max(110, _vm.BookmarksHeight), GridUnitType.Pixel);
         }
         else
         {
             row.MinHeight = 0;
             row.Height = new GridLength(0, GridUnitType.Pixel);
+        }
+    }
+
+    private void ApplyDetailColumnLayout()
+    {
+        if (_vm is null) return;
+        _applyingDetailColLayout = true;
+        try
+        {
+            double minImg = Math.Max(44, _vm.DetailThumbSize + 16);
+            ColHeaderImage.MinWidth = minImg;
+            DetailHeaderGrid.ColumnDefinitions[0].MinWidth = minImg;
+            DetailHeaderGrid.ColumnDefinitions[0].Width = new GridLength(Math.Max(minImg, _vm.EffectiveDetailColImageWidth), GridUnitType.Pixel);
+            DetailHeaderGrid.ColumnDefinitions[2].Width = new GridLength(Math.Max(140, _vm.DetailColNameWidth), GridUnitType.Pixel);
+            DetailHeaderGrid.ColumnDefinitions[4].Width = new GridLength(Math.Max(70, _vm.DetailColSizeWidth), GridUnitType.Pixel);
+            DetailHeaderGrid.ColumnDefinitions[6].Width = new GridLength(Math.Max(100, _vm.DetailColDateWidth), GridUnitType.Pixel);
+        }
+        finally
+        {
+            _applyingDetailColLayout = false;
         }
     }
 
@@ -266,7 +331,13 @@ public partial class ExplorerView : UserControl
             }
         }
 
-        int cols = GetWrapColumns();
+        if (_vm.IsDetailView && (e.Key == Key.Left || e.Key == Key.Right))
+        {
+            e.Handled = true;
+            return true;
+        }
+
+        int cols = _vm.IsDetailView ? 1 : GetWrapColumns();
         int? target = e.Key switch
         {
             Key.Right => current < 0 ? 0 : current + 1,
@@ -321,6 +392,13 @@ public partial class ExplorerView : UserControl
     private int GetFilesRowsPerPage()
     {
         if (_vm is null) return 1;
+        if (_vm.IsDetailView)
+        {
+            double rowHeight = _vm.DetailRowHeight + 2.0;
+            double detailViewportH = DetailScroll.Viewport.Height > 0 ? DetailScroll.Viewport.Height : DetailScroll.Bounds.Height;
+            return Math.Max(1, (int)Math.Floor(detailViewportH / rowHeight));
+        }
+
         double cardHeight = _vm.CoverHeight + (_vm.ShowFileSize ? 68.0 : 52.0);
         double viewportH = FilesScroll.Viewport.Height > 0 ? FilesScroll.Viewport.Height : FilesScroll.Bounds.Height;
         return Math.Max(1, (int)Math.Floor(viewportH / cardHeight));
@@ -349,7 +427,8 @@ public partial class ExplorerView : UserControl
 
     private Border? FindDisplayCardBorder(object item)
     {
-        foreach (var b in FilesItemsControl.GetVisualDescendants().OfType<Border>())
+        var container = _vm is { IsDetailView: true } ? DetailItemsControl : FilesItemsControl;
+        foreach (var b in container.GetVisualDescendants().OfType<Border>())
         {
             if (ReferenceEquals(b.DataContext, item))
                 return b;

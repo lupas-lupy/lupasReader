@@ -323,6 +323,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public event Action? ThumbSettingsChanged;
     public event Action<int>? BoundaryReached;
     public event Action<int>? WebtoonPageJumpRequested;
+    public event Action? CoverUpdated;
 
     public ReaderViewModel(
         IComicSource source,
@@ -828,6 +829,33 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                 shared.Release();
             }
         });
+    }
+
+    public async Task EnsureCoverIfMissingAsync()
+    {
+        if (_disposed || _source.Pages.Count == 0) return;
+        var existing = _libraryRepo.GetByPath(ComicPath);
+        if (existing?.CoverBytes is { Length: > 0 }) return;
+
+        try
+        {
+            byte[]? raw = await _source.GetPageBytesAsync(0).ConfigureAwait(false);
+            if (_disposed || raw is null || raw.Length == 0) return;
+
+            byte[]? coverBytes = await Task.Run(() =>
+            {
+                using var bmp = ComicSourceHelpers.DecodeBitmap(raw);
+                return bmp is null ? null : _imgProc.CreateCoverJpeg(bmp);
+            }).ConfigureAwait(false);
+
+            if (_disposed || coverBytes is null || coverBytes.Length == 0) return;
+            _libraryRepo.UpdateCoverIfMissing(ComicPath, coverBytes);
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (!_disposed) CoverUpdated?.Invoke();
+            });
+        }
+        catch { }
     }
 
     private void UpdateProgressBindings()

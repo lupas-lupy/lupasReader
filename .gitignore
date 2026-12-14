@@ -6,6 +6,7 @@ dist/
 out/
 artifacts/
 web/
+voices/
 
 # Test results & coverage
 TestResults/

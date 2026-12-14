@@ -11,6 +11,16 @@ public sealed class ComicMetadata
     public int? Year { get; set; }
     public string? Summary { get; set; }
 
+    public bool HasMeaningfulInfo(string? fallbackTitle = null)
+        => !string.IsNullOrWhiteSpace(Series) ||
+           !string.IsNullOrWhiteSpace(Number) ||
+           !string.IsNullOrWhiteSpace(Writer) ||
+           !string.IsNullOrWhiteSpace(Penciller) ||
+           !string.IsNullOrWhiteSpace(Publisher) ||
+           Year.HasValue ||
+           !string.IsNullOrWhiteSpace(Summary) ||
+           (!string.IsNullOrWhiteSpace(Title) && !string.Equals(Title.Trim(), fallbackTitle?.Trim(), StringComparison.OrdinalIgnoreCase));
+
     public string FormatSubtitle()
     {
         if (!string.IsNullOrWhiteSpace(Series) && !string.IsNullOrWhiteSpace(Number))

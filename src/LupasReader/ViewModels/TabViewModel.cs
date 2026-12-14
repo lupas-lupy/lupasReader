@@ -19,7 +19,12 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private string _title;
     [ObservableProperty] private string _toolTipText;
 
-    public bool IsAnyReaderMode => IsReaderMode || IsEpubMode || IsExplorerMode;
+    public string? PendingPath { get; private set; }
+    public int PendingPage { get; private set; }
+    public bool IsPending => !string.IsNullOrEmpty(PendingPath);
+    public bool IsPendingExplorer => PendingPath?.StartsWith("explorer://", StringComparison.OrdinalIgnoreCase) == true;
+
+    public bool IsAnyReaderMode => IsReaderMode || IsEpubMode || IsExplorerMode || IsPending;
 
     public TabViewModel(LocalizationService loc)
     {
@@ -28,12 +33,13 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         _toolTipText = loc["tabs.library"];
         _loc.PropertyChanged += (_, _) =>
         {
-            if (IsExplorerMode)
+            if (IsExplorerMode || IsPendingExplorer)
             {
                 Title = _loc["tabs.explorer"];
-                ToolTipText = _loc["tabs.explorer"];
+                if (IsExplorerMode)
+                    ToolTipText = _loc["tabs.explorer"];
             }
-            else if (!IsReaderMode && !IsEpubMode)
+            else if (!IsReaderMode && !IsEpubMode && !IsPending)
             {
                 Title = _loc["tabs.library"];
                 ToolTipText = _loc["tabs.library"];
@@ -41,8 +47,36 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         };
     }
 
+    public void SetPending(string path, int page = 0)
+    {
+        ClearPending();
+        PendingPath = path;
+        PendingPage = page;
+        if (IsPendingExplorer)
+        {
+            string dir = path["explorer://".Length..];
+            Title = _loc["tabs.explorer"];
+            ToolTipText = string.IsNullOrWhiteSpace(dir) ? _loc["tabs.explorer"] : dir;
+        }
+        else
+        {
+            string clean = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string name = Path.GetFileNameWithoutExtension(clean);
+            Title = string.IsNullOrWhiteSpace(name) ? Path.GetFileName(clean) : name;
+            ToolTipText = path;
+        }
+        OnPropertyChanged(nameof(IsAnyReaderMode));
+    }
+
+    public void ClearPending()
+    {
+        PendingPath = null;
+        PendingPage = 0;
+    }
+
     public void SetReader(ReaderViewModel reader)
     {
+        ClearPending();
         Reader?.Dispose();
         EpubReader?.SaveProgressNow();
         EpubReader?.Dispose();
@@ -59,6 +93,7 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
 
     public void SetEpubReader(EpubReaderViewModel epubReader)
     {
+        ClearPending();
         Reader?.SaveProgressNow();
         Reader?.Dispose();
         Reader = null;
@@ -75,6 +110,7 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
 
     public void SetExplorer(ExplorerViewModel explorer)
     {
+        ClearPending();
         Reader?.SaveProgressNow();
         Reader?.Dispose();
         Reader = null;
@@ -92,6 +128,7 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
 
     public void ResetToLibrary()
     {
+        ClearPending();
         Reader?.SaveProgressNow();
         Reader?.Dispose();
         Reader = null;

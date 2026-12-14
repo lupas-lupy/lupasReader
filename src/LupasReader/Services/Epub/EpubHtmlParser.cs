@@ -14,8 +14,24 @@ public enum EpubBlockKind
     Quote,
     ListItem,
     Image,
-    Divider
+    Divider,
+    Table
 }
+
+public enum EpubTableAlignment
+{
+    Left,
+    Center,
+    Right
+}
+
+public sealed record EpubTableCell(
+    IReadOnlyList<EpubInlineSpan> Inlines,
+    EpubTableAlignment Alignment = EpubTableAlignment.Left);
+
+public sealed record EpubTableRow(
+    IReadOnlyList<EpubTableCell> Cells,
+    bool IsHeader = false);
 
 public sealed record EpubInlineSpan(string Text, bool Bold = false, bool Italic = false, bool Code = false, bool Underline = false);
 
@@ -25,7 +41,8 @@ public sealed record EpubContentBlock(
     string? ImagePath = null,
     string? AltText = null,
     bool ContinuesOnNextPage = false,
-    IReadOnlyList<string>? AnchorIds = null);
+    IReadOnlyList<string>? AnchorIds = null,
+    IReadOnlyList<EpubTableRow>? TableRows = null);
 
 public static partial class EpubHtmlParser
 {
@@ -271,6 +288,9 @@ public static partial class EpubHtmlParser
         if (block.Kind == EpubBlockKind.Divider)
             return 26;
 
+        if (block.Kind == EpubBlockKind.Table && block.TableRows is { Count: > 0 } rows)
+            return rows.Count * (fontSize * lineHeight * 1.15 + 14) + 12;
+
         double scale = block.Kind switch
         {
             EpubBlockKind.Heading1 => 1.55,
@@ -437,6 +457,14 @@ public static partial class EpubHtmlParser
                     AddBlock(new EpubContentBlock(EpubBlockKind.Divider, []));
                     break;
 
+                case "table":
+                    FlushPending();
+                    CollectElementAnchor(el, pendingAnchors);
+                    var htmlTableRows = ParseHtmlTableRows(el);
+                    if (htmlTableRows.Count > 0)
+                        AddBlock(new EpubContentBlock(EpubBlockKind.Table, [], TableRows: htmlTableRows));
+                    break;
+
                 case "img":
                 case "image":
                     FlushPending();
@@ -500,6 +528,41 @@ public static partial class EpubHtmlParser
             pendingAnchors.Clear();
         }
         blocks.Add(new EpubContentBlock(EpubBlockKind.Image, [], resolved, alt, AnchorIds: anchors));
+    }
+
+    private static List<EpubTableRow> ParseHtmlTableRows(XElement tableEl)
+    {
+        var rows = new List<EpubTableRow>();
+        foreach (var tr in tableEl.Descendants().Where(e => e.Name.LocalName.Equals("tr", StringComparison.OrdinalIgnoreCase)))
+        {
+            var cells = new List<EpubTableCell>();
+            bool isHeaderRow = tr.Parent?.Name.LocalName.Equals("thead", StringComparison.OrdinalIgnoreCase) == true;
+            foreach (var cellEl in tr.Elements().Where(e =>
+                e.Name.LocalName.Equals("th", StringComparison.OrdinalIgnoreCase) ||
+                e.Name.LocalName.Equals("td", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (cellEl.Name.LocalName.Equals("th", StringComparison.OrdinalIgnoreCase))
+                    isHeaderRow = true;
+                var inlines = TrimInlines(CollectInlines(cellEl));
+                cells.Add(new EpubTableCell(inlines));
+            }
+            if (cells.Count > 0)
+                rows.Add(new EpubTableRow(cells, isHeaderRow));
+        }
+
+        if (rows.Count == 0) return rows;
+        int maxCols = rows.Max(r => r.Cells.Count);
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].Cells.Count < maxCols)
+            {
+                var padded = new List<EpubTableCell>(rows[i].Cells);
+                while (padded.Count < maxCols)
+                    padded.Add(new EpubTableCell([]));
+                rows[i] = rows[i] with { Cells = padded };
+            }
+        }
+        return rows;
     }
 
     private static List<EpubInlineSpan> CollectInlines(XElement root)

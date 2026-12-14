@@ -1,0 +1,151 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LupasReader.ViewModels"
+        x:Class="LupasReader.Views.AudioExportWindow"
+        x:DataType="vm:AudioExportDialogViewModel"
+        Title="{Binding WindowTitle}"
+        Width="580"
+        SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource BgPanelBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}">
+
+  <StackPanel Spacing="13" Margin="22">
+    <TextBlock Text="{Binding WindowTitle}" FontSize="17" FontWeight="Bold"
+               Foreground="{DynamicResource TextPrimaryBrush}" />
+
+    <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="6" Padding="10,8">
+      <TextBlock Text="{Binding SummaryText}" TextWrapping="Wrap" LineHeight="18"
+                 Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" />
+    </Border>
+
+    <!-- Configuración (bloqueada durante la exportación) -->
+    <StackPanel Spacing="11" IsEnabled="{Binding !IsExporting}">
+      <Grid ColumnDefinitions="150,*">
+        <TextBlock Text="{Binding Loc[export.format]}" VerticalAlignment="Center"
+                   Foreground="{DynamicResource TextSecondaryBrush}" />
+        <ComboBox Grid.Column="1" SelectedIndex="{Binding FormatIndex}" HorizontalAlignment="Stretch">
+          <ComboBoxItem Content="MP3" />
+          <ComboBoxItem Content="WAV (PCM)" />
+        </ComboBox>
+      </Grid>
+
+      <Grid ColumnDefinitions="150,*">
+        <TextBlock Text="{Binding Loc[epub.audioQuality]}" VerticalAlignment="Center"
+                   Foreground="{DynamicResource TextSecondaryBrush}" />
+        <ComboBox Grid.Column="1" ItemsSource="{Binding QualityOptions}" SelectedIndex="{Binding QualityIndex}"
+                  HorizontalAlignment="Stretch">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:AudioQualityOption">
+              <TextBlock Text="{Binding DisplayName}" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+      </Grid>
+
+      <Grid ColumnDefinitions="150,*,Auto">
+        <TextBlock Text="{Binding TargetPathLabel}" VerticalAlignment="Center"
+                   Foreground="{DynamicResource TextSecondaryBrush}" />
+        <TextBox Grid.Column="1" Text="{Binding OutputPath}" Margin="0,0,6,0" />
+        <Button Grid.Column="2" Classes="secondary-btn" Command="{Binding BrowseCommand}"
+                Content="{Binding Loc[epub.audioBrowse]}" />
+      </Grid>
+
+      <!-- Opciones exclusivas de Exportar Libro -->
+      <StackPanel IsVisible="{Binding IsWholeBook}" Spacing="9">
+        <Grid ColumnDefinitions="150,*,12,*">
+          <TextBlock Text="{Binding Loc[epub.audioChapterRange]}" VerticalAlignment="Center"
+                     Foreground="{DynamicResource TextSecondaryBrush}" />
+          <ComboBox Grid.Column="1" ItemsSource="{Binding Chapters}" SelectedIndex="{Binding FromChapterIndex}"
+                    HorizontalAlignment="Stretch">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:AudioChapterOption">
+                <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+          <ComboBox Grid.Column="3" ItemsSource="{Binding Chapters}" SelectedIndex="{Binding ToChapterIndex}"
+                    HorizontalAlignment="Stretch">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:AudioChapterOption">
+                <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+        </Grid>
+
+        <CheckBox IsChecked="{Binding MergeIntoSingleFile}"
+                  Content="{Binding Loc[epub.audioMergeSingle]}" FontSize="12.5" />
+        <CheckBox IsChecked="{Binding SkipExisting}"
+                  IsVisible="{Binding !MergeIntoSingleFile}"
+                  Content="{Binding Loc[epub.audioSkipExisting]}" FontSize="12.5" />
+      </StackPanel>
+
+      <CheckBox IsChecked="{Binding EmbedMetadataAndCover}"
+                IsVisible="{Binding IsMp3Selected}"
+                Content="{Binding Loc[epub.audioEmbedMeta]}" FontSize="12.5" />
+
+      <!-- Aviso de FFmpeg si falta -->
+      <Border IsVisible="{Binding NeedsFfmpeg}"
+              Background="#22E5A93B" BorderBrush="#88E5A93B" BorderThickness="1"
+              CornerRadius="6" Padding="10,8">
+        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+          <TextBlock Text="{Binding Loc[epub.audioMissingFfmpeg]}" TextWrapping="Wrap" FontSize="12"
+                     Foreground="#E5A93B" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Classes="secondary-btn" Margin="10,0,0,0"
+                  Command="{Binding DownloadFfmpegCommand}"
+                  IsEnabled="{Binding !IsDownloadingFfmpeg}"
+                  Content="{Binding Loc[epub.audioDownloadFfmpeg]}" />
+          <ProgressBar Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0"
+                       IsVisible="{Binding IsDownloadingFfmpeg}"
+                       Value="{Binding FfmpegDownloadPercent}" Minimum="0" Maximum="100"
+                       Height="6" CornerRadius="3" />
+        </Grid>
+      </Border>
+    </StackPanel>
+
+    <!-- Progreso modal durante la exportación -->
+    <StackPanel IsVisible="{Binding IsExporting}" Spacing="8" Margin="0,4,0,0">
+      <!-- 1 barra: Capítulo actual (o modo capítulo) -->
+      <StackPanel Spacing="4">
+        <TextBlock Text="{Binding ChapterProgressText}" FontSize="12"
+                   Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+        <ProgressBar Value="{Binding ChapterProgressPercent}" Minimum="0" Maximum="100"
+                     Height="8" CornerRadius="4"
+                     Foreground="{DynamicResource AccentBrush}"
+                     Background="{DynamicResource ProgressBgBrush}" />
+      </StackPanel>
+
+      <!-- 2ª barra: Total de capítulos (solo modo libro por capítulos) -->
+      <StackPanel IsVisible="{Binding ShowDualProgress}" Spacing="4">
+        <TextBlock Text="{Binding TotalProgressText}" FontSize="12"
+                   Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+        <ProgressBar Value="{Binding TotalProgressPercent}" Minimum="0" Maximum="100"
+                     Height="8" CornerRadius="4"
+                     Foreground="{DynamicResource AccentLightBrush}"
+                     Background="{DynamicResource ProgressBgBrush}" />
+      </StackPanel>
+    </StackPanel>
+
+    <!-- Mensaje de estado / resultado -->
+    <TextBlock Text="{Binding StatusMessage}"
+               IsVisible="{Binding StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+               TextWrapping="Wrap" FontSize="12"
+               Foreground="{DynamicResource TextPrimaryBrush}" />
+
+    <!-- Botones -->
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,4,0,0">
+      <Button Classes="secondary-btn"
+              IsVisible="{Binding IsCompleted}"
+              Command="{Binding OpenOutputFolderCommand}"
+              Content="{Binding Loc[epub.audioOpenFolder]}" />
+      <Button Classes="secondary-btn" Command="{Binding CancelOrCloseCommand}"
+              IsVisible="{Binding !IsCompleted}"
+              Content="{Binding CancelOrCloseText}" />
+      <Button Classes="primary-btn" Command="{Binding PrimaryActionCommand}"
+              IsEnabled="{Binding CanClickPrimaryButton}"
+              Content="{Binding PrimaryButtonText}" />
+    </StackPanel>
+  </StackPanel>
+</Window>

@@ -4,6 +4,29 @@ Registro cronológico de funcionalidades, mejoras y correcciones realizadas en e
 
 ---
 
+## 2026-12-14 — TTS neuronal offline (`sherpa-onnx`/Piper), exportación de audio, tablas/HTML en Markdown y mejoras de navegación
+
+- **TTS neuronal offline multiplataforma (`sherpa-onnx` + OpenAL Soft)**:
+  - Integrado `SherpaTtsService` (`org.k2fsa.sherpa.onnx` 1.12.x y `Silk.NET.OpenAL`) junto con `CompositeTtsService` para convivir con las voces del sistema Windows (SAPI/OneCore).
+  - Detección automática de modelos en `voices\<idioma>\<voz>\` junto al ejecutable o en `%AppData%\LupasReader\voices\`, generando automáticamente `tokens.txt` y metadatos ONNX en modelos crudos de Piper y localizando `espeak-ng-data`.
+  - Desplegable de voces unificado con distintivo (`Piper` / `Sistema`), botones de **recargar voces (`↻`)** y **abrir carpeta de voces (`📁`)**, indicador de carga del modelo y desactivación automática del tono en voces Piper.
+  - Añadido `downloadVoices.bat` para descargar voces de `rhasspy/piper-voices` (`es_ES`, `es_MX`, `es_AR`, `en_US`, `en_GB`, `it_IT`, `fr_FR`, `pt_BR`, `ca_ES`, `-all`, `-q x_low|low|medium|high`, `-voice`, `-appdata`) y `espeak-ng-data` (`-espeak`).
+- **Exportación de audio (Capítulo y Libro)**:
+  - Nuevo botón de guardar en el reproductor TTS con menú **Exportar capítulo...** y **Exportar libro...**.
+  - Ventana modal `AudioExportWindow` con formato **MP3** (`64`/`128`/`192`/`320 kbps`) o **WAV PCM**, selección de archivo o carpeta de destino, rango de capítulos, unión en un solo archivo, omisión de existentes en libro, metadatos ID3 + portada en MP3 y progreso modal (1 barra por capítulo o 2 barras en libro: capítulo actual + total).
+  - Compatible con voces **Piper** y **Windows SAPI**, usando `ffmpeg.exe` embebido en Windows.
+- **Comportamiento y resaltado en lectura TTS**:
+  - La lectura en voz alta continúa sonando sin pausarse al cambiar de página, capítulo, marcador o resultado de búsqueda; si el párrafo activo no pertenece a la página visible, no se resalta ningún párrafo en pantalla.
+  - Ajustado el `Border` de resaltado del párrafo activo TTS con margen negativo para no desplazar ni recortar el texto ni su selección.
+- **Visor Markdown (`.md`) con tablas y HTML**:
+  - Soporte para **tablas Markdown (GFM)** con cabecera, filas alternas, alineación por columna (`:---`, `:---:`, `---:`), formato inline y selección/búsqueda/TTS (además de `<table>` en EPUB).
+  - Soporte para **bloques HTML** (`<table>`, `<div>`, `<p>`, `<h1>`–`<h6>`, `<ul>`/`<ol>`, `<blockquote>`, `<img>`, `<hr>`) y etiquetas/entidades HTML inline dentro de `.md`, manteniendo intacto el texto literal en backticks.
+- **Pestañas y Biblioteca**:
+  - Al abrir un cómic o libro (inicio con archivo, Drag & Drop, segunda instancia, Biblioteca, Explorador o diálogos Abrir), siempre se activa su pestaña si ya estaba abierta o se abre una nueva sin reutilizar ni cerrar Biblioteca, Explorador ni otras pestañas activas.
+  - En las portadas de **Biblioteca**, añadido el botón **Abrir en el explorador** (`🗂`) antes de *Abrir ubicación* y *Eliminar*, mostrando los tres botones únicamente al situar el cursor sobre la portada.
+
+---
+
 ## 2026-12-13 — Mejoras de interfaz, navegación por teclado y persistencia de sesión del Explorador
 
 - **Explorador (diseño, navegación y sesión)**:

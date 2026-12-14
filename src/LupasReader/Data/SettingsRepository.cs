@@ -114,8 +114,16 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.ExplorerSidebarOpen), out v) && bool.TryParse(v, out b)) s.ExplorerSidebarOpen = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerBookmarksOpen), out v) && bool.TryParse(v, out b)) s.ExplorerBookmarksOpen = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerSidebarWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerSidebarWidth = Math.Max(260, d);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerBookmarksHeight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerBookmarksHeight = Math.Max(110, d);
         if (map.TryGetValue(nameof(AppSettings.ExplorerShowFileSize), out v) && bool.TryParse(v, out b)) s.ExplorerShowFileSize = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerShowFoldersInGrid), out v) && bool.TryParse(v, out b)) s.ExplorerShowFoldersInGrid = b;
+        if (map.TryGetValue(nameof(AppSettings.ExplorerIsDetailView), out v) && bool.TryParse(v, out b)) s.ExplorerIsDetailView = b;
+        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailScaleIndex), out v) && int.TryParse(v, out i)) s.ExplorerDetailScaleIndex = Math.Clamp(i, 0, 7);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerSortDescending), out v) && bool.TryParse(v, out b)) s.ExplorerSortDescending = b;
+        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColImageWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerDetailColImageWidth = Math.Clamp(d, 40, 220);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColNameWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerDetailColNameWidth = Math.Clamp(d, 140, 1200);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColSizeWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerDetailColSizeWidth = Math.Clamp(d, 70, 400);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColDateWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerDetailColDateWidth = Math.Clamp(d, 100, 400);
 
         return s;
     }
@@ -226,8 +234,16 @@ public sealed class SettingsRepository
             (nameof(AppSettings.ExplorerSidebarOpen), s.ExplorerSidebarOpen),
             (nameof(AppSettings.ExplorerBookmarksOpen), s.ExplorerBookmarksOpen),
             (nameof(AppSettings.ExplorerSidebarWidth), s.ExplorerSidebarWidth),
+            (nameof(AppSettings.ExplorerBookmarksHeight), s.ExplorerBookmarksHeight),
             (nameof(AppSettings.ExplorerShowFileSize), s.ExplorerShowFileSize),
             (nameof(AppSettings.ExplorerShowFoldersInGrid), s.ExplorerShowFoldersInGrid),
+            (nameof(AppSettings.ExplorerIsDetailView), s.ExplorerIsDetailView),
+            (nameof(AppSettings.ExplorerDetailScaleIndex), s.ExplorerDetailScaleIndex),
+            (nameof(AppSettings.ExplorerSortDescending), s.ExplorerSortDescending),
+            (nameof(AppSettings.ExplorerDetailColImageWidth), s.ExplorerDetailColImageWidth),
+            (nameof(AppSettings.ExplorerDetailColNameWidth), s.ExplorerDetailColNameWidth),
+            (nameof(AppSettings.ExplorerDetailColSizeWidth), s.ExplorerDetailColSizeWidth),
+            (nameof(AppSettings.ExplorerDetailColDateWidth), s.ExplorerDetailColDateWidth),
         };
 
         lock (_lock)

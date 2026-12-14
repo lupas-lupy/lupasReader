@@ -99,10 +99,18 @@
       <TextBlock Text="{Binding Loc[library.emptyHint]}"
                  Foreground="{DynamicResource TextMutedBrush}"
                  FontSize="16" HorizontalAlignment="Center" />
-      <Button Classes="primary-btn"
-              Command="{Binding OpenFileDialogCommand}"
-              Content="{Binding Loc[file.openEllipsis]}"
-              HorizontalAlignment="Center" />
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12">
+        <Button Classes="primary-btn"
+                Command="{Binding OpenFileDialogCommand}"
+                Content="{Binding Loc[file.openEllipsis]}" />
+        <Button Classes="secondary-btn"
+                Command="{Binding OpenExplorerTabCommand}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="🗂" />
+            <TextBlock Text="{Binding Loc[explorer.openTooltip]}" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+      </StackPanel>
     </StackPanel>
 
     <!-- GRID DE TARJETAS -->
@@ -121,9 +129,32 @@
             <Border Classes="lib-card" Margin="0,0,18,18" ToolTip.Tip="{Binding CardToolTip}"
                     Width="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardWidth}"
                     PointerPressed="Card_PointerPressed">
+              <Border.ContextMenu>
+                <ContextMenu>
+                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[explorer.ctxOpen]}"
+                            Command="{Binding OpenCommand}" />
+                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[comic.metadata]}"
+                            Command="{Binding ShowMetadataCommand}"
+                            IsVisible="{Binding HasMetadata}" />
+                  <Separator />
+                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[library.openInExplorer]}"
+                            Command="{Binding OpenInExplorerCommand}" />
+                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[library.showInFolder]}"
+                            Command="{Binding ShowInFolderCommand}" />
+                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[explorer.ctxCopyPath]}"
+                            Command="{Binding CopyPathCommand}" />
+                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[explorer.ctxBatchExport]}"
+                            Command="{Binding SendToBatchExportCommand}"
+                            IsVisible="{Binding CanSendToBatchExport}" />
+                  <Separator />
+                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[library.remove]}"
+                            Command="{Binding RemoveCommand}" />
+                </ContextMenu>
+              </Border.ContextMenu>
               <StackPanel>
                 <!-- Portada -->
-                <Border Height="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CoverHeight}"
+                <Border x:Name="CoverContainer"
+                        Height="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CoverHeight}"
                         CornerRadius="9,9,0,0" ClipToBounds="True"
                         Background="{DynamicResource BgSecondaryBrush}">
                   <Grid>
@@ -134,9 +165,23 @@
                                IsVisible="{Binding !HasCover}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
 
-                    <!-- Botones de acción en esquina -->
+                    <!-- Botones de acción en esquina (solo visibles al pasar el ratón sobre la portada) -->
                     <StackPanel Orientation="Horizontal" Spacing="4"
+                                IsVisible="{Binding #CoverContainer.IsPointerOver}"
                                 HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6">
+                      <Button Command="{Binding ShowMetadataCommand}"
+                              IsVisible="{Binding HasMetadata}"
+                              ToolTip.Tip="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[comic.metadata]}"
+                              Content="ℹ" Width="26" Height="26" Padding="0"
+                              FontSize="12" CornerRadius="5"
+                              Background="#B012121a" Foreground="#ffffff"
+                              HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+                      <Button Command="{Binding OpenInExplorerCommand}"
+                              ToolTip.Tip="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[library.openInExplorer]}"
+                              Content="🗂" Width="26" Height="26" Padding="0"
+                              FontSize="12" CornerRadius="5"
+                              Background="#B012121a" Foreground="#ffffff"
+                              HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
                       <Button Command="{Binding ShowInFolderCommand}"
                               ToolTip.Tip="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[library.showInFolder]}"
                               Content="📁" Width="26" Height="26" Padding="0"
@@ -180,5 +225,65 @@
         </ItemsControl.ItemTemplate>
       </ItemsControl>
     </ScrollViewer>
+
+    <!-- FICHA DE METADATOS (ComicInfo.xml / EPUB) -->
+    <Panel Grid.Row="0" Grid.RowSpan="2" IsVisible="{Binding Library.IsMetadataOpen}" ZIndex="46">
+      <Border Background="#66000000" PointerPressed="MetadataBackdrop_PointerPressed" />
+      <Border Width="440" MaxHeight="520"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              Padding="20"
+              CornerRadius="12"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}"
+              BorderThickness="1">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Loc[comic.metadata]}" FontWeight="Bold" FontSize="15"
+                         Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Classes="tb-icon" Command="{Binding Library.CloseMetadataCommand}" Content="✕" />
+            </Grid>
+
+            <StackPanel Spacing="6" IsVisible="{Binding Library.SelectedMetadata, Converter={x:Static ObjectConverters.IsNotNull}}">
+              <TextBlock Text="{Binding Library.SelectedMetadata.Title}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"
+                         IsVisible="{Binding Library.SelectedMetadata.Title, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              <WrapPanel Orientation="Horizontal">
+                <TextBlock Text="{Binding Library.SelectedMetadata.Series}" FontSize="13" Foreground="{DynamicResource AccentLightBrush}" Margin="0,0,8,0"
+                           IsVisible="{Binding Library.SelectedMetadata.Series, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock Text="{Binding Library.SelectedMetadata.Number, StringFormat=#\{0\}}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,8,0"
+                           IsVisible="{Binding Library.SelectedMetadata.Number, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock Text="{Binding Library.SelectedMetadata.Year}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}"
+                           IsVisible="{Binding Library.SelectedMetadata.Year, Converter={x:Static ObjectConverters.IsNotNull}}" />
+              </WrapPanel>
+
+              <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" Margin="0,4,0,0">
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding Loc[comic.metaWriter]}" FontSize="12.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,10,4"
+                           IsVisible="{Binding Library.SelectedMetadata.Writer, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Library.SelectedMetadata.Writer}" FontSize="12.5" TextWrapping="Wrap" Margin="0,0,0,4"
+                           IsVisible="{Binding Library.SelectedMetadata.Writer, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding Loc[comic.metaPenciller]}" FontSize="12.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,10,4"
+                           IsVisible="{Binding Library.SelectedMetadata.Penciller, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Library.SelectedMetadata.Penciller}" FontSize="12.5" TextWrapping="Wrap" Margin="0,0,0,4"
+                           IsVisible="{Binding Library.SelectedMetadata.Penciller, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="{Binding Loc[comic.metaPublisher]}" FontSize="12.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,10,4"
+                           IsVisible="{Binding Library.SelectedMetadata.Publisher, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Library.SelectedMetadata.Publisher}" FontSize="12.5" TextWrapping="Wrap" Margin="0,0,0,4"
+                           IsVisible="{Binding Library.SelectedMetadata.Publisher, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              </Grid>
+
+              <TextBlock Text="{Binding Library.SelectedMetadata.Summary}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"
+                         Foreground="{DynamicResource TextPrimaryBrush}"
+                         IsVisible="{Binding Library.SelectedMetadata.Summary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Panel>
   </Grid>
 </UserControl>

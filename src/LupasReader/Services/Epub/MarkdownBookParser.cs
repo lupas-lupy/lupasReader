@@ -1,4 +1,5 @@
 using System.Text;
+using System.Net;
 using System.Text.RegularExpressions;
 using LupasReader.Models;
 
@@ -136,6 +137,34 @@ public static partial class MarkdownBookParser
                 continue;
             }
 
+            // Comentarios HTML (<!-- ... -->)
+            if (trimmed.StartsWith("<!--", StringComparison.Ordinal))
+            {
+                FlushParagraph();
+                if (!trimmed.Contains("-->", StringComparison.Ordinal))
+                {
+                    i++;
+                    while (i < lines.Length && !lines[i].Contains("-->", StringComparison.Ordinal))
+                        i++;
+                }
+                i++;
+                continue;
+            }
+
+            // Bloque HTML (<tag>...</tag>, <hr>, <img ...>, <style>/<script>)
+            var htmlStart = HtmlBlockStartRegex().Match(trimmed);
+            if (htmlStart.Success)
+            {
+                string tag = htmlStart.Groups["tag"].Value.ToLowerInvariant();
+                if (IsHtmlBlockTag(tag))
+                {
+                    FlushParagraph();
+                    int nextIdx = ConsumeHtmlBlock(lines, i, tag, output, ref docTitle);
+                    i = nextIdx;
+                    continue;
+                }
+            }
+
             // Bloque de código vallado (``` o ~~~)
             if (trimmed.StartsWith("```", StringComparison.Ordinal) || trimmed.StartsWith("~~~", StringComparison.Ordinal))
             {
@@ -242,11 +271,236 @@ public static partial class MarkdownBookParser
                 continue;
             }
 
+            // Tablas Markdown (GFM): cabecera con '|' + fila separadora '|---|---|'
+            if (i + 1 < lines.Length &&
+                trimmed.Contains('|') &&
+                TryParseTableSeparator(lines[i + 1], out var alignments))
+            {
+                var headerRawCells = SplitTableCells(trimmed);
+                if (headerRawCells.Count > 0 && (headerRawCells.Count == alignments.Count || alignments.Count > 1))
+                {
+                    FlushParagraph();
+                    int colCount = Math.Max(headerRawCells.Count, alignments.Count);
+                    var tableRows = new List<EpubTableRow>();
+                    tableRows.Add(BuildTableRow(headerRawCells, alignments, colCount, isHeader: true));
+
+                    i += 2;
+                    while (i < lines.Length)
+                    {
+                        string rowTrimmed = lines[i].Trim();
+                        if (string.IsNullOrWhiteSpace(rowTrimmed) || !rowTrimmed.Contains('|'))
+                            break;
+                        if (rowTrimmed.StartsWith("```", StringComparison.Ordinal) ||
+                            rowTrimmed.StartsWith("~~~", StringComparison.Ordinal) ||
+                            AtxHeadingRegex().IsMatch(rowTrimmed) ||
+                            HrRegex().IsMatch(rowTrimmed) ||
+                            rowTrimmed.StartsWith('>'))
+                            break;
+
+                        var rowCells = SplitTableCells(rowTrimmed);
+                        tableRows.Add(BuildTableRow(rowCells, alignments, colCount, isHeader: false));
+                        i++;
+                    }
+
+                    output.Add((new EpubContentBlock(EpubBlockKind.Table, [], TableRows: tableRows), 0, null));
+                    continue;
+                }
+            }
+
             paraBuf.Add(line);
             i++;
         }
 
         FlushParagraph();
+    }
+
+    private static EpubTableRow BuildTableRow(
+        IReadOnlyList<string> rawCells,
+        IReadOnlyList<EpubTableAlignment> alignments,
+        int colCount,
+        bool isHeader)
+    {
+        var cells = new List<EpubTableCell>(colCount);
+        for (int c = 0; c < colCount; c++)
+        {
+            string cellText = c < rawCells.Count ? rawCells[c] : "";
+            var align = c < alignments.Count ? alignments[c] : EpubTableAlignment.Left;
+            cells.Add(new EpubTableCell(ParseInlines(cellText), align));
+        }
+        return new EpubTableRow(cells, isHeader);
+    }
+
+    private static bool TryParseTableSeparator(string line, out List<EpubTableAlignment> alignments)
+    {
+        alignments = new List<EpubTableAlignment>();
+        string trimmed = line.Trim();
+        if (!trimmed.Contains('-') || !trimmed.Contains('|'))
+            return false;
+
+        var raw = SplitTableCells(trimmed);
+        if (raw.Count == 0) return false;
+
+        foreach (var cell in raw)
+        {
+            string s = cell.Trim();
+            if (s.Length == 0) return false;
+
+            bool leftColon = s.StartsWith(':');
+            bool rightColon = s.EndsWith(':');
+            int start = leftColon ? 1 : 0;
+            int end = rightColon ? s.Length - 1 : s.Length;
+            if (end <= start) return false;
+
+            for (int k = start; k < end; k++)
+            {
+                if (s[k] != '-') return false;
+            }
+
+            alignments.Add((leftColon, rightColon) switch
+            {
+                (true, true) => EpubTableAlignment.Center,
+                (false, true) => EpubTableAlignment.Right,
+                _ => EpubTableAlignment.Left
+            });
+        }
+        return true;
+    }
+
+    private static List<string> SplitTableCells(string line)
+    {
+        string s = line.Trim();
+        if (s.StartsWith('|')) s = s[1..];
+        if (s.EndsWith('|') && (s.Length < 2 || s[^2] != '\\')) s = s[..^1];
+
+        var cells = new List<string>();
+        var sb = new System.Text.StringBuilder();
+        bool inCode = false;
+
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c == '\\' && i + 1 < s.Length && s[i + 1] == '|')
+            {
+                sb.Append('|');
+                i++;
+                continue;
+            }
+            if (c == '`')
+            {
+                inCode = !inCode;
+                sb.Append(c);
+                continue;
+            }
+            if (c == '|' && !inCode)
+            {
+                cells.Add(sb.ToString().Trim());
+                sb.Clear();
+                continue;
+            }
+            sb.Append(c);
+        }
+        cells.Add(sb.ToString().Trim());
+        return cells;
+    }
+
+    private static readonly HashSet<string> HtmlBlockTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "p", "div", "section", "article", "header", "footer", "aside", "main", "nav",
+        "h1", "h2", "h3", "h4", "h5", "h6", "table", "thead", "tbody", "tfoot",
+        "ul", "ol", "blockquote", "pre", "figure", "figcaption", "details", "summary",
+        "hr", "br", "img", "style", "script"
+    };
+
+    private static bool IsHtmlBlockTag(string tag) => HtmlBlockTags.Contains(tag);
+
+    private static int ConsumeHtmlBlock(
+        string[] lines,
+        int startIndex,
+        string tag,
+        List<(EpubContentBlock Block, int HeadingLevel, string? HeadingText)> output,
+        ref string? docTitle)
+    {
+        string firstTrimmed = lines[startIndex].Trim();
+
+        // <style> / <script>: descartar contenido
+        if (tag is "style" or "script")
+        {
+            string closeTag = $"</{tag}>";
+            int k = startIndex;
+            if (!firstTrimmed.Contains(closeTag, StringComparison.OrdinalIgnoreCase))
+            {
+                k++;
+                while (k < lines.Length && !lines[k].Contains(closeTag, StringComparison.OrdinalIgnoreCase))
+                    k++;
+            }
+            return Math.Min(k + 1, lines.Length);
+        }
+
+        // Etiquetas vacías en una línea (<hr>, <br>, <img ...> o autocierre />)
+        bool selfClosing = tag is "hr" or "br" or "img" || firstTrimmed.EndsWith("/>", StringComparison.Ordinal);
+        string closeMarker = $"</{tag}>";
+        var htmlBuf = new List<string> { lines[startIndex] };
+        int i = startIndex + 1;
+
+        if (!selfClosing && !firstTrimmed.Contains(closeMarker, StringComparison.OrdinalIgnoreCase))
+        {
+            int depth = 1;
+            string openPrefix = $"<{tag}";
+            while (i < lines.Length && depth > 0)
+            {
+                string cur = lines[i];
+                htmlBuf.Add(cur);
+                depth += CountTagOccurrences(cur, openPrefix) - CountTagOccurrences(cur, closeMarker);
+                i++;
+            }
+        }
+
+        string rawHtml = NormalizeHtmlVoidTags(string.Join("\n", htmlBuf));
+        string wrapped = $"<html><body>{rawHtml}</body></html>";
+        var parsedBlocks = EpubHtmlParser.Parse(wrapped, "md://html");
+        foreach (var blk in parsedBlocks)
+        {
+            int level = blk.Kind switch
+            {
+                EpubBlockKind.Heading1 => 1,
+                EpubBlockKind.Heading2 => 2,
+                EpubBlockKind.Heading3 => 3,
+                _ => 0
+            };
+            string? hText = level > 0
+                ? string.Concat(blk.Inlines.Select(s => s.Text)).Trim()
+                : null;
+            if (level == 1 && docTitle is null && !string.IsNullOrWhiteSpace(hText))
+                docTitle = hText;
+            output.Add((blk, level, hText));
+        }
+
+        return i;
+    }
+
+    private static int CountTagOccurrences(string line, string token)
+    {
+        int count = 0;
+        int idx = 0;
+        while ((idx = line.IndexOf(token, idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            int after = idx + token.Length;
+            if (token.StartsWith("</", StringComparison.Ordinal) ||
+                after >= line.Length ||
+                line[after] is ' ' or '\t' or '>' or '/')
+            {
+                count++;
+            }
+            idx = after;
+        }
+        return count;
+    }
+
+    private static string NormalizeHtmlVoidTags(string html)
+    {
+        html = HtmlVoidBrHrRegex().Replace(html, m => $"<{m.Groups[1].Value} />");
+        html = HtmlVoidImgRegex().Replace(html, m => m.Value.EndsWith("/>", StringComparison.Ordinal) ? m.Value : m.Value[..^1] + " />");
+        return html;
     }
 
     public static List<EpubInlineSpan> ParseInlines(string text)
@@ -257,31 +511,104 @@ public static partial class MarkdownBookParser
         foreach (Match m in InlineTokenRegex().Matches(text))
         {
             if (m.Index > pos)
-                result.Add(new EpubInlineSpan(text[pos..m.Index]));
+                AppendHtmlInlineSegment(result, text[pos..m.Index], bold: false, italic: false, underline: false);
 
             if (m.Groups["code"].Success)
                 result.Add(new EpubInlineSpan(m.Groups["code"].Value, Code: true));
             else if (m.Groups["bi"].Success)
-                result.Add(new EpubInlineSpan(m.Groups["bi"].Value, Bold: true, Italic: true));
+                AppendHtmlInlineSegment(result, m.Groups["bi"].Value, bold: true, italic: true, underline: false);
             else if (m.Groups["bold"].Success)
-                result.Add(new EpubInlineSpan(m.Groups["bold"].Value, Bold: true));
+                AppendHtmlInlineSegment(result, m.Groups["bold"].Value, bold: true, italic: false, underline: false);
             else if (m.Groups["bold2"].Success)
-                result.Add(new EpubInlineSpan(m.Groups["bold2"].Value, Bold: true));
+                AppendHtmlInlineSegment(result, m.Groups["bold2"].Value, bold: true, italic: false, underline: false);
             else if (m.Groups["italic"].Success)
-                result.Add(new EpubInlineSpan(m.Groups["italic"].Value, Italic: true));
+                AppendHtmlInlineSegment(result, m.Groups["italic"].Value, bold: false, italic: true, underline: false);
             else if (m.Groups["italic2"].Success)
-                result.Add(new EpubInlineSpan(m.Groups["italic2"].Value, Italic: true));
+                AppendHtmlInlineSegment(result, m.Groups["italic2"].Value, bold: false, italic: true, underline: false);
             else if (m.Groups["link"].Success)
-                result.Add(new EpubInlineSpan(m.Groups["link"].Value, Underline: true));
+                AppendHtmlInlineSegment(result, m.Groups["link"].Value, bold: false, italic: false, underline: true);
 
             pos = m.Index + m.Length;
         }
 
         if (pos < text.Length)
-            result.Add(new EpubInlineSpan(text[pos..]));
+            AppendHtmlInlineSegment(result, text[pos..], bold: false, italic: false, underline: false);
 
-        return result.Count == 0 ? [new EpubInlineSpan(text)] : result;
+        return result.Count == 0 ? [new EpubInlineSpan(DecodeEntitiesIfAny(text))] : result;
     }
+
+    private static void AppendHtmlInlineSegment(
+        List<EpubInlineSpan> output,
+        string segment,
+        bool bold,
+        bool italic,
+        bool underline)
+    {
+        if (string.IsNullOrEmpty(segment)) return;
+
+        if (!segment.Contains('<'))
+        {
+            string decoded = DecodeEntitiesIfAny(segment);
+            if (!string.IsNullOrEmpty(decoded))
+                output.Add(new EpubInlineSpan(decoded, Bold: bold, Italic: italic, Underline: underline));
+            return;
+        }
+
+        int pos = 0;
+        bool b = bold;
+        bool it = italic;
+        bool u = underline;
+        bool c = false;
+
+        foreach (Match m in InlineHtmlTagRegex().Matches(segment))
+        {
+            if (m.Index > pos)
+            {
+                string plain = DecodeEntitiesIfAny(segment[pos..m.Index]);
+                if (!string.IsNullOrEmpty(plain))
+                    output.Add(new EpubInlineSpan(plain, Bold: b, Italic: it, Code: c, Underline: u));
+            }
+
+            bool isClosing = m.Groups["close"].Success;
+            string tag = m.Groups["tag"].Value.ToLowerInvariant();
+            switch (tag)
+            {
+                case "b":
+                case "strong":
+                    b = !isClosing || bold;
+                    break;
+                case "i":
+                case "em":
+                    it = !isClosing || italic;
+                    break;
+                case "u":
+                case "ins":
+                    u = !isClosing || underline;
+                    break;
+                case "code":
+                    c = !isClosing;
+                    break;
+                case "a":
+                    u = !isClosing || underline;
+                    break;
+                case "br":
+                    output.Add(new EpubInlineSpan("\n", Bold: b, Italic: it, Code: c, Underline: u));
+                    break;
+            }
+
+            pos = m.Index + m.Length;
+        }
+
+        if (pos < segment.Length)
+        {
+            string tail = DecodeEntitiesIfAny(segment[pos..]);
+            if (!string.IsNullOrEmpty(tail))
+                output.Add(new EpubInlineSpan(tail, Bold: b, Italic: it, Code: c, Underline: u));
+        }
+    }
+
+    private static string DecodeEntitiesIfAny(string s)
+        => s.Contains('&') ? WebUtility.HtmlDecode(s) : s;
 
     private static string StripInlineMarkers(string text)
         => string.Concat(ParseInlines(text).Select(s => s.Text)).Trim();
@@ -325,4 +652,16 @@ public static partial class MarkdownBookParser
 
     [GeneratedRegex(@"`(?<code>[^`]+)`|\*\*\*(?<bi>[^*]+)\*\*\*|\*\*(?<bold>[^*]+)\*\*|__(?<bold2>[^_]+)__|\*(?<italic>[^*]+)\*|_(?<italic2>[^_]+)_|\[(?<link>[^\]]+)\]\([^)]+\)")]
     private static partial Regex InlineTokenRegex();
+
+    [GeneratedRegex(@"^<(?<tag>[a-zA-Z][a-zA-Z0-9]*)(?:\s|>|/>|$)")]
+    private static partial Regex HtmlBlockStartRegex();
+
+    [GeneratedRegex(@"<(br|hr)\s*/?>", RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlVoidBrHrRegex();
+
+    [GeneratedRegex(@"<img\b[^>]*?>", RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlVoidImgRegex();
+
+    [GeneratedRegex(@"<(?<close>/)?(?<tag>[a-zA-Z][a-zA-Z0-9]*)(?:\s[^>]*)?>")]
+    private static partial Regex InlineHtmlTagRegex();
 }

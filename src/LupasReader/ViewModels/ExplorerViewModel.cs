@@ -213,12 +213,22 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private int _filterIndex;
     [ObservableProperty] private int _sortIndex;
     [ObservableProperty] private string _searchQuery = "";
+    public static readonly double[] DetailScaleSteps = [0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0];
+
     [ObservableProperty] private int _cardScaleIndex;
+    [ObservableProperty] private int _detailScaleIndex = 1;
     [ObservableProperty] private bool _isSidebarOpen = true;
     [ObservableProperty] private double _sidebarWidth = 280;
+    [ObservableProperty] private double _bookmarksHeight = 260;
     [ObservableProperty] private bool _isBookmarksPanelOpen = true;
     [ObservableProperty] private bool _showFileSize = true;
     [ObservableProperty] private bool _showFoldersInGrid = true;
+    [ObservableProperty] private bool _isDetailView;
+    [ObservableProperty] private bool _sortDescending;
+    [ObservableProperty] private double _detailColImageWidth = 64;
+    [ObservableProperty] private double _detailColNameWidth = 420;
+    [ObservableProperty] private double _detailColSizeWidth = 110;
+    [ObservableProperty] private double _detailColDateWidth = 160;
     [ObservableProperty] private bool _isBatchExportBusy;
     [ObservableProperty] private bool _isCurrentFolderBookmarked;
     [ObservableProperty] private string _statusText = "";
@@ -251,6 +261,16 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     public double CardWidth => Math.Round(178.0 * CardScale);
     public double CoverHeight => Math.Round(238.0 * CardScale);
     public double CardTitleFontSize => Math.Round(13.0 * Math.Clamp(CardScale, 0.9, 1.25), 1);
+    public double DetailScale => DetailScaleSteps[Math.Clamp(DetailScaleIndex, 0, DetailScaleSteps.Length - 1)];
+    public double DetailRowHeight => Math.Round(48.0 * DetailScale);
+    public double DetailThumbSize => Math.Round(36.0 * DetailScale);
+    public double DetailFolderIconFontSize => Math.Round(22.0 * DetailScale);
+    public bool ShowDetailFolderCovers => DetailScaleIndex >= 4;
+    public double EffectiveDetailColImageWidth => Math.Max(DetailColImageWidth, DetailThumbSize + 16);
+
+    public string SortNameIndicator => SortIndex == 0 ? (SortDescending ? " ▼" : " ▲") : "";
+    public string SortDateIndicator => SortIndex == 1 ? (SortDescending ? " ▼" : " ▲") : "";
+    public string SortSizeIndicator => SortIndex == 2 ? (SortDescending ? " ▼" : " ▲") : "";
 
     public bool CanGoBack => _backStack.Count > 0;
     public bool CanGoForward => _forwardStack.Count > 0;
@@ -287,11 +307,19 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         _filterIndex = Math.Clamp(_settings.ExplorerFilterIndex, 0, 4);
         _sortIndex = Math.Clamp(_settings.ExplorerSortIndex, 0, 2);
         _cardScaleIndex = Math.Clamp(_settings.ExplorerCardScaleIndex, 0, LibraryViewModel.ScaleSteps.Length - 1);
+        _detailScaleIndex = Math.Clamp(_settings.ExplorerDetailScaleIndex, 0, DetailScaleSteps.Length - 1);
         _isSidebarOpen = _settings.ExplorerSidebarOpen;
         _isBookmarksPanelOpen = _settings.ExplorerBookmarksOpen;
         _sidebarWidth = Math.Max(260, _settings.ExplorerSidebarWidth);
+        _bookmarksHeight = Math.Max(110, _settings.ExplorerBookmarksHeight);
         _showFileSize = _settings.ExplorerShowFileSize;
         _showFoldersInGrid = _settings.ExplorerShowFoldersInGrid;
+        _isDetailView = _settings.ExplorerIsDetailView;
+        _sortDescending = _settings.ExplorerSortDescending;
+        _detailColImageWidth = Math.Clamp(_settings.ExplorerDetailColImageWidth, 40, 220);
+        _detailColNameWidth = Math.Clamp(_settings.ExplorerDetailColNameWidth, 140, 1200);
+        _detailColSizeWidth = Math.Clamp(_settings.ExplorerDetailColSizeWidth, 70, 400);
+        _detailColDateWidth = Math.Clamp(_settings.ExplorerDetailColDateWidth, 100, 400);
 
         LoadDriveLastPaths();
         RefreshDrives();
@@ -432,7 +460,23 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         int clamped = Math.Clamp(value, 0, 2);
         _settings.ExplorerSortIndex = clamped;
         _settingsRepo.Set(nameof(AppSettings.ExplorerSortIndex), clamped);
+        NotifySortIndicators();
         ApplyFileFilterAndSort();
+    }
+
+    partial void OnSortDescendingChanged(bool value)
+    {
+        _settings.ExplorerSortDescending = value;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerSortDescending), value);
+        NotifySortIndicators();
+        ApplyFileFilterAndSort();
+    }
+
+    private void NotifySortIndicators()
+    {
+        OnPropertyChanged(nameof(SortNameIndicator));
+        OnPropertyChanged(nameof(SortDateIndicator));
+        OnPropertyChanged(nameof(SortSizeIndicator));
     }
 
     partial void OnSearchQueryChanged(string value)
@@ -452,6 +496,42 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         _settingsRepo.Set(nameof(AppSettings.ExplorerCardScaleIndex), clamped);
     }
 
+    partial void OnDetailScaleIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(DetailScale));
+        OnPropertyChanged(nameof(DetailRowHeight));
+        OnPropertyChanged(nameof(DetailThumbSize));
+        OnPropertyChanged(nameof(DetailFolderIconFontSize));
+        OnPropertyChanged(nameof(ShowDetailFolderCovers));
+        OnPropertyChanged(nameof(EffectiveDetailColImageWidth));
+        int clamped = Math.Clamp(value, 0, DetailScaleSteps.Length - 1);
+        _settings.ExplorerDetailScaleIndex = clamped;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerDetailScaleIndex), clamped);
+    }
+
+    partial void OnDetailColImageWidthChanged(double value)
+    {
+        OnPropertyChanged(nameof(EffectiveDetailColImageWidth));
+    }
+
+    partial void OnIsDetailViewChanged(bool value)
+    {
+        _settings.ExplorerIsDetailView = value;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerIsDetailView), value);
+    }
+
+    public void SaveDetailColumnWidths()
+    {
+        _settings.ExplorerDetailColImageWidth = DetailColImageWidth;
+        _settings.ExplorerDetailColNameWidth = DetailColNameWidth;
+        _settings.ExplorerDetailColSizeWidth = DetailColSizeWidth;
+        _settings.ExplorerDetailColDateWidth = DetailColDateWidth;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerDetailColImageWidth), DetailColImageWidth);
+        _settingsRepo.Set(nameof(AppSettings.ExplorerDetailColNameWidth), DetailColNameWidth);
+        _settingsRepo.Set(nameof(AppSettings.ExplorerDetailColSizeWidth), DetailColSizeWidth);
+        _settingsRepo.Set(nameof(AppSettings.ExplorerDetailColDateWidth), DetailColDateWidth);
+    }
+
     partial void OnIsSidebarOpenChanged(bool value)
     {
         _settings.ExplorerSidebarOpen = value;
@@ -469,6 +549,13 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         double clamped = Math.Max(260, value);
         _settings.ExplorerSidebarWidth = clamped;
         _settingsRepo.Set(nameof(AppSettings.ExplorerSidebarWidth), clamped);
+    }
+
+    partial void OnBookmarksHeightChanged(double value)
+    {
+        double clamped = Math.Max(110, value);
+        _settings.ExplorerBookmarksHeight = clamped;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerBookmarksHeight), clamped);
     }
 
     partial void OnShowFileSizeChanged(bool value)
@@ -522,6 +609,25 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     private void ToggleSidebar() => IsSidebarOpen = !IsSidebarOpen;
 
     [RelayCommand]
+    private void ToggleViewMode() => IsDetailView = !IsDetailView;
+
+    [RelayCommand]
+    private void SortByColumn(string? columnIndexStr)
+    {
+        if (!int.TryParse(columnIndexStr, out int colIdx)) return;
+        colIdx = Math.Clamp(colIdx, 0, 2);
+        if (SortIndex == colIdx)
+        {
+            SortDescending = !SortDescending;
+        }
+        else
+        {
+            SortIndex = colIdx;
+            SortDescending = colIdx != 0;
+        }
+    }
+
+    [RelayCommand]
     private void OpenSettings() => SettingsRequested?.Invoke();
 
     [RelayCommand]
@@ -529,9 +635,19 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     public void StepCardScale(int delta)
     {
-        int next = Math.Clamp(CardScaleIndex + delta, 0, LibraryViewModel.ScaleSteps.Length - 1);
-        if (next != CardScaleIndex)
-            CardScaleIndex = next;
+        int step = delta > 0 ? 1 : -1;
+        if (IsDetailView)
+        {
+            int next = Math.Clamp(DetailScaleIndex + step, 0, DetailScaleSteps.Length - 1);
+            if (next != DetailScaleIndex)
+                DetailScaleIndex = next;
+        }
+        else
+        {
+            int next = Math.Clamp(CardScaleIndex + step, 0, LibraryViewModel.ScaleSteps.Length - 1);
+            if (next != CardScaleIndex)
+                CardScaleIndex = next;
+        }
     }
 
     public bool RestoreSessionFolder(string? targetDir)
@@ -755,10 +871,13 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             query = query.Where(f => f.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
         }
 
-        query = SortIndex switch
+        query = (SortIndex, SortDescending) switch
         {
-            1 => query.OrderByDescending(f => f.ModifiedUtc).ThenBy(f => f.Name, NaturalSortComparer.Instance),
-            2 => query.OrderByDescending(f => f.FileSize).ThenBy(f => f.Name, NaturalSortComparer.Instance),
+            (1, false) => query.OrderBy(f => f.ModifiedUtc).ThenBy(f => f.Name, NaturalSortComparer.Instance),
+            (1, true) => query.OrderByDescending(f => f.ModifiedUtc).ThenBy(f => f.Name, NaturalSortComparer.Instance),
+            (2, false) => query.OrderBy(f => f.FileSize).ThenBy(f => f.Name, NaturalSortComparer.Instance),
+            (2, true) => query.OrderByDescending(f => f.FileSize).ThenBy(f => f.Name, NaturalSortComparer.Instance),
+            (0, true) => query.OrderByDescending(f => f.Name, NaturalSortComparer.Instance),
             _ => query.OrderBy(f => f.Name, NaturalSortComparer.Instance)
         };
 
@@ -1251,7 +1370,13 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private void ToggleBookmarksPanel() => IsBookmarksPanelOpen = !IsBookmarksPanelOpen;
+    private void ToggleBookmarksPanel()
+    {
+        bool next = !IsBookmarksPanelOpen;
+        IsBookmarksPanelOpen = next;
+        if (next && !IsSidebarOpen)
+            IsSidebarOpen = true;
+    }
 
     [RelayCommand]
     private void OpenBookmarkCurrentDialog()

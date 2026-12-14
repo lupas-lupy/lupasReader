@@ -6,7 +6,7 @@
 
 **LupasReader** es un lector de cómics, manga y libros electrónicos (eBooks) para escritorio, multiplataforma (**Windows**, **macOS** y **Linux**), rápido, ligero y desarrollado de forma nativa en **.NET 8** y **Avalonia UI**.
 
-Ofrece una biblioteca local persistente en SQLite, gestión de múltiples pestañas mixtas (cómics y eBooks abiertos simultáneamente), un visor de cómics con filtros de imagen en tiempo real, lupa, Webtoon y exportación a CBZ, y un lector nativo de EPUB con soporte de paginación, justificado completo de columna y tipografías personalizadas.
+Ofrece una biblioteca local persistente en SQLite, gestión de múltiples pestañas mixtas (cómics y eBooks abiertos simultáneamente), un visor de cómics con filtros de imagen en tiempo real, lupa, Webtoon y exportación a CBZ, y un lector nativo de EPUB/FB2/MD con soporte de paginación, justificado completo de columna y tipografías personalizadas.
 
 Web Oficial: http://reader.lupasfreeware.org
 
@@ -34,7 +34,7 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 | **PDF** | Documentos PDF renderizados página a página mediante `PDFtoImage`. |
 | **EPUB** | Libros electrónicos **EPUB 2 y EPUB 3** con lector nativo. Si el EPUB es de solo imágenes (cómic/manga), se detecta automáticamente y se abre en el visor de cómics. |
 | **FB2 / FB2.ZIP** | Libros electrónicos FictionBook 2 (sin comprimir o en `.fb2.zip`) con metadatos, portada, capítulos, estilos e ilustraciones embebidas. |
-| **Markdown (MD)** | Documentos `.md` / `.markdown` con división automática por capítulos, índice, estilos de texto, listas, citas e imágenes locales. |
+| **Markdown (MD)** | Documentos `.md` / `.markdown` con división automática por capítulos, índice, estilos de texto, listas, citas, tablas GFM, bloques/etiquetas HTML e imágenes locales. |
 | **TXT** | Archivos de texto plano con detección automática de capítulos/partes y divisores. |
 | **Carpetas de imágenes** | Lectura directa de directorios locales con imágenes, incluyendo soporte para `ComicInfo.xml`. |
 
@@ -45,9 +45,9 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 ## Funcionalidades principales
 
 ### Biblioteca local y pestañas múltiples
-- **Base de datos local (SQLite)**: almacena tu colección con portadas cacheadas, barra de progreso por obra, último acceso, búsqueda en tiempo real y ordenación (recientes, nombre o progreso).
-- **Acceso rápido**: tooltip con la ruta completa de cada obra, botón para abrir la carpeta contenedora y eliminación individual o limpieza de registros.
-- **Pestañas mixtas y sesión persistente**: abre varios cómics, eBooks y la pestaña del Explorador a la vez en pestañas independientes; al cerrar y volver a abrir LupasReader se restaura la sesión anterior (incluyendo la carpeta del Explorador, o *Descargas* con aviso si ya no es accesible).
+- **Base de datos local (SQLite)**: almacena tu colección con portadas cacheadas (decodificadas en segundo plano), barra de progreso por obra, último acceso, búsqueda en tiempo real y ordenación (recientes, nombre o progreso).
+- **Acceso rápido en portada (al pasar el cursor)**: tooltip con la ruta completa de cada obra y botones flotantes sobre la portada para ver la ficha de metadatos (`ℹ`, en cómics y eBooks con información), **abrir su carpeta en el Explorador (`🗂`)**, abrir la ubicación en el sistema (`📁`) o eliminar de la biblioteca (`✕`).
+- **Pestañas mixtas, carga diferida y sesión persistente**: abre varios cómics, eBooks y la pestaña del Explorador a la vez en pestañas independientes sin reutilizar ni cerrar pestañas activas (ni Biblioteca ni Explorador); al iniciar se prioriza la última pestaña activa (o el archivo abierto por CLI/Drag & Drop) y las demás pestañas se cargan bajo demanda al seleccionarlas.
 - **Explorador de archivos integrado (`L`)**: pestaña dedicada con panel lateral izquierdo unificado y redimensionable (carpetas arriba con `<Subir un nivel>`, selección y menú contextual *Marcar carpeta*; accesos rápidos y marcadores debajo, colapsable con `T`), barra de herramientas sobre la vista derecha (unidades, historial `Alt+←`/`→`/`↑`, `F5`, botones laterales del ratón, ruta en migas de pan clicables o editable, 5 filtros de extensión, buscador por nombre, 4 tamaños con `Ctrl + Rueda`, opción *"Mostrar tamaño"* y acceso a *Ajustes*), vista de directorios grandes filtrable cuando no hay archivos, navegación completa por teclado (flechas, `Shift`, `RePág`/`AvPág`, `Inicio`/`Fin`, `Enter`, tecla Menú `Apps`), carga en segundo plano de portadas cacheadas en SQLite y selección múltiple con menú contextual (*Abrir*, *Añadir a biblioteca*, *Enviar a conversión por lotes*, *Copiar ruta*, *Propiedades*).
 - **Mantenimiento en *Ajustes → Otros***: consulta el tamaño de la base de datos en disco, compacta la base de datos (`VACUUM`) y vacía todas las miniaturas y portadas cacheadas (librería y explorador) con compactación automática.
 
@@ -75,14 +75,15 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
   - **Modo paginado**, con cálculo exacto de altura por página sin cortes de línea, paso de página opcional pulsando en los laterales izquierdo/derecho (activable/desactivable desde la barra superior), selección de texto arrastrando con el ratón y copia al portapapeles con `Ctrl+C` / `Ctrl+Insert`.
 - **Marcadores, subrayados y notas**:
   - **Marcadores de página** (`Ctrl+D`) y acceso rápido desde la pestaña lateral *Marcadores y Notas*.
-  - **Subrayado multicolor** (amarillo, verde, azul, rosa y rojo claro) y **notas sobre el texto** desde la barra flotante de selección, con botón en la barra superior para **mostrar u ocultar subrayados y notas** al instante.
+  - **Subrayado multicolor** (amarillo, verde, azul, rosa y rojo claro) y **notas sobre el texto** desde la barra flotante de selección, con botón en la barra superior para **mostrar u ocultar subrayados y notas** al instante, además de botón de **ficha de metadatos (`ℹ`)** cuando el libro contiene información editorial.
 - **Búsqueda y traducción**:
   - **Búsqueda en todo el libro** (`Ctrl+F`) con contador de coincidencias, navegación anterior/siguiente y opción de coincidencia de mayúsculas/minúsculas.
   - **Traducción rápida en menú contextual**: clic derecho sobre cualquier selección para copiar o **traducir** en el navegador del sistema con **Google Translate**, **DeepL** o **Bing Translator**.
-- **Lectura en voz alta (TTS en Windows)**:
-  - **Reproductor flotante movible** con controles de párrafo anterior/siguiente, reproducir/pausar y detener, inicio desde el texto seleccionado y pausa automática al pasar de página manualmente.
-  - **Soporte completo de voces de Windows**: compatible con voces modernas **OneCore** y **SAPI5** clásicas (sin duplicados), agrupadas y filtrables por idioma.
-  - **Panel de configuración de voz**: selección de **idioma**, **voz**, **dispositivo de salida de audio**, **velocidad**, **tono (*pitch*)**, **volumen**, **pausa entre párrafos** (`0–1000 ms`), **temporizador de apagado** (15, 30, 60, 90, 120, 180, 240 min o fin del capítulo actual), resaltado del párrafo activo, avance automático de capítulo y seguimiento automático en modo scroll.
+- **Lectura en voz alta (TTS: Sistema Windows + Piper / `sherpa-onnx` offline)**:
+  - **Reproductor flotante movible** con controles de párrafo anterior/siguiente, reproducir/pausar, detener e inicio desde el texto seleccionado. La lectura continúa sin pausarse al cambiar de página o capítulo (y oculta el resaltado si el párrafo activo no está en la página visible).
+  - **Motor dual (Sistema + Neuronal offline)**: compatible con voces de Windows (**OneCore** y **SAPI5** clásicas) y con voces neuronales offline multiplataforma (**Piper / `sherpa-onnx`** reproducidas vía **OpenAL Soft**). Las voces Piper se detectan automáticamente en `voices\<idioma>\<voz>\` (junto al ejecutable o en `%AppData%\LupasReader\voices\`) y se preparan en su primer uso junto con `espeak-ng-data`. Incluye el script `downloadVoices.bat` para descargar voces (`es_ES`, `es_MX`, `es_AR`, `en_US`, `en_GB`, `it_IT`, `fr_FR`, `pt_BR`, `ca_ES`, `-all`, `-q x_low|low|medium|high`) y `espeak-ng-data` (`-espeak`).
+  - **Panel de configuración de voz**: selección de **idioma**, **voz** (con distintivo `Piper` / `Sistema`, botón de recargar `↻` y acceso rápido a la carpeta `voices`), **dispositivo de salida de audio**, **velocidad**, **tono (*pitch*, en voces del sistema)**, **volumen**, **pausa entre párrafos** (`0–1000 ms`), **temporizador de apagado** (15, 30, 60, 90, 120, 180, 240 min o fin del capítulo actual), resaltado del párrafo activo, avance automático de capítulo y seguimiento automático en modo scroll.
+  - **Exportación de audio (Capítulo y Libro)**: botón de guardar en el reproductor TTS para exportar el capítulo actual o un rango/libro completo (en archivos separados o unido en un solo archivo) a **MP3** (`64`–`320 kbps`, con metadatos ID3 y portada) o **WAV PCM**, usando `ffmpeg` (embebido en Windows) y ventana modal de progreso.
 - **Justificado real de columna completa**: alinea todos los párrafos al mismo ancho horizontal manteniendo la última línea alineada a la izquierda (o justificada cuando el párrafo continúa en la página siguiente).
 - **Personalización completa** (desde el botón `Aa`, la barra superior y *Ajustes → eBook*):
   - **Temas**: *Oscuro*, *Claro*, *Sepia* y *Personalizado* (con selector de color completo para fondo y texto).
@@ -94,7 +95,7 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 
 ### Ajustes e interfaz inmersiva
 - **Ventana de Ajustes organizada por pestañas**: *Apariencia*, *Cómic* (con submenú vertical: *Lectura*, *Precarga*, *Efectos*, *Lupa*), *eBook* (con submenú vertical: *Lectura*, *Página*) y *Otros*.
-- **Experiencia de uso**: barra de título personalizada, tema claro/oscuro, filtro nocturno global, pantalla completa (`F11`) con aparición automática de las barras superior e inferior al acercar el ratón, ocultación de barras en ventana (`H`), **Drag & Drop** de archivos o carpetas y apertura directa desde línea de comandos.
+- **Experiencia de uso**: barra de título personalizada dinámica según la vista activa (*Biblioteca*, ruta del *Explorador*, título de *Cómic* o *Libro [Capítulo]*), tema claro/oscuro, filtro nocturno global, pantalla completa (`F11`) con aparición automática de las barras superior e inferior al acercar el ratón, ocultación de barras en ventana (`H`), **Drag & Drop** de archivos o carpetas y apertura directa desde línea de comandos.
 
 ---
 
@@ -111,6 +112,9 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 | **Motor EPUB nativo** | Análisis y renderizado propio de EPUB 2 / EPUB 3 con `System.IO.Compression` y `System.Xml.Linq`. |
 | **Microsoft.Data.Sqlite 8.0.11** | Persistencia de la biblioteca, progreso de lectura, sesión y caché de miniaturas. |
 | **Microsoft.Extensions.DependencyInjection 8.0.1** | Contenedor de inyección de dependencias. |
+| **sherpa-onnx (`org.k2fsa.sherpa.onnx` 1.12.x)** | Síntesis de voz neuronal offline (modelos Piper/VITS) multiplataforma. |
+| **Silk.NET.OpenAL + OpenAL Soft** | Reproducción de audio PCM multiplataforma para el motor TTS neuronal. |
+| **FFmpeg** | Codificación a MP3 con metadatos ID3/portada y unión de capítulos en exportación de audio. |
 | **xUnit** | Suite de pruebas unitarias. |
 
 ---

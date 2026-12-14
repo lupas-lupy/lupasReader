@@ -31,4 +31,10 @@ public partial class LibraryView : UserControl
             card.OpenCommand.Execute(null);
         }
     }
+
+    private void MetadataBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is MainWindowViewModel vm)
+            vm.Library.CloseMetadataCommand.Execute(null);
+    }
 }
