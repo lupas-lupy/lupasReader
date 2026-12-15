@@ -2,11 +2,12 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:LupasReader.ViewModels"
              xmlns:epub="using:LupasReader.Services.Epub"
+             xmlns:ocr="using:LupasReader.Services.Ocr"
              xmlns:ctrl="using:LupasReader.Controls"
              x:Class="LupasReader.Views.SettingsDrawerView"
              x:DataType="vm:SettingsViewModel">
 
-  <Border Width="660" MaxWidth="700" Height="635" MaxHeight="720"
+  <Border Width="720" MaxWidth="760" Height="635" MaxHeight="720"
           Background="{DynamicResource BgPanelBrush}"
           BorderBrush="{DynamicResource BorderSubtleBrush}"
           BorderThickness="1"
@@ -50,6 +51,10 @@
                   IsVisible="{Binding IsFileAssocSupported}"
                   Height="32" Padding="12,0"
                   Content="{Binding Loc[settings.tabSystem]}" />
+          <Button Command="{Binding SelectTabCommand}" CommandParameter="7"
+                  Classes="tb-icon" Classes.active="{Binding IsPluginsTabSelected}"
+                  Height="32" Padding="12,0"
+                  Content="{Binding Loc[settings.tabPlugins]}" />
           <Button Command="{Binding SelectTabCommand}" CommandParameter="4"
                   Classes="tb-icon" Classes.active="{Binding IsInterfaceTabSelected}"
                   Height="32" Padding="12,0"
@@ -702,6 +707,185 @@
             <TextBlock Text="{Binding FileAssocStatusMessage}" FontSize="11" TextWrapping="WrapWithOverflow"
                        Foreground="{DynamicResource AccentLightBrush}"
                        IsVisible="{Binding FileAssocStatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          </StackPanel>
+
+          <!-- PESTAÑA 7: PLUGINS -->
+          <StackPanel IsVisible="{Binding IsPluginsTabSelected}" Spacing="12">
+            <TextBlock Text="{Binding Loc[plugins.sectionTitle]}" FontWeight="Bold"
+                       Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,2" />
+
+            <!-- 1. Fuentes Externas -->
+            <Border Background="{DynamicResource BgSecondaryBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                    BorderThickness="1" CornerRadius="8" Padding="12">
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[plugins.fontsTitle]}" FontSize="13.5" FontWeight="SemiBold"
+                             Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding ExternalFontsCountText}" FontSize="12"
+                             Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+                </Grid>
+                <TextBlock Text="{Binding Loc[plugins.pathLabel]}" FontSize="11.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBox Text="{Binding ExternalFontsPath}" IsReadOnly="True" FontSize="11.5" />
+                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2,0,0">
+                  <Button Classes="secondary-btn" Command="{Binding OpenExternalFontsFolderCommand}"
+                          Content="{Binding Loc[plugins.openFolder]}" Padding="10,5" FontSize="12" />
+                  <Button Classes="secondary-btn" Command="{Binding RefreshExternalFontsCommand}"
+                          Content="{Binding Loc[plugins.refresh]}" Padding="10,5" FontSize="12" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- 2. Exportar MP3 (FFmpeg) -->
+            <Border Background="{DynamicResource BgSecondaryBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                    BorderThickness="1" CornerRadius="8" Padding="12">
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[plugins.ffmpegTitle]}" FontSize="13.5" FontWeight="SemiBold"
+                             Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding FfmpegStatusText}" FontSize="12"
+                             Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+                </Grid>
+                <TextBlock Text="{Binding Loc[plugins.ffmpegPathLabel]}" FontSize="11.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBox Text="{Binding FfmpegExternalPath}" IsReadOnly="True" FontSize="11.5" />
+                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2,0,0">
+                  <Button Classes="primary-btn" Command="{Binding DownloadFfmpegCommand}"
+                          IsVisible="{Binding CanDownloadFfmpeg}"
+                          Content="{Binding Loc[plugins.downloadFfmpeg]}" Padding="10,5" FontSize="12" />
+                  <Button Classes="secondary-btn" Command="{Binding OpenFfmpegFolderCommand}"
+                          Content="{Binding Loc[plugins.openFolder]}" Padding="10,5" FontSize="12" />
+                  <Button Classes="secondary-btn" Command="{Binding OpenFfmpegDownloadUrlCommand}"
+                          Content="{Binding Loc[plugins.downloadPage]}" Padding="10,5" FontSize="12" />
+                </StackPanel>
+                <TextBlock Text="{Binding FfmpegDownloadStatus}" FontSize="11.5" TextWrapping="Wrap"
+                           Foreground="{DynamicResource AccentLightBrush}"
+                           IsVisible="{Binding FfmpegDownloadStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              </StackPanel>
+            </Border>
+
+            <!-- 3. Diccionarios -->
+            <Border Background="{DynamicResource BgSecondaryBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                    BorderThickness="1" CornerRadius="8" Padding="12">
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[plugins.dictsTitle]}" FontSize="13.5" FontWeight="SemiBold"
+                             Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding DictionariesCountText}" FontSize="12"
+                             Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+                </Grid>
+                <TextBlock Text="{Binding Loc[plugins.pathLabel]}" FontSize="11.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBox Text="{Binding DictionariesPath}" IsReadOnly="True" FontSize="11.5" />
+                <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
+                  <Button Classes="primary-btn" Command="{Binding DownloadAllDictionariesCommand}"
+                          IsEnabled="{Binding !IsDownloadingDictionaries}"
+                          Content="{Binding Loc[plugins.downloadAllDicts]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                  <Button Classes="secondary-btn" Command="{Binding DownloadFreeDictCommand}"
+                          IsEnabled="{Binding !IsDownloadingDictionaries}"
+                          Content="FreeDict EN↔ES" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                  <Button Classes="secondary-btn" Command="{Binding DownloadWikDictCommand}"
+                          IsEnabled="{Binding !IsDownloadingDictionaries}"
+                          Content="WikDict EN↔ES" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                  <Button Classes="secondary-btn" Command="{Binding OpenDictionariesFolderCommand}"
+                          Content="{Binding Loc[plugins.openFolder]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                </WrapPanel>
+                <WrapPanel Orientation="Horizontal">
+                  <TextBlock Text="{Binding Loc[plugins.moreLinks]}" FontSize="11.5"
+                             Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                  <Button Classes="secondary-btn" Command="{Binding OpenFreeDictUrlCommand}"
+                          Content="FreeDict" Padding="8,3" FontSize="11" Margin="0,0,6,0" />
+                  <Button Classes="secondary-btn" Command="{Binding OpenWikDictUrlCommand}"
+                          Content="WikDict" Padding="8,3" FontSize="11" Margin="0,0,6,0" />
+                  <Button Classes="secondary-btn" Command="{Binding OpenWiktionaryUrlCommand}"
+                          Content="Wiktionary" Padding="8,3" FontSize="11" />
+                </WrapPanel>
+                <TextBlock Text="{Binding DictionariesDownloadStatus}" FontSize="11.5" TextWrapping="Wrap"
+                           Foreground="{DynamicResource AccentLightBrush}"
+                           IsVisible="{Binding DictionariesDownloadStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              </StackPanel>
+            </Border>
+
+            <!-- 4. Voces -->
+            <Border Background="{DynamicResource BgSecondaryBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                    BorderThickness="1" CornerRadius="8" Padding="12">
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[plugins.voicesTitle]}" FontSize="13.5" FontWeight="SemiBold"
+                             Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding VoicesCountText}" FontSize="12"
+                             Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+                </Grid>
+                <TextBlock Text="{Binding Loc[plugins.pathLabel]}" FontSize="11.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBox Text="{Binding VoicesPath}" IsReadOnly="True" FontSize="11.5" />
+                <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
+                  <Button Classes="primary-btn" Command="{Binding DownloadSpanishVoiceCommand}"
+                          IsEnabled="{Binding !IsDownloadingVoices}"
+                          Content="{Binding Loc[plugins.downloadVoiceEs]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                  <Button Classes="primary-btn" Command="{Binding DownloadEnglishVoiceCommand}"
+                          IsEnabled="{Binding !IsDownloadingVoices}"
+                          Content="{Binding Loc[plugins.downloadVoiceEn]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                  <Button Classes="secondary-btn" Command="{Binding OpenVoicesFolderCommand}"
+                          Content="{Binding Loc[plugins.openFolder]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                  <Button Classes="secondary-btn" Command="{Binding OpenVoicesCatalogUrlCommand}"
+                          Content="{Binding Loc[plugins.voicesCatalog]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                </WrapPanel>
+                <TextBlock Text="{Binding VoicesDownloadStatus}" FontSize="11.5" TextWrapping="Wrap"
+                           Foreground="{DynamicResource AccentLightBrush}"
+                           IsVisible="{Binding VoicesDownloadStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              </StackPanel>
+            </Border>
+
+            <!-- 5. OCR -->
+            <Border Background="{DynamicResource BgSecondaryBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                    BorderThickness="1" CornerRadius="8" Padding="12">
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[plugins.ocrTitle]}" FontSize="13.5" FontWeight="SemiBold"
+                             Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding OcrModelsCountText}" FontSize="12"
+                             Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+                </Grid>
+                <TextBlock Text="{Binding Loc[plugins.pathLabel]}" FontSize="11.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBox Text="{Binding OcrModelsPath}" IsReadOnly="True" FontSize="11.5" />
+
+                <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding HasOcrEngineChoice}" Margin="0,2,0,0">
+                  <TextBlock Grid.Column="0" Text="{Binding Loc[ocr.engine]}" FontSize="12"
+                             Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                  <ComboBox Grid.Column="1" ItemsSource="{Binding OcrEngines}"
+                            SelectedIndex="{Binding OcrEngineIndex, Mode=TwoWay}" HorizontalAlignment="Stretch">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate x:DataType="ocr:OcrEngineOption">
+                        <TextBlock Text="{Binding DisplayName}" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                </Grid>
+
+                <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
+                  <Button Classes="primary-btn" Command="{Binding DownloadOcrModelsCommand}"
+                          IsVisible="{Binding !HasOcrModels}"
+                          IsEnabled="{Binding !IsDownloadingOcrModels}"
+                          Content="{Binding Loc[plugins.downloadOcrModels]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                  <Button Classes="secondary-btn" Command="{Binding OpenOcrModelsFolderCommand}"
+                          Content="{Binding Loc[plugins.openFolder]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                  <Button Classes="secondary-btn" Command="{Binding OpenOcrRapidUrlCommand}"
+                          Content="RapidOCR (HF)" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                  <Button Classes="secondary-btn" Command="{Binding OpenOcrSpanishUrlCommand}"
+                          Content="Español (HF)" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                </WrapPanel>
+                <TextBlock Text="{Binding OcrDownloadStatus}" FontSize="11.5" TextWrapping="Wrap"
+                           Foreground="{DynamicResource AccentLightBrush}"
+                           IsVisible="{Binding OcrDownloadStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              </StackPanel>
+            </Border>
           </StackPanel>
 
           <Border Height="56" Background="Transparent" />

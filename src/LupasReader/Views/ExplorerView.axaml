@@ -391,7 +391,8 @@
                             Cursor="Hand"
                             ToolTip.Tip="{Binding FullPath}"
                             PointerPressed="FolderItem_PointerPressed"
-                            DoubleTapped="FolderItem_DoubleTapped">
+                            DoubleTapped="FolderItem_DoubleTapped"
+                            ContextRequested="FolderItem_ContextRequested">
                       <Border.Styles>
                         <Style Selector="Border:pointerover">
                           <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
@@ -404,30 +405,6 @@
                       <Classes.selected-folder>
                         <Binding Path="IsSelected" />
                       </Classes.selected-folder>
-
-                      <Border.ContextMenu>
-                        <ContextMenu>
-                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxOpen]}"
-                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).OpenFolderCommand}"
-                                    CommandParameter="{Binding}" />
-                          <Separator />
-                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxBookmarkFolder]}"
-                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).BookmarkFolderCommand}"
-                                    CommandParameter="{Binding}" />
-                          <Separator />
-                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxBatchExport]}"
-                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).SendFolderToBatchExportCommand}"
-                                    IsEnabled="{Binding !$parent[UserControl].((vm:ExplorerViewModel)DataContext).IsBatchExportBusy}"
-                                    CommandParameter="{Binding}" />
-                          <Separator />
-                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[library.showInFolder]}"
-                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowFolderInOsCommand}"
-                                    CommandParameter="{Binding}" />
-                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxCopyPath]}"
-                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CopyFolderPathCommand}"
-                                    CommandParameter="{Binding}" />
-                        </ContextMenu>
-                      </Border.ContextMenu>
 
                       <StackPanel>
                         <Grid Height="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CoverHeight}"
@@ -503,7 +480,8 @@
                             ToolTip.Tip="{Binding FilePath}"
                             EffectiveViewportChanged="FileCard_ViewportChanged"
                             PointerPressed="FileCard_PointerPressed"
-                            DoubleTapped="FileCard_DoubleTapped">
+                            DoubleTapped="FileCard_DoubleTapped"
+                            ContextRequested="FileItem_ContextRequested">
                       <Border.Styles>
                         <Style Selector="Border.selected-card">
                           <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
@@ -513,26 +491,6 @@
                       <Classes.selected-card>
                         <Binding Path="IsSelected" />
                       </Classes.selected-card>
-
-                      <Border.ContextMenu>
-                        <ContextMenu>
-                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxOpen]}"
-                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).OpenSelectedFilesCommand}" />
-                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxAddToLibrary]}"
-                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).AddSelectedToLibraryCommand}" />
-                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxBatchExport]}"
-                                    IsEnabled="{Binding !$parent[UserControl].((vm:ExplorerViewModel)DataContext).IsBatchExportBusy}"
-                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).SendSelectedToBatchExportCommand}" />
-                          <Separator />
-                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[library.showInFolder]}"
-                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowSelectedInFolderCommand}" />
-                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxCopyPath]}"
-                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CopySelectedPathsCommand}" />
-                          <Separator />
-                          <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxProperties]}"
-                                    Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowSelectedPropertiesCommand}" />
-                        </ContextMenu>
-                      </Border.ContextMenu>
 
                       <StackPanel>
                         <Grid Height="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CoverHeight}"
@@ -693,7 +651,8 @@
                               Cursor="Hand"
                               ToolTip.Tip="{Binding FullPath}"
                               PointerPressed="FolderItem_PointerPressed"
-                              DoubleTapped="FolderItem_DoubleTapped">
+                              DoubleTapped="FolderItem_DoubleTapped"
+                              ContextRequested="FolderItem_ContextRequested">
                         <Border.Styles>
                           <Style Selector="Border:pointerover">
                             <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
@@ -707,30 +666,6 @@
                         <Classes.selected-folder>
                           <Binding Path="IsSelected" />
                         </Classes.selected-folder>
-
-                        <Border.ContextMenu>
-                          <ContextMenu>
-                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxOpen]}"
-                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).OpenFolderCommand}"
-                                      CommandParameter="{Binding}" />
-                            <Separator />
-                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxBookmarkFolder]}"
-                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).BookmarkFolderCommand}"
-                                      CommandParameter="{Binding}" />
-                            <Separator />
-                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxBatchExport]}"
-                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).SendFolderToBatchExportCommand}"
-                                      IsEnabled="{Binding !$parent[UserControl].((vm:ExplorerViewModel)DataContext).IsBatchExportBusy}"
-                                      CommandParameter="{Binding}" />
-                            <Separator />
-                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[library.showInFolder]}"
-                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowFolderInOsCommand}"
-                                      CommandParameter="{Binding}" />
-                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxCopyPath]}"
-                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CopyFolderPathCommand}"
-                                      CommandParameter="{Binding}" />
-                          </ContextMenu>
-                        </Border.ContextMenu>
 
                         <Grid ColumnDefinitions="Auto,Auto,Auto,Auto" VerticalAlignment="Center">
                           <Grid Grid.Column="0"
@@ -836,7 +771,8 @@
                               ToolTip.Tip="{Binding FilePath}"
                               EffectiveViewportChanged="FileCard_ViewportChanged"
                               PointerPressed="FileCard_PointerPressed"
-                              DoubleTapped="FileCard_DoubleTapped">
+                              DoubleTapped="FileCard_DoubleTapped"
+                              ContextRequested="FileItem_ContextRequested">
                         <Border.Styles>
                           <Style Selector="Border:pointerover">
                             <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
@@ -850,26 +786,6 @@
                         <Classes.selected-card>
                           <Binding Path="IsSelected" />
                         </Classes.selected-card>
-
-                        <Border.ContextMenu>
-                          <ContextMenu>
-                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxOpen]}"
-                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).OpenSelectedFilesCommand}" />
-                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxAddToLibrary]}"
-                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).AddSelectedToLibraryCommand}" />
-                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxBatchExport]}"
-                                      IsEnabled="{Binding !$parent[UserControl].((vm:ExplorerViewModel)DataContext).IsBatchExportBusy}"
-                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).SendSelectedToBatchExportCommand}" />
-                            <Separator />
-                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[library.showInFolder]}"
-                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowSelectedInFolderCommand}" />
-                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxCopyPath]}"
-                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CopySelectedPathsCommand}" />
-                            <Separator />
-                            <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxProperties]}"
-                                      Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowSelectedPropertiesCommand}" />
-                          </ContextMenu>
-                        </Border.ContextMenu>
 
                         <Grid ColumnDefinitions="Auto,Auto,Auto,Auto" VerticalAlignment="Center">
                           <!-- Columna Imagen -->
@@ -1043,6 +959,29 @@
           <Button Classes="primary-btn" HorizontalAlignment="Right"
                   Command="{Binding ClosePropertiesDialogCommand}"
                   Content="{Binding Loc[common.close]}" />
+        </StackPanel>
+      </Border>
+    </Grid>
+    <!-- MODAL: NUEVA COLECCIÓN DESDE CARPETA -->
+    <Grid Background="#99000000" IsVisible="{Binding IsNewCollectionDialogOpen}" ZIndex="56">
+      <Border Width="400" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+              CornerRadius="12" Padding="22"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="14">
+          <TextBlock Text="{Binding Loc[library.newCollectionTitle]}" FontSize="15" FontWeight="Bold"
+                     Foreground="{DynamicResource AccentLightBrush}" />
+          <TextBox x:Name="NewCollectionNameBox"
+                   Text="{Binding NewCollectionNameInput}"
+                   Watermark="{Binding Loc[library.collectionNamePlaceholder]}"
+                   AcceptsReturn="False"
+                   KeyDown="NewCollectionNameBox_KeyDown" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+            <Button Classes="secondary-btn" Command="{Binding CancelNewCollectionDialogCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+            <Button Classes="primary-btn" Command="{Binding ConfirmNewCollectionDialogCommand}"
+                    Content="{Binding Loc[common.save]}" />
+          </StackPanel>
         </StackPanel>
       </Border>
     </Grid>

@@ -4,6 +4,8 @@
              xmlns:v="using:LupasReader.Views"
              xmlns:data="using:LupasReader.Data"
              xmlns:ctrl="using:LupasReader.Controls"
+             xmlns:ocr="using:LupasReader.Services.Ocr"
+             xmlns:epub="using:LupasReader.Services.Epub"
              x:Class="LupasReader.Views.ReaderView"
              x:DataType="vm:ReaderViewModel"
              Background="{DynamicResource BgPrimaryBrush}">
@@ -29,12 +31,15 @@
           <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="7" Padding="3">
             <StackPanel Orientation="Horizontal" Spacing="2">
               <Button Classes="tb-icon" Classes.active="{Binding IsFitWidth}"
+                      IsEnabled="{Binding CanChangeFitOrZoom}"
                       Command="{Binding SetFitModeCommand}" CommandParameter="FitWidth"
                       ToolTip.Tip="{Binding Loc[toolbar.fitWidth]}" Content="↔" />
               <Button Classes="tb-icon" Classes.active="{Binding IsFitHeight}"
+                      IsEnabled="{Binding CanChangeFitOrZoom}"
                       Command="{Binding SetFitModeCommand}" CommandParameter="FitHeight"
                       ToolTip.Tip="{Binding Loc[toolbar.fitHeight]}" Content="↕" />
               <Button Classes="tb-icon" Classes.active="{Binding IsFitOriginal}"
+                      IsEnabled="{Binding CanChangeFitOrZoom}"
                       Command="{Binding SetFitModeCommand}" CommandParameter="Original"
                       ToolTip.Tip="{Binding Loc[toolbar.fitOriginal]}" Content="1:1" />
             </StackPanel>
@@ -47,11 +52,20 @@
                       Command="{Binding SetViewModeCommand}" CommandParameter="Single"
                       ToolTip.Tip="{Binding Loc[toolbar.viewSingle]}" Content="▭" />
               <Button Classes="tb-icon" Classes.active="{Binding IsDoubleMode}"
+                      IsEnabled="{Binding CanSwitchToDoubleOrWebtoon}"
                       Command="{Binding SetViewModeCommand}" CommandParameter="Double"
                       ToolTip.Tip="{Binding Loc[toolbar.viewDouble]}" Content="▭▭" />
               <Button Classes="tb-icon" Classes.active="{Binding IsWebtoonMode}"
+                      IsEnabled="{Binding CanSwitchToDoubleOrWebtoon}"
                       Command="{Binding SetViewModeCommand}" CommandParameter="Webtoon"
                       ToolTip.Tip="{Binding Loc[toolbar.viewWebtoon]}" Content="≡" />
+              <Button Classes="tb-icon" Classes.active="{Binding IsGuidedViewActive}"
+                      Command="{Binding ToggleGuidedViewCommand}"
+                      ToolTip.Tip="{Binding Loc[guided.tooltip]}" Content="💬" />
+              <Button Classes="tb-icon" Classes.active="{Binding IsGuidedViewOptionsOpen}"
+                      IsVisible="{Binding IsGuidedViewActive}"
+                      Command="{Binding ToggleGuidedViewOptionsCommand}"
+                      ToolTip.Tip="{Binding Loc[guided.optionsTooltip]}" Content="▾" Width="22" />
             </StackPanel>
           </Border>
 
@@ -59,6 +73,7 @@
           <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="7" Padding="3">
             <StackPanel Orientation="Horizontal" Spacing="2">
               <Button Classes="tb-icon" Classes.active="{Binding MangaMode}"
+                      IsEnabled="{Binding !IsWebtoonMode}"
                       Command="{Binding ToggleMangaCommand}"
                       ToolTip.Tip="{Binding Loc[toolbar.manga]}" Content="マ" />
               <Button Classes="tb-icon" Classes.active="{Binding ThumbsVisible}"
@@ -68,9 +83,12 @@
                       Command="{Binding ToggleAutoLevelsCommand}"
                       ToolTip.Tip="{Binding Loc[toolbar.autoLevels]}" Content="◑" />
               <Button Classes="tb-icon" Classes.active="{Binding AutoCrop}"
+                      IsEnabled="{Binding !IsWebtoonMode}"
                       Command="{Binding ToggleAutoCropCommand}"
                       ToolTip.Tip="{Binding Loc[toolbar.autoCrop]}" Content="✂" />
-              <Button Classes="tb-icon" Command="{Binding Rotate90Command}"
+              <Button Classes="tb-icon"
+                      IsEnabled="{Binding !IsWebtoonMode}"
+                      Command="{Binding Rotate90Command}"
                       ToolTip.Tip="{Binding Loc[toolbar.rotate]}" Content="↻" />
             </StackPanel>
           </Border>
@@ -78,12 +96,16 @@
           <!-- Zoom -->
           <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="7" Padding="3">
             <StackPanel Orientation="Horizontal" Spacing="4">
-              <Button Classes="tb-icon" Command="{Binding ZoomOutCommand}"
+              <Button Classes="tb-icon"
+                      IsEnabled="{Binding CanZoomManually}"
+                      Command="{Binding ZoomOutCommand}"
                       ToolTip.Tip="{Binding Loc[toolbar.zoomOut]}" Content="−" />
               <TextBlock Text="{Binding ZoomLabel}" MinWidth="44" TextAlignment="Center"
                          VerticalAlignment="Center" FontSize="12"
                          Foreground="{DynamicResource TextSecondaryBrush}" />
-              <Button Classes="tb-icon" Command="{Binding ZoomInCommand}"
+              <Button Classes="tb-icon"
+                      IsEnabled="{Binding CanZoomManually}"
+                      Command="{Binding ZoomInCommand}"
                       ToolTip.Tip="{Binding Loc[toolbar.zoomIn]}" Content="+" />
             </StackPanel>
           </Border>
@@ -98,6 +120,11 @@
           <Button Classes="tb-icon" Classes.active="{Binding ClickToTurnPage}"
                   Command="{Binding ToggleClickToTurnPageCommand}"
                   ToolTip.Tip="{Binding Loc[epub.clickToTurn]}" Content="👆" />
+          <Button Classes="tb-icon" Classes.active="{Binding IsOcrSelectionActive}"
+                  Command="{Binding ToggleOcrSelectionCommand}"
+                  ToolTip.Tip="{Binding Loc[ocr.captureTooltip]}">
+            <TextBlock Text="OCR" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+          </Button>
           <Button Classes="tb-icon" Classes.active="{Binding IsMetadataOpen}"
                   Command="{Binding ToggleMetadataCommand}"
                   IsVisible="{Binding HasMetadata}"
@@ -278,6 +305,15 @@
                                  TempIntended="{Binding TempIntended}"
                                  Saturation="{Binding Saturation}"
                                  ClickToTurnPage="{Binding ClickToTurnPage}"
+                                 IsGuidedView="{Binding IsGuidedViewActive}"
+                                 GuidedPanelRect="{Binding ActiveGuidedPanelRect}"
+                                 GuidedTextRects="{Binding ActiveGuidedTextRects}"
+                                 GuidedTextHighlightEnabled="{Binding GuidedViewShowTextHighlight}"
+                                 GuidedTextStrokeColor="{Binding GuidedViewHighlightColor}"
+                                 GuidedTextStrokeThickness="{Binding GuidedViewHighlightThickness}"
+                                 GuidedTextFillEnabled="{Binding GuidedViewHighlightFillEnabled}"
+                                 GuidedTextFillColor="{Binding GuidedViewHighlightFillColor}"
+                                 GuidedTextFillOpacity="{Binding GuidedViewHighlightFillOpacity}"
                                  WarmPaper="{Binding WarmPaperFilter}"
                                  GrayscaleClean="{Binding GrayscaleCleanFilter}"
                                  InvertColors="{Binding InvertColorsFilter}"
@@ -311,6 +347,35 @@
           </LayoutTransformControl>
         </ScrollViewer>
 
+        <!-- Overlay de selección rectangular para OCR -->
+        <Panel x:Name="OcrSelectionOverlay"
+               IsVisible="{Binding IsOcrSelectionActive}"
+               Background="#14000000"
+               Cursor="Cross"
+               PointerPressed="OcrOverlay_PointerPressed"
+               PointerMoved="OcrOverlay_PointerMoved"
+               PointerReleased="OcrOverlay_PointerReleased">
+          <Canvas IsHitTestVisible="False">
+            <Border x:Name="OcrSelectionRect"
+                    IsVisible="False"
+                    BorderBrush="#9d7dd9"
+                    BorderThickness="2"
+                    Background="#339d7dd9"
+                    CornerRadius="2" />
+          </Canvas>
+          <Border IsHitTestVisible="False"
+                  HorizontalAlignment="Center"
+                  VerticalAlignment="Top"
+                  Margin="0,14,0,0"
+                  Background="#D812121a"
+                  BorderBrush="{DynamicResource AccentBrush}"
+                  BorderThickness="1"
+                  CornerRadius="8"
+                  Padding="14,6">
+            <TextBlock Text="{Binding Loc[ocr.hint]}" Foreground="#ffffff" FontSize="12" />
+          </Border>
+        </Panel>
+
         <!-- Aviso de página dañada / ilegible -->
         <Border IsVisible="{Binding HasCorruptPage}"
                 IsHitTestVisible="False"
@@ -341,6 +406,131 @@
                 VerticalAlignment="Top"
                 Margin="0,18,0,0">
           <TextBlock Text="{Binding HudMessage}" Foreground="#ffffff" FontSize="14" FontWeight="SemiBold" />
+        </Border>
+
+        <!-- Panel flotante de opciones de Lectura Guiada (Viñetas) -->
+        <Border x:Name="GuidedOptionsPanel"
+                IsVisible="{Binding IsGuidedViewOptionsOpen}"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="0,12,0,0"
+                Width="360"
+                Background="{DynamicResource BgPanelBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="14"
+                ZIndex="36">
+          <StackPanel Spacing="10">
+            <Grid x:Name="GuidedOptionsHeader"
+                  ColumnDefinitions="*,Auto"
+                  Background="Transparent"
+                  Cursor="SizeAll"
+                  PointerPressed="GuidedOptionsHeader_PointerPressed"
+                  PointerMoved="GuidedOptionsHeader_PointerMoved"
+                  PointerReleased="GuidedOptionsHeader_PointerReleased">
+              <TextBlock Grid.Column="0" Text="{Binding Loc[guided.title]}"
+                         FontSize="13.5" FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimaryBrush}"
+                         VerticalAlignment="Center" />
+              <Button Grid.Column="1" Classes="tb-icon" Content="✕"
+                      Command="{Binding ToggleGuidedViewOptionsCommand}" />
+            </Grid>
+
+            <Grid ColumnDefinitions="Auto,*,Auto">
+              <Button Grid.Column="0" Classes="tb-icon" Content="◀"
+                      Command="{Binding PrevPanelCommand}"
+                      ToolTip.Tip="{Binding Loc[guided.prevPanel]}" />
+              <TextBlock Grid.Column="1" Text="{Binding GuidedPanelLabel}"
+                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                         FontSize="12.5" FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimaryBrush}" />
+              <Button Grid.Column="2" Classes="tb-icon" Content="▶"
+                      Command="{Binding NextPanelCommand}"
+                      ToolTip.Tip="{Binding Loc[guided.nextPanel]}" />
+            </Grid>
+
+            <CheckBox Content="{Binding Loc[guided.autoTts]}"
+                      IsChecked="{Binding GuidedViewAutoTts, Mode=TwoWay}"
+                      FontSize="12" />
+            <CheckBox Content="{Binding Loc[guided.autoAdvance]}"
+                      IsChecked="{Binding GuidedViewAutoAdvance, Mode=TwoWay}"
+                      IsEnabled="{Binding GuidedViewAutoTts}"
+                      FontSize="12" />
+
+            <CheckBox Content="{Binding Loc[guided.lowercaseTts]}"
+                      IsChecked="{Binding GuidedViewLowercaseTts, Mode=TwoWay}"
+                      FontSize="12" />
+
+            <!-- Resaltado del texto leído -->
+            <CheckBox Content="{Binding Loc[guided.showHighlight]}"
+                      IsChecked="{Binding GuidedViewShowTextHighlight, Mode=TwoWay}"
+                      FontSize="12" />
+
+            <StackPanel Spacing="7" IsVisible="{Binding GuidedViewShowTextHighlight}" Margin="16,0,0,0">
+              <Grid ColumnDefinitions="Auto,Auto,Auto,*">
+                <TextBlock Grid.Column="0" Text="{Binding Loc[guided.highlightColor]}" FontSize="11.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <ctrl:ColorSwatchButton Grid.Column="1" SelectedColor="{Binding GuidedViewHighlightColor, Mode=TwoWay}" Margin="0,0,12,0" />
+                <TextBlock Grid.Column="2" Text="{Binding Loc[guided.highlightThickness]}" FontSize="11.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
+                <Slider Grid.Column="3" Minimum="1" Maximum="8" TickFrequency="0.5" IsSnapToTickEnabled="True"
+                        Value="{Binding GuidedViewHighlightThickness, Mode=TwoWay}" VerticalAlignment="Center" />
+              </Grid>
+
+              <Grid ColumnDefinitions="*,Auto">
+                <CheckBox Grid.Column="0" Content="{Binding Loc[guided.highlightFill]}"
+                          IsChecked="{Binding GuidedViewHighlightFillEnabled, Mode=TwoWay}"
+                          FontSize="11.5" VerticalAlignment="Center" />
+                <ctrl:ColorSwatchButton Grid.Column="1"
+                                        IsEnabled="{Binding GuidedViewHighlightFillEnabled}"
+                                        SelectedColor="{Binding GuidedViewHighlightFillColor, Mode=TwoWay}" />
+              </Grid>
+
+              <Grid ColumnDefinitions="Auto,*,Auto" IsEnabled="{Binding GuidedViewHighlightFillEnabled}">
+                <TextBlock Grid.Column="0" Text="{Binding Loc[guided.highlightOpacity]}" FontSize="11.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="90"
+                        Value="{Binding GuidedViewHighlightFillOpacity, Mode=TwoWay}" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="2" Text="{Binding GuidedViewHighlightFillOpacity, StringFormat={}{0}%}"
+                           FontSize="11.5" MinWidth="34" TextAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,0" />
+              </Grid>
+            </StackPanel>
+
+            <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding HasOcrEngineChoice}">
+              <TextBlock Grid.Column="0" Text="{Binding Loc[ocr.engine]}"
+                         FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                         VerticalAlignment="Center" Margin="0,0,8,0" />
+              <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
+                        ItemsSource="{Binding OcrEngines}"
+                        SelectedIndex="{Binding SelectedOcrEngineIndex, Mode=TwoWay}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="ocr:OcrEngineOption">
+                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </Grid>
+
+            <Grid ColumnDefinitions="Auto,*">
+              <TextBlock Grid.Column="0" Text="{Binding Loc[ocr.language]}"
+                         FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                         VerticalAlignment="Center" Margin="0,0,8,0" />
+              <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
+                        ItemsSource="{Binding OcrLanguages}"
+                        SelectedIndex="{Binding SelectedOcrLanguageIndex, Mode=TwoWay}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="ocr:OcrLanguageOption">
+                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </Grid>
+
+            <Button Classes="secondary-btn" HorizontalAlignment="Stretch"
+                    Command="{Binding ShowCurrentPanelOcrCommand}"
+                    Content="{Binding Loc[guided.viewOcrText]}" />
+          </StackPanel>
         </Border>
       </Panel>
     </Grid>
@@ -433,7 +623,7 @@
     <!-- FICHA DE METADATOS (ComicInfo.xml) -->
     <Panel Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding IsMetadataOpen}" ZIndex="46">
       <Border Background="#66000000" PointerPressed="MetadataBackdrop_PointerPressed" />
-      <Border Width="440" MaxHeight="520"
+      <Border Width="460" MaxHeight="540"
               HorizontalAlignment="Center"
               VerticalAlignment="Center"
               Padding="20"
@@ -441,13 +631,15 @@
               Background="{DynamicResource BgPanelBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}"
               BorderThickness="1">
-        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-          <StackPanel Spacing="10">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="{Binding Loc[comic.metadata]}" FontWeight="Bold" FontSize="15"
-                         Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
-              <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CloseMetadataCommand}" Content="✕" />
-            </Grid>
+        <Grid RowDefinitions="Auto,*">
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+            <TextBlock Text="{Binding Loc[comic.metadata]}" FontWeight="Bold" FontSize="15"
+                       Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CloseMetadataCommand}" Content="✕" />
+          </Grid>
+
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" Padding="0,0,14,0">
+            <StackPanel Spacing="10">
 
             <StackPanel Spacing="6" IsVisible="{Binding HasMetadata}">
               <TextBlock Text="{Binding Metadata.Title}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"
@@ -485,8 +677,9 @@
                          Foreground="{DynamicResource TextPrimaryBrush}"
                          IsVisible="{Binding Metadata.Summary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             </StackPanel>
-          </StackPanel>
-        </ScrollViewer>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
       </Border>
     </Panel>
 
@@ -550,5 +743,203 @@
                    IsVisible="False" />
       </StackPanel>
     </Border>
+
+    <!-- MODAL RESULTADO OCR + CONFIGURACIÓN TTS -->
+    <Panel Grid.Row="0" Grid.RowSpan="3"
+           Background="#88000000"
+           IsVisible="{Binding IsOcrResultOpen}"
+           ZIndex="45"
+           PointerPressed="OcrBackdrop_PointerPressed">
+      <Border x:Name="OcrDialogPanel"
+              Width="580"
+              MaxWidth="640"
+              VerticalAlignment="Center"
+              HorizontalAlignment="Center"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}"
+              BorderThickness="1"
+              CornerRadius="12"
+              Padding="16"
+              PointerPressed="OcrDialog_PointerPressed">
+        <StackPanel Spacing="9">
+          <!-- Cabecera movible -->
+          <Grid x:Name="OcrDialogHeader"
+                ColumnDefinitions="*,Auto,Auto"
+                Background="Transparent"
+                Cursor="SizeAll"
+                PointerPressed="OcrDialogHeader_PointerPressed"
+                PointerMoved="OcrDialogHeader_PointerMoved"
+                PointerReleased="OcrDialogHeader_PointerReleased">
+            <TextBlock Grid.Column="0" Text="{Binding Loc[ocr.title]}"
+                       FontSize="15" FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextPrimaryBrush}"
+                       VerticalAlignment="Center" />
+            <CheckBox Grid.Column="1"
+                      Content="{Binding Loc[ocr.keepMode]}"
+                      IsChecked="{Binding OcrKeepSelectionMode, Mode=TwoWay}"
+                      FontSize="11.5" Margin="0,0,10,0" VerticalAlignment="Center" />
+            <Button Grid.Column="2" Classes="tb-icon" Content="✕"
+                    Command="{Binding CloseOcrResultCommand}" />
+          </Grid>
+
+          <!-- Motor OCR -->
+          <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding HasOcrEngineChoice}">
+            <TextBlock Grid.Column="0" Text="{Binding Loc[ocr.engine]}"
+                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                       VerticalAlignment="Center" Margin="0,0,10,0" />
+            <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
+                      ItemsSource="{Binding OcrEngines}"
+                      SelectedIndex="{Binding SelectedOcrEngineIndex, Mode=TwoWay}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="ocr:OcrEngineOption">
+                  <TextBlock Text="{Binding DisplayName}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+          </Grid>
+
+          <!-- Idioma OCR -->
+          <Grid ColumnDefinitions="Auto,*">
+            <TextBlock Grid.Column="0" Text="{Binding Loc[ocr.language]}"
+                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                       VerticalAlignment="Center" Margin="0,0,10,0" />
+            <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
+                      ItemsSource="{Binding OcrLanguages}"
+                      SelectedIndex="{Binding SelectedOcrLanguageIndex, Mode=TwoWay}"
+                      ToolTip.Tip="{Binding Loc[ocr.languageHint]}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="ocr:OcrLanguageOption">
+                  <TextBlock Text="{Binding DisplayName}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+          </Grid>
+
+          <!-- Mensaje de estado / sin texto -->
+          <TextBlock Text="{Binding OcrStatusMessage}"
+                     IsVisible="{Binding OcrStatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                     FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                     TextWrapping="Wrap" />
+
+          <!-- Texto reconocido editable -->
+          <TextBox x:Name="OcrResultBox"
+                   Text="{Binding OcrResultText, Mode=TwoWay}"
+                   AcceptsReturn="True"
+                   TextWrapping="Wrap"
+                   MinHeight="80"
+                   MaxHeight="135"
+                   FontSize="13.5" />
+
+          <!-- Botones de acción -->
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button x:Name="OcrCopyBtn" Classes="primary-btn"
+                    IsEnabled="{Binding HasOcrText}"
+                    Click="OcrCopyBtn_Click"
+                    Content="{Binding Loc[ocr.copy]}" />
+            <Button x:Name="OcrTranslateBtn" Classes="secondary-btn"
+                    IsEnabled="{Binding HasOcrText}"
+                    Click="OcrTranslateBtn_Click"
+                    Content="{Binding Loc[ocr.translate]}" />
+            <Button Classes="secondary-btn"
+                    IsVisible="{Binding IsOcrTtsSupported}"
+                    IsEnabled="{Binding HasOcrText}"
+                    Command="{Binding ToggleOcrTtsPlayCommand}">
+              <Panel>
+                <TextBlock Text="{Binding Loc[ocr.ttsSpeak]}" IsVisible="{Binding !IsOcrTtsPlaying}" />
+                <TextBlock Text="{Binding Loc[ocr.ttsStop]}" IsVisible="{Binding IsOcrTtsPlaying}" />
+              </Panel>
+            </Button>
+            <Button Classes="tb-icon"
+                    Classes.active="{Binding IsOcrTtsConfigOpen}"
+                    IsVisible="{Binding IsOcrTtsSupported}"
+                    Command="{Binding ToggleOcrTtsConfigCommand}"
+                    ToolTip.Tip="{Binding Loc[ocr.ttsConfig]}"
+                    Content="⚙" />
+          </StackPanel>
+
+          <!-- Configuración TTS exclusiva de OCR -->
+          <Border IsVisible="{Binding IsOcrTtsConfigOpen}"
+                  Background="{DynamicResource BgSecondaryBrush}"
+                  BorderBrush="{DynamicResource BorderSubtleBrush}"
+                  BorderThickness="1"
+                  CornerRadius="8"
+                  Padding="10">
+            <StackPanel Spacing="6">
+              <TextBlock Text="{Binding Loc[ocr.ttsConfig]}"
+                         FontSize="12.5" FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimaryBrush}" />
+
+              <Grid ColumnDefinitions="Auto,*">
+                <TextBlock Grid.Column="0" Text="{Binding Loc[epub.ttsLanguage]}" FontSize="12"
+                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" MinWidth="74" Margin="0,0,8,0" />
+                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding OcrTtsLanguages}"
+                          SelectedIndex="{Binding OcrTtsLanguageFilterIndex, Mode=TwoWay}">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:TtsLanguageFilterChoice">
+                      <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+              </Grid>
+
+              <Grid ColumnDefinitions="Auto,*,Auto">
+                <TextBlock Grid.Column="0" Text="{Binding Loc[epub.ttsVoice]}" FontSize="12"
+                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" MinWidth="74" Margin="0,0,8,0" />
+                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding OcrTtsVoices}"
+                          SelectedIndex="{Binding OcrTtsVoiceIndex, Mode=TwoWay}">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="epub:TtsVoiceChoice">
+                      <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+                <Button Grid.Column="2" Classes="tb-icon" Content="↻" Margin="8,0,0,0"
+                        Command="{Binding RefreshOcrTtsVoicesCommand}" />
+              </Grid>
+
+              <Grid ColumnDefinitions="Auto,*">
+                <TextBlock Grid.Column="0" Text="{Binding Loc[epub.ttsAudioOutput]}" FontSize="12"
+                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" MinWidth="74" Margin="0,0,8,0" />
+                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding OcrTtsAudioOutputs}"
+                          SelectedIndex="{Binding OcrTtsAudioOutputIndex, Mode=TwoWay}">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="epub:TtsAudioOutputChoice">
+                      <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+              </Grid>
+
+              <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                <TextBlock Grid.Column="0" Text="{Binding Loc[epub.ttsRate]}" FontSize="12"
+                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" MinWidth="74" Margin="0,0,8,0" />
+                <Slider Grid.Column="1" Minimum="-10" Maximum="10" Value="{Binding OcrTtsRate, Mode=TwoWay}" />
+                <TextBlock Grid.Column="2" Text="{Binding OcrTtsRate}" FontSize="12" MinWidth="28" TextAlignment="Right" VerticalAlignment="Center" Margin="8,0" />
+                <Button Grid.Column="3" Classes="tb-icon" Content="↺" Command="{Binding ResetOcrTtsParamCommand}" CommandParameter="Rate" />
+              </Grid>
+
+              <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                <TextBlock Grid.Column="0" Text="{Binding Loc[epub.ttsVolume]}" FontSize="12"
+                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" MinWidth="74" Margin="0,0,8,0" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding OcrTtsVolume, Mode=TwoWay}" />
+                <TextBlock Grid.Column="2" Text="{Binding OcrTtsVolume}" FontSize="12" MinWidth="28" TextAlignment="Right" VerticalAlignment="Center" Margin="8,0" />
+                <Button Grid.Column="3" Classes="tb-icon" Content="↺" Command="{Binding ResetOcrTtsParamCommand}" CommandParameter="Volume" />
+              </Grid>
+
+              <Grid ColumnDefinitions="Auto,*,Auto,Auto" IsEnabled="{Binding CanAdjustOcrTtsPitch}">
+                <TextBlock Grid.Column="0" Text="{Binding Loc[epub.ttsPitch]}" FontSize="12"
+                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" MinWidth="74" Margin="0,0,8,0" />
+                <Slider Grid.Column="1" Minimum="-50" Maximum="50" Value="{Binding OcrTtsPitch, Mode=TwoWay}" />
+                <TextBlock Grid.Column="2" Text="{Binding OcrTtsPitch}" FontSize="12" MinWidth="28" TextAlignment="Right" VerticalAlignment="Center" Margin="8,0" />
+                <Button Grid.Column="3" Classes="tb-icon" Content="↺" Command="{Binding ResetOcrTtsParamCommand}" CommandParameter="Pitch" />
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+    </Panel>
   </Grid>
 </UserControl>

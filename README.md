@@ -65,6 +65,9 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 - **Barra de progreso interactiva (*scrubbing*)**: haz clic o arrastra sobre la barra inferior para previsualizar el número de página y capítulo; haz clic derecho o pulsa `Esc` para cancelar y volver a la página inicial.
 - **Panel lateral de miniaturas y capítulos**: carga diferida, caché opcional en disco (SQLite) configurable según número mínimo de páginas, opción de mostrar u ocultar subcarpetas internas, 3 tamaños de miniatura (*Pequeño*, *Normal*, *Grande*), redimensionado fluido con ajuste automático por columnas (guardado por cómic) y paginación por teclado (`RePág`, `AvPág`, `Inicio`, `Fin`).
 - **Navegación entre cómics de la misma carpeta**: avanza o retrocede al cómic adyacente con `Ctrl+→` / `Ctrl+←`, y configura qué hacer al llegar al principio o al final de un cómic (*Preguntar*, *Automático* o *No hacer nada*).
+- **Lectura guiada por viñetas (Smart Panel / Guided View, `G`)**: detección automática de viñetas/paneles en páginas de cómic y manga mediante SkiaSharp (`ComicPanelDetectorService`) con zoom y encuadre suave viñeta a viñeta, lectura en voz alta secuencial bloque a bloque (OCR + TTS), opción de conversión a minúsculas antes de leer, resaltado personalizable (color, grosor y fondo con transparencia) sobre el bloque de texto activo y panel de opciones movible.
+- **OCR en cómic y manga (`C` / selección rectangular)**: captura a resolución original con los filtros activos aplicados y reconocimiento mediante **motor dual**: **Windows OCR** nativo o **motor neuronal multiplataforma ONNX** (`OnnxOcrService` con modelos PaddleOCR / RapidOCR en `ocr\`, descargables con `downloadOcrModels.bat` o desde *Ajustes → Plugins*). Incluye diálogo movible con selector de motor (cuando hay modelos ONNX), selector de idioma, copia, envío a traductores web y lectura en voz alta (TTS) con configuración de voz propia.
+- **Menú contextual en página simple**: clic derecho sobre la imagen para exportar o copiar al portapapeles tanto la imagen con filtros aplicados como la imagen original sin filtros.
 - **Exportación individual y conversión múltiple a CBZ**: convierte y exporta uno o varios cómics en cola (con soporte de **Drag & Drop** de archivos y carpetas) a `.cbz` con compresión **WebP**, **PNG** o **JPG**, aplicando efectos, autorecorte y rotación, conservando `ComicInfo.xml`, con progreso en segundo plano, escalado opcional, procesamiento multihilo y cancelación segura mediante **SkiaSharp**.
 
 ### Lector nativo de eBooks (EPUB, FB2, MD, TXT)
@@ -98,8 +101,8 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
   - **Fuentes portables**: puedes crear una carpeta llamada **`fonts`** junto al ejecutable (`LupasReader.exe`) y copiar dentro tus archivos **`.ttf`** o **`.otf`**. LupasReader los descubrirá y cargará automáticamente para que puedas seleccionarlos al leer tus EPUB (compatible también con versiones portables o *standalone*).
 
 ### Ajustes e interfaz inmersiva
-- **Ventana de Ajustes organizada por pestañas**: *Apariencia*, *Cómic* (con submenú vertical: *Lectura*, *Precarga*, *Efectos*, *Lupa*), *eBook* (con submenú vertical: *Lectura*, *Página*) y *Otros*.
-- **Experiencia de uso**: barra de título personalizada dinámica según la vista activa (*Biblioteca*, ruta del *Explorador*, título de *Cómic* o *Libro [Capítulo]*), tema claro/oscuro, filtro nocturno global, pantalla completa (`F11`) con aparición automática de las barras superior e inferior al acercar el ratón, ocultación de barras en ventana (`H`), **Drag & Drop** de archivos o carpetas y apertura directa desde línea de comandos.
+- **Ventana de Ajustes organizada por pestañas**: *Apariencia*, *Cómic* (con submenú vertical: *Lectura*, *Efectos*, *Miniaturas*, *Lupa*, *Precarga*, *Convertir*), *eBook* (con submenú vertical: *Lectura*, *Página*), *Explorador*, *Sistema* (asociación de archivos en Windows), **Plugins** (gestión, rutas externas, descargas integradas y enlaces para *Fuentes Externas*, *FFmpeg/MP3*, *Diccionarios*, *Voces TTS* y *Modelos OCR ONNX*) y *Otros* (base de datos y logs).
+- **Experiencia de uso**: barra de título personalizada dinámica según la vista activa (*Biblioteca*, ruta del *Explorador*, título de *Cómic* o *Libro [Capítulo]*), tema claro/oscuro, filtro nocturno global, pantalla completa (`F11`) con aparición automática de las barras superior e inferior al acercar el ratón (permaneciendo siempre visibles en modo ventana), **Drag & Drop** de archivos o carpetas y apertura directa desde línea de comandos.
 
 ---
 
@@ -117,6 +120,7 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 | **Microsoft.Data.Sqlite 8.0.11** | Persistencia de la biblioteca, progreso de lectura, sesión y caché de miniaturas. |
 | **Microsoft.Extensions.DependencyInjection 8.0.1** | Contenedor de inyección de dependencias. |
 | **sherpa-onnx (`org.k2fsa.sherpa.onnx` 1.12.x)** | Síntesis de voz neuronal offline (modelos Piper/VITS) multiplataforma. |
+| **ONNX Runtime (`Microsoft.ML.OnnxRuntime.Managed` 1.17.1) + Windows OCR** | Motor OCR híbrido: reconocimiento neuronal offline multiplataforma (PaddleOCR/RapidOCR) y OCR nativo de Windows (`Windows.Media.Ocr`). |
 | **Silk.NET.OpenAL + OpenAL Soft** | Reproducción de audio PCM multiplataforma para el motor TTS neuronal. |
 | **FFmpeg** | Codificación a MP3 con metadatos ID3/portada y unión de capítulos en exportación de audio. |
 | **xUnit** | Suite de pruebas unitarias. |
@@ -162,6 +166,8 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 | `R` / `Shift + R` | Rotar cómic 90° / rotar página actual 90° |
 | `Ctrl + D` | Añadir o editar marcador en la página actual |
 | `I` | Mostrar ficha de metadatos `ComicInfo.xml` |
+| `G` | Activar / desactivar Lectura guiada por viñetas |
+| `C` | Activar selección rectangular de OCR |
 | `+` / `−` / `0` | Aumentar zoom / reducir zoom / restablecer zoom |
 | `Doble clic` | Alternar zoom `2×` / restablecer zoom |
 | Mantener `O` | Comparar temporalmente con la imagen original sin filtros |

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using LupasReader.Data;
@@ -9,6 +10,179 @@ using LupasReader.Services;
 using LupasReader.Services.Sources;
 
 namespace LupasReader.ViewModels;
+
+public sealed partial class LibraryTagChoiceViewModel : ViewModelBase
+{
+    public string Name { get; }
+    [ObservableProperty] private bool _isChecked;
+
+    public LibraryTagChoiceViewModel(string name, bool isChecked)
+    {
+        Name = name;
+        _isChecked = isChecked;
+    }
+}
+
+public sealed partial class LibraryCoverPickerItemViewModel : ViewModelBase
+{
+    public string Title { get; }
+    public byte[] CoverBytes { get; }
+    [ObservableProperty] private Bitmap? _coverImage;
+
+    public LibraryCoverPickerItemViewModel(string title, byte[] coverBytes)
+    {
+        Title = title;
+        CoverBytes = coverBytes;
+        _ = DecodeAsync(coverBytes);
+    }
+
+    private async Task DecodeAsync(byte[] bytes)
+    {
+        try
+        {
+            var bmp = await Task.Run(() =>
+            {
+                using var ms = new MemoryStream(bytes);
+                return Bitmap.DecodeToWidth(ms, 300);
+            });
+            Dispatcher.UIThread.Post(() => CoverImage = bmp);
+        }
+        catch { }
+    }
+}
+
+public sealed record LibraryBreadcrumbItem(long? CollectionId, string Label);
+
+public sealed record HierarchicalCollectionOption(LibraryCollection Collection, int Depth, string DisplayLabel);
+
+public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
+{
+    public long Id { get; }
+    public string Name { get; }
+    public long? ParentCollectionId { get; }
+    public int SubCollectionCount { get; }
+    public int ItemCount { get; }
+    public string CountLabel { get; }
+    public bool HasCustomCover { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCustomCoverImage))]
+    [NotifyPropertyChangedFor(nameof(ShowCollage))]
+    [NotifyPropertyChangedFor(nameof(ShowFallbackIcon))]
+    private Bitmap? _customCoverImage;
+
+    public ObservableCollection<Bitmap> PreviewCovers { get; } = [];
+
+    [ObservableProperty] private bool _isSelected;
+
+    public bool HasCustomCoverImage => CustomCoverImage is not null;
+    public bool HasPreviewCovers => PreviewCovers.Count > 0;
+    public bool ShowCollage => !HasCustomCoverImage && HasPreviewCovers;
+    public bool ShowFallbackIcon => !HasCustomCoverImage && !HasPreviewCovers;
+
+    private readonly Action<long> _openAction;
+    private readonly Action<long> _renameAction;
+    private readonly Action<long> _deleteAction;
+    private readonly Action<long> _pickCoverFileAction;
+    private readonly Action<long> _pickCoverItemAction;
+    private readonly Action<long> _resetCoverAction;
+
+    public LibraryCollectionCardViewModel(
+        LibraryCollection collection,
+        int subCollectionCount,
+        int totalItemCount,
+        IReadOnlyList<byte[]> autoPreviewCoverBytes,
+        LocalizationService loc,
+        Action<long> openAction,
+        Action<long> renameAction,
+        Action<long> deleteAction,
+        Action<long> pickCoverFileAction,
+        Action<long> pickCoverItemAction,
+        Action<long> resetCoverAction)
+    {
+        Id = collection.Id;
+        Name = collection.Name;
+        ParentCollectionId = collection.ParentCollectionId;
+        SubCollectionCount = subCollectionCount;
+        ItemCount = totalItemCount;
+
+        string subLabel = subCollectionCount == 1
+            ? loc["library.collectionSubCountOne"]
+            : loc.Translate("library.collectionSubCount", ("count", subCollectionCount));
+        string itemLabel = totalItemCount == 1
+            ? loc["library.collectionCountOne"]
+            : loc.Translate("library.collectionCount", ("count", totalItemCount));
+
+        CountLabel = subCollectionCount > 0 && totalItemCount > 0
+            ? $"{subLabel} · {itemLabel}"
+            : subCollectionCount > 0
+                ? subLabel
+                : itemLabel;
+
+        HasCustomCover = collection.CustomCoverBytes is { Length: > 0 };
+
+        _openAction = openAction;
+        _renameAction = renameAction;
+        _deleteAction = deleteAction;
+        _pickCoverFileAction = pickCoverFileAction;
+        _pickCoverItemAction = pickCoverItemAction;
+        _resetCoverAction = resetCoverAction;
+
+        PreviewCovers.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasPreviewCovers));
+            OnPropertyChanged(nameof(ShowCollage));
+            OnPropertyChanged(nameof(ShowFallbackIcon));
+        };
+
+        if (collection.CustomCoverBytes is { Length: > 0 } customBytes)
+        {
+            _ = DecodeCustomCoverAsync(customBytes);
+        }
+        else if (autoPreviewCoverBytes.Count > 0)
+        {
+            _ = DecodePreviewCoversAsync(autoPreviewCoverBytes.Take(4).ToList());
+        }
+    }
+
+    private async Task DecodeCustomCoverAsync(byte[] bytes)
+    {
+        try
+        {
+            var bmp = await Task.Run(() =>
+            {
+                using var ms = new MemoryStream(bytes);
+                return Bitmap.DecodeToWidth(ms, 600);
+            });
+            Dispatcher.UIThread.Post(() => CustomCoverImage = bmp);
+        }
+        catch { }
+    }
+
+    private async Task DecodePreviewCoversAsync(List<byte[]> coverList)
+    {
+        foreach (var bytes in coverList)
+        {
+            try
+            {
+                var bmp = await Task.Run(() =>
+                {
+                    using var ms = new MemoryStream(bytes);
+                    return Bitmap.DecodeToWidth(ms, 260);
+                });
+                Dispatcher.UIThread.Post(() => PreviewCovers.Add(bmp));
+            }
+            catch { }
+        }
+    }
+
+    [RelayCommand] private void Open() => _openAction(Id);
+    [RelayCommand] private void Rename() => _renameAction(Id);
+    [RelayCommand] private void Delete() => _deleteAction(Id);
+    [RelayCommand] private void PickCoverFromFile() => _pickCoverFileAction(Id);
+    [RelayCommand] private void PickCoverFromItem() => _pickCoverItemAction(Id);
+    [RelayCommand] private void ResetCoverToAuto() => _resetCoverAction(Id);
+}
 
 public sealed partial class LibraryCardViewModel : ViewModelBase
 {
@@ -20,6 +194,18 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
     public int ProgressPercent { get; }
     public double ProgressFraction => ProgressPercent / 100.0;
     public string ProgressLabel { get; }
+    public bool IsFavorite { get; }
+    public LibraryReadingState ReadingState { get; }
+    public bool IsRead => ReadingState == LibraryReadingState.Read;
+    public long? CollectionId { get; }
+    public IReadOnlyList<string> Tags { get; }
+    public bool HasTags => Tags.Count > 0;
+    public string TagsSummary => Tags.Count == 0
+        ? ""
+        : string.Join(" · ", Tags.Take(3)) + (Tags.Count > 3 ? $" +{Tags.Count - 3}" : "");
+
+    [ObservableProperty] private bool _isSelected;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasCover))]
     [NotifyPropertyChangedFor(nameof(CoverStretch))]
@@ -34,6 +220,7 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
     public bool CanSendToBatchExport => !ComicSourceHelpers.IsEbookFile(FilePath);
 
     private readonly Action<string> _openAction;
+    private readonly Action<string> _toggleFavoriteAction;
     private readonly Action<string> _openInExplorerAction;
     private readonly Action<ComicMetadata> _showMetadataAction;
     private readonly Action<string> _copyPathAction;
@@ -44,6 +231,7 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
         LibraryEntry entry,
         LocalizationService loc,
         Action<string> openAction,
+        Action<string> toggleFavoriteAction,
         Action<string> openInExplorerAction,
         Action<ComicMetadata> showMetadataAction,
         Action<string> copyPathAction,
@@ -53,6 +241,10 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
         FilePath = entry.FilePath;
         Title = !string.IsNullOrWhiteSpace(entry.Metadata?.Title) ? entry.Metadata.Title! : entry.Title;
         Subtitle = entry.Metadata?.FormatSubtitle() ?? "";
+        IsFavorite = entry.IsFavorite;
+        ReadingState = entry.ReadingState;
+        CollectionId = entry.CollectionId;
+        Tags = entry.Tags;
 
         var tipParts = new List<string> { entry.FilePath };
         if (entry.Metadata is { } m)
@@ -61,13 +253,29 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
             if (!string.IsNullOrWhiteSpace(m.Publisher)) tipParts.Add($"{loc["meta.publisher"]}: {m.Publisher}");
             if (m.Year.HasValue) tipParts.Add($"{loc["meta.year"]}: {m.Year}");
         }
+        if (entry.Tags.Count > 0)
+            tipParts.Add($"{loc["library.tagsDialogTitle"]}: {string.Join(", ", entry.Tags)}");
         CardToolTip = string.Join("\n", tipParts);
-        ProgressPercent = entry.TotalPages > 0
-            ? (int)Math.Round(entry.CurrentPage * 100.0 / entry.TotalPages)
-            : 0;
-        ProgressLabel = ProgressPercent > 0
-            ? loc.Translate("library.read", ("pct", ProgressPercent))
-            : loc.Translate("library.notStarted");
+
+        if (entry.ReadingState == LibraryReadingState.Read)
+        {
+            ProgressPercent = 100;
+            ProgressLabel = loc["library.stateReadBadge"];
+        }
+        else if (entry.ReadingState == LibraryReadingState.Unread)
+        {
+            ProgressPercent = 0;
+            ProgressLabel = loc["library.notStarted"];
+        }
+        else
+        {
+            ProgressPercent = entry.TotalPages > 0
+                ? Math.Clamp((int)Math.Round(entry.CurrentPage * 100.0 / entry.TotalPages), 1, 99)
+                : 0;
+            ProgressLabel = ProgressPercent > 0
+                ? loc.Translate("library.read", ("pct", ProgressPercent))
+                : loc["library.stateReading"];
+        }
 
         if (entry.CoverBytes is { Length: > 0 } coverBytes)
             _ = DecodeCoverAsync(coverBytes);
@@ -75,6 +283,7 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
         Metadata = entry.Metadata;
         HasMetadata = entry.Metadata?.HasMeaningfulInfo(entry.Title) == true;
         _openAction = openAction;
+        _toggleFavoriteAction = toggleFavoriteAction;
         _openInExplorerAction = openInExplorerAction;
         _showMetadataAction = showMetadataAction;
         _copyPathAction = copyPathAction;
@@ -91,37 +300,19 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
                 using var ms = new MemoryStream(coverBytes);
                 return Bitmap.DecodeToWidth(ms, 600);
             });
-            Avalonia.Threading.Dispatcher.UIThread.Post(() => CoverImage = bmp);
+            Dispatcher.UIThread.Post(() => CoverImage = bmp);
         }
-        catch
-        {
-        }
+        catch { }
     }
 
-    [RelayCommand]
-    private void Open() => _openAction(FilePath);
-
-    [RelayCommand]
-    private void ShowMetadata()
-    {
-        if (Metadata is not null)
-            _showMetadataAction(Metadata);
-    }
-
-    [RelayCommand]
-    private void OpenInExplorer() => _openInExplorerAction(FilePath);
-
-    [RelayCommand]
-    private void CopyPath() => _copyPathAction(FilePath);
-
-    [RelayCommand]
-    private void SendToBatchExport() => _batchExportAction(FilePath);
-
-    [RelayCommand]
-    private void ShowInFolder() => PlatformService.ShowInFolder(FilePath);
-
-    [RelayCommand]
-    private void Remove() => _removeAction(FilePath);
+    [RelayCommand] private void Open() => _openAction(FilePath);
+    [RelayCommand] private void ToggleFavorite() => _toggleFavoriteAction(FilePath);
+    [RelayCommand] private void ShowMetadata() { if (Metadata is not null) _showMetadataAction(Metadata); }
+    [RelayCommand] private void OpenInExplorer() => _openInExplorerAction(FilePath);
+    [RelayCommand] private void CopyPath() => _copyPathAction(FilePath);
+    [RelayCommand] private void SendToBatchExport() => _batchExportAction(FilePath);
+    [RelayCommand] private void ShowInFolder() => PlatformService.ShowInFolder(FilePath);
+    [RelayCommand] private void Remove() => _removeAction(FilePath);
 }
 
 public sealed partial class LibraryViewModel : ViewModelBase
@@ -133,13 +324,59 @@ public sealed partial class LibraryViewModel : ViewModelBase
     private readonly AppSettings _settings;
     private readonly LocalizationService _loc;
     private List<LibraryEntry> _allEntries = [];
+    private List<LibraryCollection> _allCollections = [];
+    private int _anchorIndex = -1;
+
+    private long? _editingCollectionId;
+    private long? _creatingParentCollectionId;
+    private List<string>? _pendingCollectionMovePaths;
+    private long? _pendingMoveCollectionId;
+    private long? _deletingCollectionId;
+    private List<string> _editingTagPaths = [];
+    private long? _pickingCoverCollectionId;
+    private bool _suppressFilterRebuild;
 
     [ObservableProperty] private string _searchQuery = "";
     [ObservableProperty] private int _sortIndex = 0; // 0: Recent, 1: Name, 2: Progress
+    [ObservableProperty] private int _readingStateFilterIndex = 0; // 0: All, 1: Unread, 2: Reading, 3: Read
+    [ObservableProperty] private bool _favoritesOnly;
+    [ObservableProperty] private int _selectedTagFilterIndex = 0; // 0: All tags, 1..N: AvailableTags[i-1]
+    [ObservableProperty] private long? _currentCollectionId;
+    [ObservableProperty] private string _currentCollectionName = "";
+
     [ObservableProperty] private bool _isEmpty = true;
+    [ObservableProperty] private bool _hasNoVisibleItems;
+    [ObservableProperty] private string _emptyVisibleMessage = "";
     [ObservableProperty] private int _cardScaleIndex;
+    [ObservableProperty] private int _selectedCount;
+
     [ObservableProperty] private ComicMetadata? _selectedMetadata;
     [ObservableProperty] private bool _isMetadataOpen;
+
+    // Modal: Crear / Renombrar colección
+    [ObservableProperty] private bool _isCollectionNameDialogOpen;
+    [ObservableProperty] private string _collectionNameDialogTitle = "";
+    [ObservableProperty] private string _collectionNameInput = "";
+
+    // Modal: Confirmar borrado de colección
+    [ObservableProperty] private bool _isDeleteCollectionDialogOpen;
+    [ObservableProperty] private string _deleteCollectionPrompt = "";
+
+    // Modal: Gestionar etiquetas
+    [ObservableProperty] private bool _isTagsDialogOpen;
+    [ObservableProperty] private string _tagsDialogTitle = "";
+    [ObservableProperty] private string _newTagInput = "";
+    public ObservableCollection<LibraryTagChoiceViewModel> TagChoices { get; } = [];
+
+    // Modal: Elegir portada desde un elemento de la colección
+    [ObservableProperty] private bool _isCoverPickerOpen;
+    public ObservableCollection<LibraryCoverPickerItemViewModel> CoverPickerItems { get; } = [];
+
+    public bool IsInsideCollection => CurrentCollectionId.HasValue;
+    public bool HasSelection => SelectedCount > 0;
+    public string SelectedCountLabel => SelectedCount > 1
+        ? _loc.Translate("library.selectedCount", ("count", SelectedCount))
+        : "";
 
     public double CardScale => ScaleSteps[Math.Clamp(CardScaleIndex, 0, ScaleSteps.Length - 1)];
     public double CardWidth => Math.Round(178.0 * CardScale);
@@ -147,12 +384,17 @@ public sealed partial class LibraryViewModel : ViewModelBase
     public double CardTitleFontSize => Math.Round(13.0 * Math.Clamp(CardScale, 0.9, 1.25), 1);
 
     public ObservableCollection<LibraryCardViewModel> Cards { get; } = [];
+    public ObservableCollection<ViewModelBase> DisplayItems { get; } = [];
+    public ObservableCollection<LibraryBreadcrumbItem> Breadcrumbs { get; } = [];
+    public ObservableCollection<string> TagFilterOptions { get; } = [];
+    public IReadOnlyList<LibraryCollection> Collections => _allCollections;
     public LocalizationService Loc => _loc;
 
     public event Action<string>? ComicOpenRequested;
     public event Action<string>? OpenInExplorerRequested;
     public event Action<string>? CopyPathRequested;
-    public event Action<string>? SendToBatchExportRequested;
+    public event Action<IReadOnlyList<string>>? SendToBatchExportRequested;
+    public event Action<long>? PickCollectionCoverFileRequested;
     public event Action? CardScaleChanged;
 
     public LibraryViewModel(
@@ -166,7 +408,12 @@ public sealed partial class LibraryViewModel : ViewModelBase
         _settings = settings;
         _loc = loc;
         _cardScaleIndex = Math.Clamp(_settings.LibraryCardScaleIndex, 0, ScaleSteps.Length - 1);
-        _loc.PropertyChanged += (_, _) => RebuildCards();
+        RebuildTagFilterOptions();
+        _loc.PropertyChanged += (_, _) =>
+        {
+            RebuildTagFilterOptions();
+            RebuildDisplayItems();
+        };
     }
 
     partial void OnCardScaleIndexChanged(int value)
@@ -175,6 +422,40 @@ public sealed partial class LibraryViewModel : ViewModelBase
         OnPropertyChanged(nameof(CardWidth));
         OnPropertyChanged(nameof(CoverHeight));
         OnPropertyChanged(nameof(CardTitleFontSize));
+    }
+
+    partial void OnCurrentCollectionIdChanged(long? value)
+    {
+        OnPropertyChanged(nameof(IsInsideCollection));
+        CurrentCollectionName = value.HasValue
+            ? _allCollections.FirstOrDefault(c => c.Id == value.Value)?.Name ?? ""
+            : "";
+        RebuildBreadcrumbs();
+    }
+
+    private void RebuildBreadcrumbs()
+    {
+        Breadcrumbs.Clear();
+        if (!CurrentCollectionId.HasValue) return;
+
+        var colMap = _allCollections.ToDictionary(c => c.Id);
+        var chain = new List<LibraryBreadcrumbItem>();
+        long? cursor = CurrentCollectionId;
+        var visited = new HashSet<long>();
+        while (cursor.HasValue && visited.Add(cursor.Value) && colMap.TryGetValue(cursor.Value, out var col))
+        {
+            chain.Add(new LibraryBreadcrumbItem(col.Id, col.Name));
+            cursor = col.ParentCollectionId;
+        }
+        chain.Reverse();
+        foreach (var item in chain)
+            Breadcrumbs.Add(item);
+    }
+
+    partial void OnSelectedCountChanged(int value)
+    {
+        OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(SelectedCountLabel));
     }
 
     public void SetCardScaleIndex(int index, bool persist = true)
@@ -198,49 +479,846 @@ public sealed partial class LibraryViewModel : ViewModelBase
         SetCardScaleIndex(next, persist: true);
     }
 
-    partial void OnSearchQueryChanged(string value) => RebuildCards();
-    partial void OnSortIndexChanged(int value) => RebuildCards();
+    partial void OnSearchQueryChanged(string value) { if (!_suppressFilterRebuild) RebuildDisplayItems(); }
+    partial void OnSortIndexChanged(int value) { if (!_suppressFilterRebuild) RebuildDisplayItems(); }
+    partial void OnReadingStateFilterIndexChanged(int value) { if (!_suppressFilterRebuild) RebuildDisplayItems(); }
+    partial void OnFavoritesOnlyChanged(bool value) { if (!_suppressFilterRebuild) RebuildDisplayItems(); }
+    partial void OnSelectedTagFilterIndexChanged(int value) { if (!_suppressFilterRebuild) RebuildDisplayItems(); }
 
     public void Refresh()
     {
         _allEntries = _libraryRepo.GetAll();
-        RebuildCards();
+        _allCollections = _libraryRepo.GetAllCollections();
+
+        if (CurrentCollectionId.HasValue && !_allCollections.Any(c => c.Id == CurrentCollectionId.Value))
+            CurrentCollectionId = null;
+        else if (CurrentCollectionId.HasValue)
+            CurrentCollectionName = _allCollections.FirstOrDefault(c => c.Id == CurrentCollectionId.Value)?.Name ?? "";
+
+        RebuildBreadcrumbs();
+        RebuildTagFilterOptions();
+        RebuildDisplayItems();
     }
 
-    private void RebuildCards()
+    private void RebuildTagFilterOptions()
+    {
+        string? prevTag = SelectedTagFilterIndex > 0 && SelectedTagFilterIndex < TagFilterOptions.Count
+            ? TagFilterOptions[SelectedTagFilterIndex]
+            : null;
+
+        _suppressFilterRebuild = true;
+        try
+        {
+            TagFilterOptions.Clear();
+            TagFilterOptions.Add(_loc["library.tagsAll"]);
+            var allTags = _libraryRepo.GetAllTags();
+            foreach (var t in allTags)
+                TagFilterOptions.Add(t);
+
+            int nextIdx = 0;
+            if (!string.IsNullOrEmpty(prevTag))
+            {
+                int found = TagFilterOptions.ToList().FindIndex(1, t => string.Equals(t, prevTag, StringComparison.OrdinalIgnoreCase));
+                if (found > 0) nextIdx = found;
+            }
+            SelectedTagFilterIndex = nextIdx;
+        }
+        finally
+        {
+            _suppressFilterRebuild = false;
+        }
+    }
+
+    private void RebuildDisplayItems()
     {
         Cards.Clear();
-        IsEmpty = _allEntries.Count == 0;
-        if (IsEmpty) return;
+        DisplayItems.Clear();
+        _anchorIndex = -1;
+        SelectedCount = 0;
 
+        IsEmpty = _allEntries.Count == 0 && _allCollections.Count == 0;
+        if (IsEmpty)
+        {
+            HasNoVisibleItems = false;
+            return;
+        }
+
+        string q = SearchQuery.Trim();
+        bool hasSearch = !string.IsNullOrEmpty(q);
+        bool hasStateFilter = ReadingStateFilterIndex > 0;
+        bool hasTagFilter = SelectedTagFilterIndex > 0 && SelectedTagFilterIndex < TagFilterOptions.Count;
+        string? activeTag = hasTagFilter ? TagFilterOptions[SelectedTagFilterIndex] : null;
+        bool hasAnyItemFilter = hasSearch || hasStateFilter || FavoritesOnly || hasTagFilter;
+
+        var colMap = _allCollections.ToDictionary(c => c.Id);
+
+        // 1. Colecciones (hijas del nivel actual, o coincidentes en búsqueda)
+        if (!hasStateFilter && !FavoritesOnly && !hasTagFilter)
+        {
+            IEnumerable<LibraryCollection> colQuery;
+            if (hasSearch)
+            {
+                if (CurrentCollectionId.HasValue)
+                {
+                    var descIds = GetDescendantCollectionIds(CurrentCollectionId.Value);
+                    colQuery = _allCollections.Where(c => c.Id != CurrentCollectionId.Value && descIds.Contains(c.Id) &&
+                                                          c.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+                }
+                else
+                {
+                    colQuery = _allCollections.Where(c => c.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+                }
+            }
+            else
+            {
+                colQuery = _allCollections.Where(c => c.ParentCollectionId == CurrentCollectionId);
+            }
+
+            foreach (var col in colQuery.OrderBy(c => c.Name, NaturalSortComparer.Instance))
+            {
+                int subCount = _allCollections.Count(c => c.ParentCollectionId == col.Id);
+                var descIds = GetDescendantCollectionIds(col.Id);
+                int totalItems = _allEntries.Count(e => e.CollectionId.HasValue && descIds.Contains(e.CollectionId.Value));
+                var previewCovers = ResolveAutoPreviewCovers(col.Id);
+
+                DisplayItems.Add(new LibraryCollectionCardViewModel(
+                    col,
+                    subCount,
+                    totalItems,
+                    previewCovers,
+                    _loc,
+                    EnterCollection,
+                    BeginRenameCollection,
+                    RequestDeleteCollection,
+                    id => PickCollectionCoverFileRequested?.Invoke(id),
+                    BeginPickCoverFromItem,
+                    ResetCollectionCover));
+            }
+        }
+
+        // 2. Elementos (obras)
         IEnumerable<LibraryEntry> query = _allEntries;
 
-        var q = SearchQuery.Trim();
-        if (!string.IsNullOrEmpty(q))
+        if (CurrentCollectionId.HasValue)
         {
-            query = query.Where(e => e.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
+            if (hasAnyItemFilter)
+            {
+                var descIds = GetDescendantCollectionIds(CurrentCollectionId.Value);
+                query = query.Where(e => e.CollectionId.HasValue && descIds.Contains(e.CollectionId.Value));
+            }
+            else
+            {
+                long cid = CurrentCollectionId.Value;
+                query = query.Where(e => e.CollectionId == cid);
+            }
         }
+        else if (!hasAnyItemFilter)
+        {
+            // En raíz sin filtros activos: ocultar elementos que ya pertenecen a una colección
+            query = query.Where(e => e.CollectionId is null);
+        }
+
+        if (FavoritesOnly)
+            query = query.Where(e => e.IsFavorite);
+
+        if (hasStateFilter)
+        {
+            var targetState = ReadingStateFilterIndex switch
+            {
+                1 => LibraryReadingState.Unread,
+                2 => LibraryReadingState.Reading,
+                3 => LibraryReadingState.Read,
+                _ => LibraryReadingState.Unread
+            };
+            query = query.Where(e => e.ReadingState == targetState);
+        }
+
+        if (activeTag is not null)
+            query = query.Where(e => e.Tags.Any(t => string.Equals(t, activeTag, StringComparison.OrdinalIgnoreCase)));
+
+        if (hasSearch)
+            query = query.Where(e => MatchesSearch(e, q, colMap));
 
         query = SortIndex switch
         {
-            1 => query.OrderBy(e => e.Title, NaturalSortComparer.Instance),
-            2 => query.OrderByDescending(e => e.TotalPages > 0 ? (double)e.CurrentPage / e.TotalPages : 0.0),
+            1 => query.OrderBy(e => !string.IsNullOrWhiteSpace(e.Metadata?.Title) ? e.Metadata.Title! : e.Title, NaturalSortComparer.Instance),
+            2 => query.OrderByDescending(e => e.ReadingState == LibraryReadingState.Read ? 1.0 : (e.TotalPages > 0 ? (double)e.CurrentPage / e.TotalPages : 0.0)),
             _ => query.OrderByDescending(e => e.LastOpenedUtc)
         };
 
         foreach (var entry in query)
         {
-            Cards.Add(new LibraryCardViewModel(
+            var card = new LibraryCardViewModel(
                 entry,
                 _loc,
                 fp => ComicOpenRequested?.Invoke(fp),
+                ToggleSingleFavorite,
                 fp => OpenInExplorerRequested?.Invoke(fp),
                 ShowMetadataModal,
                 fp => CopyPathRequested?.Invoke(fp),
-                fp => SendToBatchExportRequested?.Invoke(fp),
-                RemoveEntry));
+                fp => SendToBatchExportRequested?.Invoke([fp]),
+                RemoveEntry);
+            Cards.Add(card);
+            DisplayItems.Add(card);
         }
+
+        HasNoVisibleItems = DisplayItems.Count == 0;
+        EmptyVisibleMessage = CurrentCollectionId.HasValue && !hasAnyItemFilter
+            ? _loc["library.collectionEmpty"]
+            : _loc["library.noFilterResults"];
     }
+
+    private static bool MatchesSearch(LibraryEntry e, string q, Dictionary<long, LibraryCollection> colMap)
+    {
+        if (e.Title.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+        if (e.FilePath.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+        if (e.Tags.Any(t => t.Contains(q, StringComparison.OrdinalIgnoreCase))) return true;
+
+        long? cursor = e.CollectionId;
+        var visited = new HashSet<long>();
+        while (cursor.HasValue && visited.Add(cursor.Value) && colMap.TryGetValue(cursor.Value, out var col))
+        {
+            if (col.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
+                return true;
+            cursor = col.ParentCollectionId;
+        }
+
+        if (e.Metadata is { } m)
+        {
+            if (!string.IsNullOrWhiteSpace(m.Title) && m.Title.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrWhiteSpace(m.Series) && m.Series.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrWhiteSpace(m.Writer) && m.Writer.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrWhiteSpace(m.Penciller) && m.Penciller.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrWhiteSpace(m.Publisher) && m.Publisher.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrWhiteSpace(m.Summary) && m.Summary.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    private HashSet<long> GetDescendantCollectionIds(long rootId)
+    {
+        var result = new HashSet<long> { rootId };
+        var queue = new Queue<long>();
+        queue.Enqueue(rootId);
+
+        while (queue.Count > 0)
+        {
+            long cur = queue.Dequeue();
+            foreach (var child in _allCollections)
+            {
+                if (child.ParentCollectionId == cur && result.Add(child.Id))
+                    queue.Enqueue(child.Id);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Opción 1 para collage 2×2: prioriza 1 portada representativa por cada subcolección hija
+    /// (personalizada o primera portada disponible en su subárbol) y completa con obras directas o descendientes.
+    /// </summary>
+    private List<byte[]> ResolveAutoPreviewCovers(long collectionId)
+    {
+        var covers = new List<byte[]>(4);
+        var seen = new HashSet<byte[]>();
+
+        void AddCover(byte[]? bytes)
+        {
+            if (covers.Count >= 4 || bytes is not { Length: > 0 }) return;
+            if (seen.Add(bytes))
+                covers.Add(bytes);
+        }
+
+        var directChildren = _allCollections
+            .Where(c => c.ParentCollectionId == collectionId)
+            .OrderBy(c => c.Name, NaturalSortComparer.Instance)
+            .ToList();
+
+        foreach (var child in directChildren)
+        {
+            if (covers.Count >= 4) break;
+            if (child.CustomCoverBytes is { Length: > 0 })
+            {
+                AddCover(child.CustomCoverBytes);
+                continue;
+            }
+
+            var childDesc = GetDescendantCollectionIds(child.Id);
+            var firstItemCover = _allEntries
+                .Where(e => e.CollectionId.HasValue && childDesc.Contains(e.CollectionId.Value) && e.CoverBytes is { Length: > 0 })
+                .Select(e => e.CoverBytes!)
+                .FirstOrDefault();
+            AddCover(firstItemCover);
+        }
+
+        if (covers.Count < 4)
+        {
+            foreach (var e in _allEntries.Where(e => e.CollectionId == collectionId && e.CoverBytes is { Length: > 0 }))
+            {
+                AddCover(e.CoverBytes);
+                if (covers.Count >= 4) break;
+            }
+        }
+
+        if (covers.Count < 4)
+        {
+            var allDesc = GetDescendantCollectionIds(collectionId);
+            foreach (var e in _allEntries.Where(e => e.CollectionId.HasValue && allDesc.Contains(e.CollectionId.Value) && e.CoverBytes is { Length: > 0 }))
+            {
+                AddCover(e.CoverBytes);
+                if (covers.Count >= 4) break;
+            }
+        }
+
+        return covers;
+    }
+
+    public static List<HierarchicalCollectionOption> BuildHierarchicalCollections(
+        IReadOnlyList<LibraryCollection> all,
+        long? excludeSubtreeOfId = null)
+    {
+        var result = new List<HierarchicalCollectionOption>();
+        var visited = new HashSet<long>();
+
+        void Visit(long? parentId, int depth)
+        {
+            var children = all
+                .Where(c => c.ParentCollectionId == parentId)
+                .OrderBy(c => c.Name, NaturalSortComparer.Instance);
+
+            foreach (var c in children)
+            {
+                if (excludeSubtreeOfId.HasValue && c.Id == excludeSubtreeOfId.Value)
+                    continue;
+                if (!visited.Add(c.Id))
+                    continue;
+
+                string label = depth == 0
+                    ? $"📁 {c.Name}"
+                    : $"{new string(' ', depth * 3)}└ 📁 {c.Name}";
+                result.Add(new HierarchicalCollectionOption(c, depth, label));
+                Visit(c.Id, depth + 1);
+            }
+        }
+
+        Visit(null, 0);
+        return result;
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // NAVEGACIÓN DE COLECCIONES
+    // ═══════════════════════════════════════════════════════════════
+
+    public void EnterCollection(long collectionId)
+    {
+        if (!_allCollections.Any(c => c.Id == collectionId)) return;
+        CurrentCollectionId = collectionId;
+        RebuildDisplayItems();
+    }
+
+    [RelayCommand]
+    public void GoHome()
+    {
+        if (CurrentCollectionId is null) return;
+        CurrentCollectionId = null;
+        RebuildDisplayItems();
+    }
+
+    [RelayCommand]
+    public void GoUp()
+    {
+        if (!CurrentCollectionId.HasValue) return;
+        var cur = _allCollections.FirstOrDefault(c => c.Id == CurrentCollectionId.Value);
+        CurrentCollectionId = cur?.ParentCollectionId;
+        RebuildDisplayItems();
+    }
+
+    [RelayCommand]
+    public void NavigateToBreadcrumb(LibraryBreadcrumbItem? crumb)
+    {
+        if (crumb is null) return;
+        if (CurrentCollectionId == crumb.CollectionId) return;
+        CurrentCollectionId = crumb.CollectionId;
+        RebuildDisplayItems();
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // SELECCIÓN Y TECLADO
+    // ═══════════════════════════════════════════════════════════════
+
+    public void HandleItemClick(ViewModelBase item, bool ctrl, bool shift)
+    {
+        int idx = DisplayItems.IndexOf(item);
+        if (idx < 0) return;
+
+        if (shift && _anchorIndex >= 0 && _anchorIndex < DisplayItems.Count)
+        {
+            if (!ctrl) ClearSelectionInternal();
+            int start = Math.Min(_anchorIndex, idx);
+            int end = Math.Max(_anchorIndex, idx);
+            for (int i = start; i <= end; i++)
+                SetItemSelected(DisplayItems[i], true);
+        }
+        else if (ctrl)
+        {
+            SetItemSelected(item, !IsItemSelected(item));
+            _anchorIndex = idx;
+        }
+        else
+        {
+            ClearSelectionInternal();
+            SetItemSelected(item, true);
+            _anchorIndex = idx;
+        }
+        UpdateSelectedCount();
+    }
+
+    public void EnsureContextSelection(ViewModelBase item)
+    {
+        if (!IsItemSelected(item))
+            HandleItemClick(item, ctrl: false, shift: false);
+    }
+
+    public void ClearSelection()
+    {
+        ClearSelectionInternal();
+        _anchorIndex = -1;
+        UpdateSelectedCount();
+    }
+
+    public void SelectAll()
+    {
+        for (int i = 0; i < DisplayItems.Count; i++)
+            SetItemSelected(DisplayItems[i], true);
+        if (DisplayItems.Count > 0 && _anchorIndex < 0)
+            _anchorIndex = 0;
+        UpdateSelectedCount();
+    }
+
+    public int SelectByDelta(int delta, bool extendSelection)
+    {
+        if (DisplayItems.Count == 0) return -1;
+        int current = _anchorIndex;
+        if (current < 0 || current >= DisplayItems.Count)
+            current = delta >= 0 ? 0 : DisplayItems.Count - 1;
+        else
+            current = Math.Clamp(current + delta, 0, DisplayItems.Count - 1);
+
+        if (extendSelection && _anchorIndex >= 0 && _anchorIndex < DisplayItems.Count)
+        {
+            ClearSelectionInternal();
+            int start = Math.Min(_anchorIndex, current);
+            int end = Math.Max(_anchorIndex, current);
+            for (int i = start; i <= end; i++)
+                SetItemSelected(DisplayItems[i], true);
+            // Mantener _anchorIndex fijo mientras se extiende, pero devolver current para scroll
+            UpdateSelectedCount();
+            return current;
+        }
+
+        ClearSelectionInternal();
+        SetItemSelected(DisplayItems[current], true);
+        _anchorIndex = current;
+        UpdateSelectedCount();
+        return current;
+    }
+
+    public int SelectEdge(bool toEnd, bool extendSelection)
+    {
+        if (DisplayItems.Count == 0) return -1;
+        int target = toEnd ? DisplayItems.Count - 1 : 0;
+        if (extendSelection && _anchorIndex >= 0 && _anchorIndex < DisplayItems.Count)
+        {
+            ClearSelectionInternal();
+            int start = Math.Min(_anchorIndex, target);
+            int end = Math.Max(_anchorIndex, target);
+            for (int i = start; i <= end; i++)
+                SetItemSelected(DisplayItems[i], true);
+            UpdateSelectedCount();
+            return target;
+        }
+
+        ClearSelectionInternal();
+        SetItemSelected(DisplayItems[target], true);
+        _anchorIndex = target;
+        UpdateSelectedCount();
+        return target;
+    }
+
+    public void OpenSelectedItems()
+    {
+        var selectedCols = DisplayItems.OfType<LibraryCollectionCardViewModel>().Where(c => c.IsSelected).ToList();
+        var selectedFiles = GetSelectedFileCards();
+
+        if (selectedFiles.Count == 0 && selectedCols.Count == 1)
+        {
+            EnterCollection(selectedCols[0].Id);
+            return;
+        }
+
+        foreach (var card in selectedFiles)
+            ComicOpenRequested?.Invoke(card.FilePath);
+    }
+
+    public List<LibraryCardViewModel> GetSelectedFileCards()
+        => DisplayItems.OfType<LibraryCardViewModel>().Where(c => c.IsSelected).ToList();
+
+    public List<LibraryCollectionCardViewModel> GetSelectedCollections()
+        => DisplayItems.OfType<LibraryCollectionCardViewModel>().Where(c => c.IsSelected).ToList();
+
+    public bool CanShowContextMenuForSelection()
+    {
+        int colCount = 0;
+        int fileCount = 0;
+        foreach (var item in DisplayItems)
+        {
+            if (item is LibraryCollectionCardViewModel { IsSelected: true }) colCount++;
+            else if (item is LibraryCardViewModel { IsSelected: true }) fileCount++;
+        }
+
+        if (colCount > 0 && fileCount > 0) return false;
+        if (colCount > 1) return false;
+        return colCount == 1 || fileCount >= 1;
+    }
+
+    public ViewModelBase? GetPrimarySelectedItem()
+    {
+        if (_anchorIndex >= 0 && _anchorIndex < DisplayItems.Count && IsItemSelected(DisplayItems[_anchorIndex]))
+            return DisplayItems[_anchorIndex];
+        return DisplayItems.FirstOrDefault(IsItemSelected);
+    }
+
+    private void ClearSelectionInternal()
+    {
+        foreach (var item in DisplayItems)
+            SetItemSelected(item, false);
+    }
+
+    private static bool IsItemSelected(ViewModelBase item) => item switch
+    {
+        LibraryCardViewModel c => c.IsSelected,
+        LibraryCollectionCardViewModel col => col.IsSelected,
+        _ => false
+    };
+
+    private static void SetItemSelected(ViewModelBase item, bool selected)
+    {
+        if (item is LibraryCardViewModel c) c.IsSelected = selected;
+        else if (item is LibraryCollectionCardViewModel col) col.IsSelected = selected;
+    }
+
+    private void UpdateSelectedCount()
+    {
+        SelectedCount = DisplayItems.Count(IsItemSelected);
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // ACCIONES SOBRE OBRAS (INDIVIDUAL Y LOTE)
+    // ═══════════════════════════════════════════════════════════════
+
+    private void ToggleSingleFavorite(string filePath)
+    {
+        var entry = _allEntries.FirstOrDefault(e => string.Equals(e.FilePath, filePath, StringComparison.OrdinalIgnoreCase));
+        if (entry is null) return;
+        _libraryRepo.SetFavorite(entry.FilePath, !entry.IsFavorite);
+        Refresh();
+    }
+
+    public void SetFavoritesForPaths(IReadOnlyList<string> paths, bool isFavorite)
+    {
+        if (paths.Count == 0) return;
+        _libraryRepo.SetFavorites(paths, isFavorite);
+        Refresh();
+    }
+
+    public void SetReadingStateForPaths(IReadOnlyList<string> paths, LibraryReadingState state)
+    {
+        if (paths.Count == 0) return;
+        _libraryRepo.SetReadingStates(paths, state);
+        Refresh();
+    }
+
+    public void MovePathsToCollection(IReadOnlyList<string> paths, long? collectionId)
+    {
+        if (paths.Count == 0) return;
+        _libraryRepo.SetItemsCollection(paths, collectionId);
+        Refresh();
+    }
+
+    public void CopyPaths(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0) return;
+        CopyPathRequested?.Invoke(string.Join(Environment.NewLine, paths));
+    }
+
+    public void SendPathsToBatchExport(IReadOnlyList<string> paths)
+    {
+        var eligible = paths.Where(p => !ComicSourceHelpers.IsEbookFile(p)).ToList();
+        if (eligible.Count > 0)
+            SendToBatchExportRequested?.Invoke(eligible);
+    }
+
+    public void RemovePaths(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0) return;
+        _libraryRepo.RemoveMany(paths);
+        Refresh();
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // MODALES DE COLECCIONES (CREAR / RENOMBRAR / ELIMINAR / PORTADA)
+    // ═══════════════════════════════════════════════════════════════
+
+    [RelayCommand]
+    public void BeginCreateCollection()
+    {
+        _editingCollectionId = null;
+        _creatingParentCollectionId = CurrentCollectionId;
+        _pendingCollectionMovePaths = null;
+        _pendingMoveCollectionId = null;
+        CollectionNameDialogTitle = _loc["library.newCollectionTitle"];
+        CollectionNameInput = "";
+        IsCollectionNameDialogOpen = true;
+    }
+
+    public void BeginCreateCollectionForPaths(IReadOnlyList<string> paths)
+    {
+        _editingCollectionId = null;
+        _creatingParentCollectionId = CurrentCollectionId;
+        _pendingCollectionMovePaths = paths.ToList();
+        _pendingMoveCollectionId = null;
+        CollectionNameDialogTitle = _loc["library.newCollectionTitle"];
+        CollectionNameInput = "";
+        IsCollectionNameDialogOpen = true;
+    }
+
+    public void BeginCreateCollectionForMovingCollection(long collectionId)
+    {
+        _editingCollectionId = null;
+        _creatingParentCollectionId = CurrentCollectionId;
+        _pendingCollectionMovePaths = null;
+        _pendingMoveCollectionId = collectionId;
+        CollectionNameDialogTitle = _loc["library.newCollectionTitle"];
+        CollectionNameInput = "";
+        IsCollectionNameDialogOpen = true;
+    }
+
+    public void BeginRenameCollection(long collectionId)
+    {
+        var col = _allCollections.FirstOrDefault(c => c.Id == collectionId);
+        if (col is null) return;
+        _editingCollectionId = collectionId;
+        _creatingParentCollectionId = col.ParentCollectionId;
+        _pendingCollectionMovePaths = null;
+        _pendingMoveCollectionId = null;
+        CollectionNameDialogTitle = _loc["library.renameCollection"];
+        CollectionNameInput = col.Name;
+        IsCollectionNameDialogOpen = true;
+    }
+
+    [RelayCommand]
+    public void ConfirmCollectionName()
+    {
+        string name = CollectionNameInput.Trim();
+        if (string.IsNullOrWhiteSpace(name)) return;
+
+        if (_editingCollectionId.HasValue)
+        {
+            _libraryRepo.RenameCollection(_editingCollectionId.Value, name);
+        }
+        else
+        {
+            var created = _libraryRepo.CreateCollection(name, _creatingParentCollectionId);
+            if (_pendingCollectionMovePaths is { Count: > 0 })
+                _libraryRepo.SetItemsCollection(_pendingCollectionMovePaths, created.Id);
+            else if (_pendingMoveCollectionId.HasValue)
+                _libraryRepo.MoveCollection(_pendingMoveCollectionId.Value, created.Id);
+        }
+
+        IsCollectionNameDialogOpen = false;
+        _editingCollectionId = null;
+        _creatingParentCollectionId = null;
+        _pendingCollectionMovePaths = null;
+        _pendingMoveCollectionId = null;
+        Refresh();
+    }
+
+    public void MoveCollectionToParent(long collectionId, long? newParentId)
+    {
+        _libraryRepo.MoveCollection(collectionId, newParentId);
+        Refresh();
+    }
+
+    [RelayCommand]
+    public void CancelCollectionName()
+    {
+        IsCollectionNameDialogOpen = false;
+        _editingCollectionId = null;
+        _pendingCollectionMovePaths = null;
+        _pendingMoveCollectionId = null;
+    }
+
+    public void RequestDeleteCollection(long collectionId)
+    {
+        var col = _allCollections.FirstOrDefault(c => c.Id == collectionId);
+        if (col is null) return;
+        _deletingCollectionId = collectionId;
+        DeleteCollectionPrompt = _loc.Translate("library.deleteCollectionConfirm", ("name", col.Name));
+        IsDeleteCollectionDialogOpen = true;
+    }
+
+    [RelayCommand]
+    public void ConfirmDeleteCollection()
+    {
+        if (_deletingCollectionId.HasValue)
+        {
+            if (CurrentCollectionId == _deletingCollectionId.Value)
+            {
+                var deletedCol = _allCollections.FirstOrDefault(c => c.Id == _deletingCollectionId.Value);
+                CurrentCollectionId = deletedCol?.ParentCollectionId;
+            }
+            _libraryRepo.DeleteCollection(_deletingCollectionId.Value);
+        }
+        IsDeleteCollectionDialogOpen = false;
+        _deletingCollectionId = null;
+        Refresh();
+    }
+
+    [RelayCommand]
+    public void CancelDeleteCollection()
+    {
+        IsDeleteCollectionDialogOpen = false;
+        _deletingCollectionId = null;
+    }
+
+    public void SetCollectionCoverFromBytes(long collectionId, byte[]? coverBytes)
+    {
+        _libraryRepo.SetCollectionCover(collectionId, coverBytes);
+        Refresh();
+    }
+
+    public void ResetCollectionCover(long collectionId)
+    {
+        _libraryRepo.SetCollectionCover(collectionId, null);
+        Refresh();
+    }
+
+    public void BeginPickCoverFromItem(long collectionId)
+    {
+        _pickingCoverCollectionId = collectionId;
+        CoverPickerItems.Clear();
+        var descIds = GetDescendantCollectionIds(collectionId);
+        var itemsWithCover = _allEntries
+            .Where(e => e.CollectionId.HasValue && descIds.Contains(e.CollectionId.Value) && e.CoverBytes is { Length: > 0 })
+            .OrderBy(e => e.Title, NaturalSortComparer.Instance);
+        foreach (var e in itemsWithCover)
+            CoverPickerItems.Add(new LibraryCoverPickerItemViewModel(
+                !string.IsNullOrWhiteSpace(e.Metadata?.Title) ? e.Metadata.Title! : e.Title,
+                e.CoverBytes!));
+
+        if (CoverPickerItems.Count > 0)
+            IsCoverPickerOpen = true;
+    }
+
+    [RelayCommand]
+    public void SelectCoverFromItem(LibraryCoverPickerItemViewModel? item)
+    {
+        if (item is not null && _pickingCoverCollectionId.HasValue)
+            _libraryRepo.SetCollectionCover(_pickingCoverCollectionId.Value, item.CoverBytes);
+        IsCoverPickerOpen = false;
+        _pickingCoverCollectionId = null;
+        Refresh();
+    }
+
+    [RelayCommand]
+    public void CancelCoverPicker()
+    {
+        IsCoverPickerOpen = false;
+        _pickingCoverCollectionId = null;
+        CoverPickerItems.Clear();
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // MODAL DE ETIQUETAS (INDIVIDUAL Y LOTE)
+    // ═══════════════════════════════════════════════════════════════
+
+    public void BeginManageTags(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0) return;
+        _editingTagPaths = paths.ToList();
+        TagsDialogTitle = paths.Count == 1
+            ? _loc["library.tagsDialogTitle"]
+            : $"{_loc["library.tagsDialogTitle"]} ({paths.Count})";
+        NewTagInput = "";
+        TagChoices.Clear();
+
+        var selectedEntries = _allEntries
+            .Where(e => _editingTagPaths.Any(p => string.Equals(p, e.FilePath, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        var allTags = _libraryRepo.GetAllTags();
+        foreach (var tag in allTags)
+        {
+            bool allHave = selectedEntries.Count > 0 &&
+                selectedEntries.All(e => e.Tags.Any(t => string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)));
+            TagChoices.Add(new LibraryTagChoiceViewModel(tag, allHave));
+        }
+
+        IsTagsDialogOpen = true;
+    }
+
+    [RelayCommand]
+    public void AddNewTagChoice()
+    {
+        string clean = NewTagInput.Trim();
+        if (string.IsNullOrWhiteSpace(clean)) return;
+
+        var existing = TagChoices.FirstOrDefault(t => string.Equals(t.Name, clean, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+            existing.IsChecked = true;
+        else
+            TagChoices.Add(new LibraryTagChoiceViewModel(clean, isChecked: true));
+
+        NewTagInput = "";
+    }
+
+    [RelayCommand]
+    public void ConfirmTags()
+    {
+        if (!string.IsNullOrWhiteSpace(NewTagInput))
+            AddNewTagChoice();
+
+        if (_editingTagPaths.Count == 1)
+        {
+            var chosen = TagChoices.Where(t => t.IsChecked).Select(t => t.Name).ToList();
+            _libraryRepo.SetItemTags(_editingTagPaths[0], chosen);
+        }
+        else if (_editingTagPaths.Count > 1)
+        {
+            foreach (var choice in TagChoices)
+            {
+                if (choice.IsChecked)
+                    _libraryRepo.AddTagToItems(_editingTagPaths, choice.Name);
+                else
+                    _libraryRepo.RemoveTagFromItems(_editingTagPaths, choice.Name);
+            }
+        }
+
+        IsTagsDialogOpen = false;
+        _editingTagPaths = [];
+        Refresh();
+    }
+
+    [RelayCommand]
+    public void CancelTags()
+    {
+        IsTagsDialogOpen = false;
+        _editingTagPaths = [];
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // METADATOS Y LIMPIEZA
+    // ═══════════════════════════════════════════════════════════════
 
     private void ShowMetadataModal(ComicMetadata metadata)
     {
@@ -261,6 +1339,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
 
     public void ClearAll()
     {
+        CurrentCollectionId = null;
         _libraryRepo.ClearAll();
         Refresh();
     }

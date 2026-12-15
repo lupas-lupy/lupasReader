@@ -99,14 +99,17 @@ public sealed class ExplorerCoverService
         string ext = Path.GetExtension(name);
 
         if (isFb2Zip || string.Equals(ext, ".fb2", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(ext, ".epub", StringComparison.OrdinalIgnoreCase))
+            string.Equals(ext, ".epub", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ext, ".md", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ext, ".markdown", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase))
         {
-            var book = await Task.Run(() => EpubBook.OpenDocument(filePath), ct).ConfigureAwait(false);
+            using var book = await Task.Run(() => EpubBook.OpenDocument(filePath), ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             if (book.CoverBytes is { Length: > 0 })
                 return EncodeCoverBytes(book.CoverBytes);
             if (!book.IsComicLike)
-                return null;
+                return book.GetOrRenderCoverBytes();
             // Si es EPUB de solo imágenes sin portada declarada, cae al extractor de cómic.
         }
 

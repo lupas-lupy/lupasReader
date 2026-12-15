@@ -126,4 +126,51 @@ public sealed class MarkdownTableTests
             if (File.Exists(tmp)) File.Delete(tmp);
         }
     }
+
+    [Fact]
+    public void PaginateBlocks_SplitsLargeTableAcrossPagesByRowsAndRepeatsHeader()
+    {
+        var rows = new List<EpubTableRow>
+        {
+            new([new EpubTableCell([new EpubInlineSpan("Columna 1")]), new EpubTableCell([new EpubInlineSpan("Columna 2")])], IsHeader: true)
+        };
+        for (int i = 1; i <= 15; i++)
+        {
+            rows.Add(new([
+                new EpubTableCell([new EpubInlineSpan($"Fila {i}")]),
+                new EpubTableCell([new EpubInlineSpan($"Valor {i}")])
+            ], IsHeader: false));
+        }
+
+        var blocks = new List<EpubContentBlock>
+        {
+            new(EpubBlockKind.Heading1, [new EpubInlineSpan("Tabla grande")]),
+            new(EpubBlockKind.Table, [], TableRows: rows)
+        };
+
+        var pages = EpubHtmlParser.PaginateBlocks(
+            blocks,
+            usableHeight: 300,
+            contentWidth: 700,
+            fontSize: 18,
+            lineHeight: 1.6);
+
+        Assert.True(pages.Count >= 3, $"Se esperaban al menos 3 páginas, hubo {pages.Count}");
+
+        var allDataRows = new List<string>();
+        foreach (var page in pages)
+        {
+            var tableOnPage = Assert.Single(page, b => b.Kind == EpubBlockKind.Table);
+            Assert.True(tableOnPage.TableRows!.Count >= 2);
+            Assert.True(tableOnPage.TableRows[0].IsHeader);
+            Assert.Equal("Columna 1", tableOnPage.TableRows[0].Cells[0].Inlines[0].Text);
+
+            foreach (var r in tableOnPage.TableRows.Skip(1))
+                allDataRows.Add(r.Cells[0].Inlines[0].Text);
+        }
+
+        Assert.Equal(15, allDataRows.Count);
+        for (int i = 1; i <= 15; i++)
+            Assert.Equal($"Fila {i}", allDataRows[i - 1]);
+    }
 }

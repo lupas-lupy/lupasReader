@@ -715,7 +715,7 @@ public partial class EpubReaderView : UserControl
                 };
 
             case EpubBlockKind.Table:
-                return BuildTableControl(block, vm);
+                return BuildTableControl(block, vm, chapterBlockIndex);
 
             case EpubBlockKind.Image:
                 if (string.IsNullOrEmpty(block.ImagePath)) return null;
@@ -794,7 +794,7 @@ public partial class EpubReaderView : UserControl
         }
     }
 
-    private static Control? BuildTableControl(EpubContentBlock block, EpubReaderViewModel vm)
+    private static Control? BuildTableControl(EpubContentBlock block, EpubReaderViewModel vm, int chapterBlockIndex)
     {
         var rows = block.TableRows;
         if (rows is null || rows.Count == 0) return null;
@@ -858,6 +858,8 @@ public partial class EpubReaderView : UserControl
                     _ => TextAlignment.Left
                 };
                 FontWeight baseWeight = row.IsHeader ? FontWeight.SemiBold : FontWeight.Normal;
+                string cellText = string.Concat(cell.Inlines.Select(s => s.Text));
+                var cellHighlights = CollectTextHighlights(cellText, vm, chapterBlockIndex);
                 var tb = BuildSingleSelectableText(
                     cell.Inlines,
                     vm,
@@ -865,7 +867,9 @@ public partial class EpubReaderView : UserControl
                     baseWeight,
                     new Thickness(0),
                     align,
-                    double.NaN);
+                    double.NaN,
+                    highlights: cellHighlights);
+                tb.Tag = chapterBlockIndex;
                 tb.Width = double.NaN;
                 tb.HorizontalAlignment = HorizontalAlignment.Stretch;
                 tb.VerticalAlignment = VerticalAlignment.Center;
@@ -946,8 +950,16 @@ public partial class EpubReaderView : UserControl
         int chapterBlockIndex,
         string? prefix)
     {
-        var list = new List<(int Start, int End, IBrush Brush)>();
         string fullText = (prefix ?? "") + EpubReaderViewModel.ExtractPlainText(block);
+        return CollectTextHighlights(fullText, vm, chapterBlockIndex);
+    }
+
+    private static List<(int Start, int End, IBrush Brush)> CollectTextHighlights(
+        string fullText,
+        EpubReaderViewModel vm,
+        int chapterBlockIndex)
+    {
+        var list = new List<(int Start, int End, IBrush Brush)>();
         if (string.IsNullOrEmpty(fullText)) return list;
 
         if (vm.ShowHighlights)

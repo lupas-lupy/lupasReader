@@ -5,6 +5,7 @@ using LupasReader.Services;
 using LupasReader.Services.Epub;
 using LupasReader.Services.Sources;
 using LupasReader.ViewModels;
+using Microsoft.Extensions.DependencyInjection;
 using SkiaSharp;
 using Xunit;
 
@@ -1436,6 +1437,1430 @@ public sealed class ComicReaderTests : IDisposable
 
         using var outArchive = new System.IO.Compression.ZipArchive(File.OpenRead(outZip), System.IO.Compression.ZipArchiveMode.Read);
         Assert.Contains(outArchive.Entries, e => e.FullName.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void WebtoonPage_CopySkBitmapToBuffer_CopiesBgra8888AndConvertsOtherFormats()
+    {
+        // 1. Bgra8888 directo con RowBytes distinto (stride con padding)
+        using var bgra = new SKBitmap(new SKImageInfo(3, 2, SKColorType.Bgra8888, SKAlphaType.Premul));
+        bgra.SetPixel(0, 0, new SKColor(10, 20, 30, 255));
+        bgra.SetPixel(2, 1, new SKColor(200, 150, 100, 255));
+
+        int paddedRowBytes = 3 * 4 + 8;
+        byte[] dstBgra = new byte[paddedRowBytes * 2];
+        var hDst = System.Runtime.InteropServices.GCHandle.Alloc(dstBgra, System.Runtime.InteropServices.GCHandleType.Pinned);
+        try
+        {
+            Assert.True(WebtoonPageViewModel.CopySkBitmapToBuffer(bgra, hDst.AddrOfPinnedObject(), paddedRowBytes));
+        }
+        finally
+        {
+            hDst.Free();
+        }
+
+        // Pixel (0,0) -> BGRA: 30, 20, 10, 255
+        Assert.Equal(30, dstBgra[0]);
+        Assert.Equal(20, dstBgra[1]);
+        Assert.Equal(10, dstBgra[2]);
+        Assert.Equal(255, dstBgra[3]);
+
+        // Pixel (2,1) -> offset paddedRowBytes + 2*4 -> BGRA: 100, 150, 200, 255
+        int p21 = paddedRowBytes + 8;
+        Assert.Equal(100, dstBgra[p21]);
+        Assert.Equal(150, dstBgra[p21 + 1]);
+        Assert.Equal(200, dstBgra[p21 + 2]);
+        Assert.Equal(255, dstBgra[p21 + 3]);
+
+        // 2. Formato distinto (Rgba8888) convertido a Bgra8888 Premul en destino
+        using var rgba = new SKBitmap(new SKImageInfo(2, 2, SKColorType.Rgba8888, SKAlphaType.Opaque));
+        rgba.SetPixel(1, 0, new SKColor(40, 80, 120, 255));
+
+        byte[] dstConverted = new byte[2 * 4 * 2];
+        var hConv = System.Runtime.InteropServices.GCHandle.Alloc(dstConverted, System.Runtime.InteropServices.GCHandleType.Pinned);
+        try
+        {
+            Assert.True(WebtoonPageViewModel.CopySkBitmapToBuffer(rgba, hConv.AddrOfPinnedObject(), 2 * 4));
+        }
+        finally
+        {
+            hConv.Free();
+        }
+
+        // Pixel (1,0) en BGRA -> B=120, G=80, R=40, A=255
+        Assert.Equal(120, dstConverted[4]);
+        Assert.Equal(80, dstConverted[5]);
+        Assert.Equal(40, dstConverted[6]);
+        Assert.Equal(255, dstConverted[7]);
+    }
+
+    [Fact]
+    public void ReaderViewModel_WebtoonPreservesAndRestoresModesAndPersistsWebtoonZoom()
+    {
+        var cbzPath = CreateSampleCbz("webtoon_state.cbz");
+        var db = new AppDatabase(Path.Combine(_tempDir, "webtoon_state.db"));
+        var libRepo = new LibraryRepository(db);
+        var thumbRepo = new ThumbnailCacheRepository(db);
+        var settings = new AppSettings { ViewMode = ViewMode.Double, FitMode = FitMode.Original, MangaMode = true };
+        var loc = new LocalizationService();
+        var imgProc = new ImageProcessingService();
+
+        libRepo.TouchOpened(cbzPath, 4, new ComicImageSettings());
+        var initialEntry = libRepo.GetByPath(cbzPath)!;
+        using (var source = ComicSourceFactory.Open(cbzPath))
+        using (var vm = new ReaderViewModel(source, imgProc, libRepo, thumbRepo, settings, loc, initialEntry.ImageSettings!, 0, () => { }))
+        {
+            vm.SetZoomFromDoubleClick(2.0);
+            Assert.Equal(ViewMode.Double, vm.ViewMode);
+            Assert.Equal(FitMode.Original, vm.FitMode);
+            Assert.True(vm.MangaMode);
+            Assert.Equal(2.0, vm.ZoomFactor);
+
+            // Primera vez en Webtoon: usa zoom por defecto 1.0 y recuerda los modos anteriores
+            vm.SetViewModeCommand.Execute("Webtoon");
+            Assert.True(vm.IsWebtoonMode);
+            Assert.Equal(1.0, vm.ZoomFactor);
+
+            // En Webtoon, los comandos bloqueados no alteran los modos ni permiten cambiarlos
+            vm.SetFitModeCommand.Execute("FitWidth");
+            vm.ToggleManga();
+            Assert.Equal(FitMode.Original, vm.FitMode);
+            Assert.True(vm.MangaMode);
+
+            // Modificar zoom en Webtoon
+            vm.SetZoomFromDoubleClick(1.65);
+            Assert.Equal(1.65, vm.ZoomFactor);
+
+            // Al salir de Webtoon, restaura FitMode=Original, MangaMode=true y ZoomFactor=2.0
+            vm.SetViewModeCommand.Execute("Single");
+            Assert.False(vm.IsWebtoonMode);
+            Assert.Equal(FitMode.Original, vm.FitMode);
+            Assert.True(vm.MangaMode);
+            Assert.Equal(2.0, vm.ZoomFactor);
+
+            // Volver a entrar en Webtoon en la misma sesión recupera 1.65
+            vm.SetViewModeCommand.Execute("Webtoon");
+            Assert.Equal(1.65, vm.ZoomFactor);
+        }
+
+        // Reabrir el mismo cómic desde SQLite recupera el último WebtoonZoom guardado (1.65)
+        var reloaded = libRepo.GetByPath(cbzPath);
+        Assert.NotNull(reloaded?.ImageSettings?.WebtoonZoom);
+        Assert.Equal(1.65, reloaded!.ImageSettings!.WebtoonZoom!.Value, 3);
+
+        settings.ViewMode = ViewMode.Single;
+        using (var source2 = ComicSourceFactory.Open(cbzPath))
+        using (var vm2 = new ReaderViewModel(source2, imgProc, libRepo, thumbRepo, settings, loc, reloaded.ImageSettings!, 0, () => { }))
+        {
+            vm2.SetViewModeCommand.Execute("Webtoon");
+            Assert.Equal(1.65, vm2.ZoomFactor, 3);
+        }
+    }
+
+    [Fact]
+    public void EpubReaderViewModel_PersistsOptionsPerBookIndependently()
+    {
+        var md1 = Path.Combine(_tempDir, "book1.md");
+        var md2 = Path.Combine(_tempDir, "book2.md");
+        File.WriteAllText(md1, "# Cap 1\n\nTexto uno.");
+        File.WriteAllText(md2, "# Cap 1\n\nTexto dos.");
+
+        var db = new AppDatabase(Path.Combine(_tempDir, "epub_opts.db"));
+        var settingsRepo = new SettingsRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var loc = new LocalizationService();
+        var globalDefaults = settingsRepo.Load();
+
+        libRepo.TouchOpened(md1, 1, new ComicImageSettings());
+        libRepo.TouchOpened(md2, 1, new ComicImageSettings());
+
+        using (var book1 = EpubBook.OpenDocument(md1))
+        using (var vm1 = new EpubReaderViewModel(book1, libRepo, settingsRepo, globalDefaults, loc, 0, () => { }))
+        {
+            vm1.ReadingModeIndex = 1; // Paginated
+            vm1.ThemeIndex = 2;       // Sepia
+            vm1.JustifyText = true;
+            vm1.FontSize = 24;
+            vm1.LineHeight = 1.9;
+            vm1.MaxReadingWidth = 960;
+            vm1.MarginTop = 40;
+            vm1.MarginBottom = 44;
+            vm1.MarginLeft = 52;
+            vm1.MarginRight = 56;
+            vm1.SetTocWidth(340, persist: true);
+            vm1.IsTocVisible = true;
+            vm1.SidePanelTabIndex = 1;
+            vm1.ClickToTurnPage = false;
+            vm1.ShowHighlights = false;
+        }
+
+        // Abrir libro 2 por primera vez: usa los valores por defecto globales, no los del libro 1
+        var entry2Init = libRepo.GetByPath(md2)!;
+        var ebookOpts2 = entry2Init.EbookSettings?.Clone() ?? EbookReaderSettings.FromDefaults(globalDefaults);
+        using (var book2 = EpubBook.OpenDocument(md2))
+        using (var vm2 = new EpubReaderViewModel(book2, libRepo, settingsRepo, globalDefaults, loc, 0, () => { }, ebookSettings: ebookOpts2))
+        {
+            Assert.Equal(0, vm2.ReadingModeIndex);
+            Assert.Equal(0, vm2.ThemeIndex);
+            Assert.False(vm2.JustifyText);
+            Assert.Equal(18, vm2.FontSize);
+            vm2.FontSize = 15;
+            vm2.ThemeIndex = 1; // Light
+        }
+
+        // Reabrir libro 1 desde SQLite: recuerda sus propias opciones
+        var reloaded1 = libRepo.GetByPath(md1)!;
+        Assert.NotNull(reloaded1.EbookSettings);
+        using var book1Again = EpubBook.OpenDocument(md1);
+        using var vm1Again = new EpubReaderViewModel(book1Again, libRepo, settingsRepo, globalDefaults, loc, 0, () => { }, ebookSettings: reloaded1.EbookSettings!.Clone());
+
+        Assert.Equal(1, vm1Again.ReadingModeIndex);
+        Assert.Equal(2, vm1Again.ThemeIndex);
+        Assert.True(vm1Again.JustifyText);
+        Assert.Equal(24, vm1Again.FontSize);
+        Assert.Equal(1.9, vm1Again.LineHeight, 2);
+        Assert.Equal(960, vm1Again.MaxReadingWidth);
+        Assert.Equal(40, vm1Again.MarginTop);
+        Assert.Equal(44, vm1Again.MarginBottom);
+        Assert.Equal(52, vm1Again.MarginLeft);
+        Assert.Equal(56, vm1Again.MarginRight);
+        Assert.Equal(340, vm1Again.TocWidth);
+        Assert.True(vm1Again.IsTocVisible);
+        Assert.Equal(1, vm1Again.SidePanelTabIndex);
+        Assert.False(vm1Again.ClickToTurnPage);
+        Assert.False(vm1Again.ShowHighlights);
+
+        // Reabrir libro 2 desde SQLite: recuerda sus propias opciones
+        var reloaded2 = libRepo.GetByPath(md2)!;
+        Assert.NotNull(reloaded2.EbookSettings);
+        using var book2Again = EpubBook.OpenDocument(md2);
+        using var vm2Again = new EpubReaderViewModel(book2Again, libRepo, settingsRepo, globalDefaults, loc, 0, () => { }, ebookSettings: reloaded2.EbookSettings!.Clone());
+        Assert.Equal(15, vm2Again.FontSize);
+        Assert.Equal(1, vm2Again.ThemeIndex);
+    }
+
+    [Fact]
+    public void EpubReaderViewModel_RestoresSavedMaxWidthAfterNarrowViewportAndIgnoresDetachReset()
+    {
+        var readmePath = Path.Combine(_tempDir, "README.md");
+        var historyPath = Path.Combine(_tempDir, "HISTORY.md");
+        File.WriteAllText(readmePath, "# Readme\n\nContenido largo de prueba para readme.");
+        File.WriteAllText(historyPath, "# History\n\nContenido largo de prueba para history.");
+
+        var db = new AppDatabase(Path.Combine(_tempDir, "repro_per_book.db"));
+        var settingsRepo = new SettingsRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var loc = new LocalizationService();
+        var defaults = settingsRepo.Load();
+
+        libRepo.TouchOpened(readmePath, 1, new ComicImageSettings());
+        libRepo.TouchOpened(historyPath, 1, new ComicImageSettings());
+
+        using (var b1 = EpubBook.OpenDocument(readmePath))
+        using (var vm1 = new EpubReaderViewModel(b1, libRepo, settingsRepo, defaults, loc, 0, () => { }))
+        {
+            vm1.UpdateViewportSize(1300, 800);
+            vm1.ReadingModeIndex = 1; // Paginated
+            vm1.MaxReadingWidth = 1060;
+            vm1.JustifyText = true;
+            // Simular ComboBox enviando -1 al cerrar/desvincular la vista
+            vm1.ReadingModeIndex = -1;
+        }
+
+        using (var b2 = EpubBook.OpenDocument(historyPath))
+        using (var vm2 = new EpubReaderViewModel(b2, libRepo, settingsRepo, defaults, loc, 0, () => { }))
+        {
+            vm2.UpdateViewportSize(1300, 800);
+            vm2.ReadingModeIndex = 0; // Scroll
+            vm2.MaxReadingWidth = 920;
+            vm2.JustifyText = false;
+        }
+
+        // Reabrir README con viewport inicial estrecho (812px -> 722px) y luego 1300px
+        var rEntry = libRepo.GetByPath(readmePath.ToLowerInvariant())!;
+        using (var b1Reopen = EpubBook.OpenDocument(readmePath))
+        using (var vm1Reopen = new EpubReaderViewModel(b1Reopen, libRepo, settingsRepo, defaults, loc, 0, () => { }, ebookSettings: rEntry.EbookSettings!.Clone()))
+        {
+            vm1Reopen.UpdateViewportSize(812, 700);
+            vm1Reopen.UpdateViewportSize(1300, 800);
+            Assert.Equal(1, vm1Reopen.ReadingModeIndex);
+            Assert.Equal(1060, vm1Reopen.MaxReadingWidth);
+            Assert.True(vm1Reopen.JustifyText);
+        }
+
+        // Reabrir HISTORY con viewport inicial estrecho (812px -> 722px) y luego 1300px
+        var hEntry = libRepo.GetByPath(historyPath.ToLowerInvariant())!;
+        using (var b2Reopen = EpubBook.OpenDocument(historyPath))
+        using (var vm2Reopen = new EpubReaderViewModel(b2Reopen, libRepo, settingsRepo, defaults, loc, 0, () => { }, ebookSettings: hEntry.EbookSettings!.Clone()))
+        {
+            vm2Reopen.UpdateViewportSize(812, 700);
+            vm2Reopen.UpdateViewportSize(1300, 800);
+            Assert.Equal(0, vm2Reopen.ReadingModeIndex);
+            Assert.Equal(920, vm2Reopen.MaxReadingWidth);
+            Assert.False(vm2Reopen.JustifyText);
+        }
+    }
+
+    [Fact]
+    public void LibraryViewModel_CollectionsTagsFavoritesStatesSearchAndMultiSelect_Work()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "lib_collections.db"));
+        var libRepo = new LibraryRepository(db);
+        var settingsRepo = new SettingsRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+
+        var f1 = Path.Combine(_tempDir, "batman_01.cbz");
+        var f2 = Path.Combine(_tempDir, "batman_02.cbz");
+        var f3 = Path.Combine(_tempDir, "dune.epub");
+        File.WriteAllText(f1, "a");
+        File.WriteAllText(f2, "b");
+        File.WriteAllText(f3, "c");
+
+        libRepo.TouchOpened(f1, 20, new ComicImageSettings(), new ComicMetadata { Title = "Batman Año Uno", Writer = "Frank Miller" });
+        libRepo.TouchOpened(f2, 20, new ComicImageSettings(), new ComicMetadata { Title = "Batman El Largo Halloween", Writer = "Jeph Loeb" });
+        libRepo.TouchOpened(f3, 10, new ComicImageSettings(), new ComicMetadata { Title = "Dune", Writer = "Frank Herbert" });
+
+        var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc);
+        vm.Refresh();
+        Assert.Equal(3, vm.DisplayItems.Count);
+
+        // Crear colección y mover f1 y f2 -> desaparecen de la raíz
+        vm.BeginCreateCollectionForPaths([f1, f2]);
+        vm.CollectionNameInput = "DC Comics";
+        vm.ConfirmCollectionName();
+
+        Assert.Single(vm.DisplayItems.OfType<LibraryCollectionCardViewModel>());
+        Assert.Single(vm.DisplayItems.OfType<LibraryCardViewModel>()); // solo Dune en la raíz
+        var colVm = vm.DisplayItems.OfType<LibraryCollectionCardViewModel>().Single();
+        Assert.Equal("DC Comics", colVm.Name);
+        Assert.Equal(2, colVm.ItemCount);
+
+        // Renombrar colección y portada personalizada
+        vm.BeginRenameCollection(colVm.Id);
+        vm.CollectionNameInput = "Batman Saga";
+        vm.ConfirmCollectionName();
+        vm.SetCollectionCoverFromBytes(colVm.Id, CreateSamplePngBytes(20, 30));
+        colVm = vm.DisplayItems.OfType<LibraryCollectionCardViewModel>().Single();
+        Assert.Equal("Batman Saga", colVm.Name);
+        Assert.True(colVm.HasCustomCover);
+
+        // Entrar en la colección -> muestra sus 2 obras
+        vm.EnterCollection(colVm.Id);
+        Assert.True(vm.IsInsideCollection);
+        Assert.Equal("Batman Saga", vm.CurrentCollectionName);
+        Assert.Equal(2, vm.DisplayItems.Count);
+
+        // Selección múltiple + etiquetas + favorito + estado leído
+        vm.SelectAll();
+        Assert.Equal(2, vm.SelectedCount);
+        var selPaths = vm.GetSelectedFileCards().Select(c => c.FilePath).ToList();
+        vm.SetFavoritesForPaths(selPaths, true);
+        vm.SetReadingStateForPaths([f1], LibraryReadingState.Read);
+        vm.SetReadingStateForPaths([f2], LibraryReadingState.Reading);
+
+        vm.BeginManageTags([f1, f2]);
+        vm.NewTagInput = "Clásico";
+        vm.AddNewTagChoice();
+        vm.ConfirmTags();
+
+        // Volver a Home y probar filtros + búsqueda por todo (autor, etiqueta, colección)
+        vm.GoHome();
+        Assert.False(vm.IsInsideCollection);
+
+        vm.SearchQuery = "Clásico";
+        Assert.Equal(2, vm.DisplayItems.OfType<LibraryCardViewModel>().Count());
+
+        vm.SearchQuery = "Herbert";
+        Assert.Single(vm.DisplayItems.OfType<LibraryCardViewModel>());
+
+        vm.SearchQuery = "";
+        vm.FavoritesOnly = true;
+        Assert.Equal(2, vm.DisplayItems.OfType<LibraryCardViewModel>().Count());
+
+        vm.ReadingStateFilterIndex = 3; // Leídos
+        Assert.Single(vm.DisplayItems.OfType<LibraryCardViewModel>());
+        Assert.Equal(f1, vm.DisplayItems.OfType<LibraryCardViewModel>().Single().FilePath);
+
+        // Resetear estado de lectura
+        vm.SetReadingStateForPaths([f1], LibraryReadingState.Unread);
+        Assert.Empty(vm.DisplayItems.OfType<LibraryCardViewModel>());
+
+        // Eliminar colección -> devuelve elementos a la raíz
+        vm.FavoritesOnly = false;
+        vm.ReadingStateFilterIndex = 0;
+        vm.RequestDeleteCollection(colVm.Id);
+        vm.ConfirmDeleteCollection();
+        Assert.Empty(vm.DisplayItems.OfType<LibraryCollectionCardViewModel>());
+        Assert.Equal(3, vm.DisplayItems.OfType<LibraryCardViewModel>().Count());
+    }
+
+    [Fact]
+    public void LibraryViewModel_ContextMenuRules_RejectsMixedAndMultipleCollections()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "lib_ctx_rules.db"));
+        var libRepo = new LibraryRepository(db);
+        var settingsRepo = new SettingsRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+
+        var f1 = Path.Combine(_tempDir, "a.cbz");
+        var f2 = Path.Combine(_tempDir, "b.cbz");
+        File.WriteAllText(f1, "a");
+        File.WriteAllText(f2, "b");
+        libRepo.TouchOpened(f1, 10, new ComicImageSettings());
+        libRepo.TouchOpened(f2, 10, new ComicImageSettings());
+        libRepo.CreateCollection("Col 1");
+        libRepo.CreateCollection("Col 2");
+
+        var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc);
+        vm.Refresh();
+
+        var cols = vm.DisplayItems.OfType<LibraryCollectionCardViewModel>().ToList();
+        var files = vm.DisplayItems.OfType<LibraryCardViewModel>().ToList();
+        Assert.Equal(2, cols.Count);
+        Assert.Equal(2, files.Count);
+
+        // 1 colección -> permitido
+        vm.HandleItemClick(cols[0], ctrl: false, shift: false);
+        Assert.True(vm.CanShowContextMenuForSelection());
+
+        // 2 colecciones -> sin menú contextual
+        vm.HandleItemClick(cols[1], ctrl: true, shift: false);
+        Assert.False(vm.CanShowContextMenuForSelection());
+
+        // 1 colección + 1 cómic (mixta) -> sin menú contextual
+        vm.HandleItemClick(cols[0], ctrl: false, shift: false);
+        vm.HandleItemClick(files[0], ctrl: true, shift: false);
+        Assert.False(vm.CanShowContextMenuForSelection());
+
+        // 2 cómics -> permitido
+        vm.HandleItemClick(files[0], ctrl: false, shift: false);
+        vm.HandleItemClick(files[1], ctrl: true, shift: false);
+        Assert.True(vm.CanShowContextMenuForSelection());
+    }
+
+    [Fact]
+    public async Task ExplorerViewModel_AddFolderToLibraryAsync_AddsAllMatchingFilesToCollection()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "exp_folder_col.db"));
+        var explorerRepo = new ExplorerRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var settingsRepo = new SettingsRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+        var imgSvc = new ImageProcessingService();
+        var coverSvc = new ExplorerCoverService(imgSvc);
+
+        var folderPath = Path.Combine(_tempDir, "SagaFolder");
+        Directory.CreateDirectory(folderPath);
+        var cbz1 = CreateSampleCbz("vol1.cbz");
+        var cbz2 = CreateSampleCbz("vol2.cbz");
+        var dest1 = Path.Combine(folderPath, "vol1.cbz");
+        var dest2 = Path.Combine(folderPath, "vol2.cbz");
+        File.Copy(cbz1, dest1);
+        File.Copy(cbz2, dest2);
+
+        var col = libRepo.CreateCollection("Saga");
+        var expVm = new ExplorerViewModel(explorerRepo, libRepo, settingsRepo, coverSvc, imgSvc, settings, loc);
+        var folderItem = new ExplorerFolderItemViewModel(folderPath, "SagaFolder", DateTime.UtcNow, isBookmarked: false);
+
+        await expVm.AddFolderToLibraryAsync(folderItem, col.Id);
+
+        var entries = libRepo.GetAll();
+        Assert.Equal(2, entries.Count);
+        Assert.All(entries, e => Assert.Equal(col.Id, e.CollectionId));
+    }
+
+    [Fact]
+    public async Task ExplorerViewModel_AddSelectedToLibraryInCollectionAsync_AddsSingleFileToCollection()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "exp_file_col.db"));
+        var explorerRepo = new ExplorerRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var settingsRepo = new SettingsRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+        var imgSvc = new ImageProcessingService();
+        var coverSvc = new ExplorerCoverService(imgSvc);
+
+        var folderPath = Path.Combine(_tempDir, "SingleFileFolder");
+        Directory.CreateDirectory(folderPath);
+        var cbz1 = CreateSampleCbz("single.cbz");
+        var dest1 = Path.Combine(folderPath, "single.cbz");
+        File.Copy(cbz1, dest1);
+
+        var col = libRepo.CreateCollection("Favoritos");
+        var expVm = new ExplorerViewModel(explorerRepo, libRepo, settingsRepo, coverSvc, imgSvc, settings, loc);
+        expVm.NavigateTo(folderPath);
+
+        var fileItem = Assert.Single(expVm.DisplayItems.OfType<ExplorerFileItemViewModel>());
+        expVm.SelectFile(fileItem, ctrl: false, shift: false, isRightClick: false);
+
+        await expVm.AddSelectedToLibraryInCollectionAsync(col.Id);
+
+        var entry = libRepo.GetByPath(dest1);
+        Assert.NotNull(entry);
+        Assert.Equal(col.Id, entry!.CollectionId);
+        Assert.True(fileItem.IsInLibrary);
+    }
+
+    [Fact]
+    public void ExplorerViewModel_TypeAheadSelect_SupportsPrefixCyclingAndTimeout()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "exp_typeahead.db"));
+        var explorerRepo = new ExplorerRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var settingsRepo = new SettingsRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+        var imgSvc = new ImageProcessingService();
+        var coverSvc = new ExplorerCoverService(imgSvc);
+
+        var folderPath = Path.Combine(_tempDir, "TypeAheadFolder");
+        Directory.CreateDirectory(folderPath);
+        Directory.CreateDirectory(Path.Combine(folderPath, "AlphaDir"));
+        var sample = CreateSampleCbz("sample_ta.cbz");
+        File.Copy(sample, Path.Combine(folderPath, "Asterix.cbz"));
+        File.Copy(sample, Path.Combine(folderPath, "Sandman.cbz"));
+        File.Copy(sample, Path.Combine(folderPath, "Spider-Man.cbz"));
+
+        var expVm = new ExplorerViewModel(explorerRepo, libRepo, settingsRepo, coverSvc, imgSvc, settings, loc);
+        expVm.NavigateTo(folderPath);
+
+        var t0 = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+
+        // Multi-char prefix: "s" -> Sandman.cbz, then "p" -> Spider-Man.cbz
+        int idxS = expVm.TypeAheadSelect("s", t0);
+        Assert.True(idxS >= 0);
+        Assert.Equal("Sandman.cbz", ((ExplorerFileItemViewModel)expVm.DisplayItems[idxS]).Name);
+
+        int idxSp = expVm.TypeAheadSelect("p", t0.AddMilliseconds(200));
+        Assert.True(idxSp >= 0);
+        Assert.Equal("Spider-Man.cbz", ((ExplorerFileItemViewModel)expVm.DisplayItems[idxSp]).Name);
+
+        // After timeout (>900ms), repeated 'a' cycles AlphaDir -> Asterix.cbz
+        int idxA1 = expVm.TypeAheadSelect("a", t0.AddSeconds(2));
+        Assert.True(idxA1 >= 0);
+        Assert.Equal("AlphaDir", ((ExplorerFolderItemViewModel)expVm.DisplayItems[idxA1]).Name);
+
+        int idxA2 = expVm.TypeAheadSelect("a", t0.AddSeconds(2.2));
+        Assert.True(idxA2 >= 0);
+        Assert.Equal("Asterix.cbz", ((ExplorerFileItemViewModel)expVm.DisplayItems[idxA2]).Name);
+    }
+
+    [Fact]
+    public void LibraryViewModel_NestedCollections_HierarchyCoversNavigationAndDelete_Work()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "nested_cols.db"));
+        var libRepo = new LibraryRepository(db);
+        var settingsRepo = new SettingsRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+
+        var fBat = Path.Combine(_tempDir, "bat.cbz");
+        var fSup = Path.Combine(_tempDir, "sup.cbz");
+        var fMar = Path.Combine(_tempDir, "spidey.cbz");
+        File.WriteAllText(fBat, "a");
+        File.WriteAllText(fSup, "b");
+        File.WriteAllText(fMar, "c");
+
+        libRepo.TouchOpened(fBat, 10, new ComicImageSettings());
+        libRepo.TouchOpened(fSup, 10, new ComicImageSettings());
+        libRepo.TouchOpened(fMar, 10, new ComicImageSettings());
+        libRepo.UpdateCoverIfMissing(fBat, CreateSamplePngBytes(20, 30));
+        libRepo.UpdateCoverIfMissing(fSup, CreateSamplePngBytes(20, 30));
+
+        var dc = libRepo.CreateCollection("DC");
+        var marvel = libRepo.CreateCollection("Marvel");
+        var batman = libRepo.CreateCollection("Batman", dc.Id);
+        var superman = libRepo.CreateCollection("Superman", dc.Id);
+
+        // Mismo nombre permitido bajo padres distintos
+        var dcEsp = libRepo.CreateCollection("Especiales", dc.Id);
+        var marEsp = libRepo.CreateCollection("Especiales", marvel.Id);
+        Assert.NotEqual(dcEsp.Id, marEsp.Id);
+
+        libRepo.SetItemCollection(fBat, batman.Id);
+        libRepo.SetItemCollection(fSup, superman.Id);
+        libRepo.SetItemCollection(fMar, marEsp.Id);
+
+        // Prevención de ciclos al mover
+        Assert.False(libRepo.MoveCollection(dc.Id, dc.Id));
+        Assert.False(libRepo.MoveCollection(dc.Id, batman.Id));
+
+        var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc);
+        vm.Refresh();
+
+        // Raíz muestra solo DC y Marvel
+        var rootCols = vm.DisplayItems.OfType<LibraryCollectionCardViewModel>().ToList();
+        Assert.Equal(2, rootCols.Count);
+        var dcCard = rootCols.Single(c => c.Id == dc.Id);
+        Assert.Equal(3, dcCard.SubCollectionCount);
+        Assert.Equal(2, dcCard.ItemCount);
+
+        // Entrar en DC -> Batman -> migas de pan y GoUp()
+        vm.EnterCollection(dc.Id);
+        Assert.Single(vm.Breadcrumbs);
+        Assert.Equal(3, vm.DisplayItems.OfType<LibraryCollectionCardViewModel>().Count());
+
+        vm.EnterCollection(batman.Id);
+        Assert.Equal(2, vm.Breadcrumbs.Count);
+        Assert.Equal("DC", vm.Breadcrumbs[0].Label);
+        Assert.Equal("Batman", vm.Breadcrumbs[1].Label);
+        Assert.Single(vm.DisplayItems.OfType<LibraryCardViewModel>());
+
+        vm.GoUp();
+        Assert.Equal(dc.Id, vm.CurrentCollectionId);
+        vm.GoUp();
+        Assert.Null(vm.CurrentCollectionId);
+
+        // Búsqueda desde raíz encuentra obra dentro de DC > Batman
+        vm.SearchQuery = "DC";
+        Assert.Contains(vm.DisplayItems.OfType<LibraryCardViewModel>(), c => c.FilePath == fBat);
+        vm.SearchQuery = "";
+
+        // Eliminar colección padre DC sube subcolecciones a la raíz sin perder obras
+        vm.RequestDeleteCollection(dc.Id);
+        vm.ConfirmDeleteCollection();
+        Assert.Contains(vm.DisplayItems.OfType<LibraryCollectionCardViewModel>(), c => c.Id == batman.Id);
+        Assert.Contains(vm.DisplayItems.OfType<LibraryCollectionCardViewModel>(), c => c.Id == superman.Id);
+    }
+
+    [Fact]
+    public void EpubBook_GetOrRenderCoverBytes_RendersFirstPageWhenCoverIsMissing()
+    {
+        var mdPath = Path.Combine(_tempDir, "no_cover.md");
+        File.WriteAllText(mdPath, """
+            # Prólogo
+
+            En un lugar de la Mancha, de cuyo nombre no quiero acordarme, vivía un hidalgo.
+            """);
+
+        using var book = EpubBook.OpenDocument(mdPath);
+        Assert.Null(book.CoverBytes);
+
+        byte[]? rendered = book.GetOrRenderCoverBytes();
+        Assert.NotNull(rendered);
+        Assert.True(rendered!.Length > 100);
+
+        using var bmp = SKBitmap.Decode(rendered);
+        Assert.NotNull(bmp);
+        Assert.Equal(540, bmp!.Width);
+        Assert.Equal(720, bmp.Height);
+    }
+
+    [Fact]
+    public void EpubReaderViewModel_ChangingMaxReadingWidth_NotifiesActivePanelWidth()
+    {
+        var mdPath = Path.Combine(_tempDir, "width_notify.md");
+        File.WriteAllText(mdPath, "# Título\n\nPárrafo de prueba suficientemente largo para probar el ancho.");
+
+        var db = new AppDatabase(Path.Combine(_tempDir, "width_notify.db"));
+        var settingsRepo = new SettingsRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+
+        using var book = EpubBook.OpenDocument(mdPath);
+        using var vm = new EpubReaderViewModel(book, libRepo, settingsRepo, settings, loc, 0, () => { });
+
+        var changedProps = new List<string>();
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is not null)
+                changedProps.Add(e.PropertyName);
+        };
+
+        vm.MaxReadingWidth = 920;
+
+        Assert.Contains(nameof(EpubReaderViewModel.EffectiveColumnWidth), changedProps);
+        Assert.Contains(nameof(EpubReaderViewModel.ActivePanelWidth), changedProps);
+        Assert.Equal(920, vm.ActivePanelWidth);
+    }
+
+    [Fact]
+    public void LibraryViewModel_BeginCreateCollectionForMovingCollection_CreatesAndMoves()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "lib_move_new_col.db"));
+        var settingsRepo = new SettingsRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+
+        var existing = libRepo.CreateCollection("Marvel");
+        var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc);
+        vm.Refresh();
+
+        vm.BeginCreateCollectionForMovingCollection(existing.Id);
+        Assert.True(vm.IsCollectionNameDialogOpen);
+
+        vm.CollectionNameInput = "Comics";
+        vm.ConfirmCollectionName();
+
+        Assert.False(vm.IsCollectionNameDialogOpen);
+        var all = vm.Collections;
+        var created = Assert.Single(all, c => c.Name == "Comics");
+        var moved = Assert.Single(all, c => c.Id == existing.Id);
+        Assert.Equal(created.Id, moved.ParentCollectionId);
+        Assert.Null(created.ParentCollectionId);
+    }
+
+    [Fact]
+    public void ReaderAndEpubViewModels_ShowBars_OnlyHidesInFullscreen()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "bars_vis.db"));
+        var settingsRepo = new SettingsRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+
+        var mdPath = Path.Combine(_tempDir, "bars_vis.md");
+        File.WriteAllText(mdPath, "# Título\n\nContenido.");
+        using var book = EpubBook.OpenDocument(mdPath);
+        using var epubVm = new EpubReaderViewModel(book, libRepo, settingsRepo, settings, loc, 0, () => { });
+
+        Assert.True(epubVm.ShowBars);
+        epubVm.SetWindowVisualState(isFullscreen: false, barsHidden: true);
+        Assert.True(epubVm.ShowBars);
+        epubVm.SetWindowVisualState(isFullscreen: true, barsHidden: false);
+        Assert.False(epubVm.ShowBars);
+        epubVm.SetWindowVisualState(isFullscreen: false, barsHidden: false);
+        Assert.True(epubVm.ShowBars);
+
+        var cbzPath = CreateSampleCbz("bars_vis.cbz");
+        var imgSvc = new ImageProcessingService();
+        var thumbRepo = new ThumbnailCacheRepository(db);
+        using var source = ComicSourceFactory.Open(cbzPath);
+        using var readerVm = new ReaderViewModel(source, imgSvc, libRepo, thumbRepo, settings, loc, new ComicImageSettings(), 0, () => { });
+        readerVm.SetWindowVisualState(isFullscreen: false, barsHidden: true);
+        Assert.True(readerVm.ShowBars);
+        readerVm.SetWindowVisualState(isFullscreen: true, barsHidden: false);
+        Assert.False(readerVm.ShowBars);
+        readerVm.SetWindowVisualState(isFullscreen: false, barsHidden: false);
+        Assert.True(readerVm.ShowBars);
+    }
+
+    [Fact]
+    public async Task WindowsOcrService_And_ReaderViewModel_OcrWorkflow_WorkAndPersist()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "ocr_workflow.db"));
+        var settingsRepo = new SettingsRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var thumbRepo = new ThumbnailCacheRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+        var imgSvc = new ImageProcessingService();
+        var cbzPath = CreateSampleCbz("ocr_comic.cbz");
+
+        var fakeOcr = new FakeOcrService();
+        using var source = ComicSourceFactory.Open(cbzPath);
+        using var vm = new ReaderViewModel(
+            source, imgSvc, libRepo, thumbRepo, settings, loc,
+            new ComicImageSettings(), 0, () => { },
+            settingsRepo: settingsRepo, ocrService: fakeOcr);
+
+        vm.MagnifierActive = true;
+        vm.ToggleOcrSelection();
+        Assert.True(vm.IsOcrSelectionActive);
+        Assert.False(vm.MagnifierActive);
+
+        // One-shot mode: turns off selection after crop
+        var crop1 = new SKBitmap(100, 40);
+        await vm.ProcessOcrCropAsync(crop1);
+        Assert.False(vm.IsOcrSelectionActive);
+        Assert.True(vm.IsOcrResultOpen);
+        Assert.Equal("TEXT-auto", vm.OcrResultText);
+
+        // Changing language re-runs OCR on the same crop and persists
+        Assert.True(vm.OcrLanguages.Count >= 2);
+        vm.SelectedOcrLanguageIndex = 1;
+        await Task.Delay(50);
+        Assert.Equal("TEXT-en-US", vm.OcrResultText);
+        Assert.Equal("en-US", settingsRepo.Load().OcrLanguageTag);
+
+        // Keep selection mode + OCR TTS settings persist
+        vm.OcrKeepSelectionMode = true;
+        vm.OcrTtsRate = 3;
+        vm.OcrTtsVolume = 85;
+        vm.OcrTtsPitch = -10;
+        var reloaded = settingsRepo.Load();
+        Assert.True(reloaded.OcrKeepSelectionMode);
+        Assert.Equal(3, reloaded.OcrTtsRate);
+        Assert.Equal(85, reloaded.OcrTtsVolume);
+        Assert.Equal(-10, reloaded.OcrTtsPitch);
+
+        vm.ToggleOcrSelection();
+        Assert.True(vm.IsOcrSelectionActive);
+        var crop2 = new SKBitmap(100, 40);
+        await vm.ProcessOcrCropAsync(crop2);
+        Assert.True(vm.IsOcrSelectionActive);
+
+        if (OperatingSystem.IsWindows())
+        {
+            var winOcr = new LupasReader.Services.Ocr.WindowsOcrService();
+            var langs = winOcr.GetAvailableLanguages("Sistema");
+            Assert.NotEmpty(langs);
+
+            using var textBmp = new SKBitmap(360, 100, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using (var c = new SKCanvas(textBmp))
+            {
+                c.Clear(SKColors.White);
+                using var font = new SKFont(SKTypeface.Default, 40);
+                using var p = new SKPaint { Color = SKColors.Black, IsAntialias = true };
+                c.DrawText("HELLO WORLD", 20, 65, font, p);
+            }
+            var winRes = await winOcr.RecognizeAsync(textBmp, null);
+            Assert.True(winRes.Success);
+            Assert.Contains("WORLD", winRes.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.NotNull(winRes.Regions);
+            Assert.NotEmpty(winRes.Regions!);
+        }
+    }
+
+    [Fact]
+    public void ComicPanelDetectorService_DetectsGridAndRespectsMangaOrder()
+    {
+        var detector = new ComicPanelDetectorService();
+
+        // 2x2 grid with white gutters
+        using var bmp = new SKBitmap(400, 600, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using (var c = new SKCanvas(bmp))
+        {
+            c.Clear(SKColors.White);
+            using var p = new SKPaint { Color = SKColors.DarkSlateGray };
+            c.DrawRect(20, 20, 160, 260, p);   // Top-Left
+            c.DrawRect(220, 20, 160, 260, p);  // Top-Right
+            c.DrawRect(20, 320, 160, 260, p);  // Bottom-Left
+            c.DrawRect(220, 320, 160, 260, p); // Bottom-Right
+        }
+
+        var comicPanels = detector.DetectPanels(bmp, mangaMode: false);
+        Assert.Equal(4, comicPanels.Count);
+        Assert.True(comicPanels[0].Left < comicPanels[1].Left);
+        Assert.True(comicPanels[2].Left < comicPanels[3].Left);
+
+        var mangaPanels = detector.DetectPanels(bmp, mangaMode: true);
+        Assert.Equal(4, mangaPanels.Count);
+        Assert.True(mangaPanels[0].Left > mangaPanels[1].Left);
+        Assert.True(mangaPanels[2].Left > mangaPanels[3].Left);
+
+        // Dark gutter 2-panel vertical split
+        using var darkBmp = new SKBitmap(400, 600, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using (var c = new SKCanvas(darkBmp))
+        {
+            c.Clear(SKColors.Black);
+            using var p = new SKPaint { Color = SKColors.LightGray };
+            c.DrawRect(20, 20, 360, 260, p);
+            c.DrawRect(20, 320, 360, 260, p);
+        }
+        var darkPanels = detector.DetectPanels(darkBmp, mangaMode: false);
+        Assert.Equal(2, darkPanels.Count);
+        Assert.True(darkPanels[0].Top < darkPanels[1].Top);
+
+        // Splash page fallback
+        using var splash = new SKBitmap(400, 600, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using (var c = new SKCanvas(splash))
+        {
+            c.Clear(SKColors.SteelBlue);
+        }
+        var splashPanels = detector.DetectPanels(splash, mangaMode: false);
+        Assert.Single(splashPanels);
+        Assert.Equal(new SKRectI(0, 0, 400, 600), splashPanels[0]);
+    }
+
+    [Fact]
+    public async Task ReaderViewModel_GuidedView_SavesAndRestoresModesAndNavigatesPanels()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "guided_view.db"));
+        var settingsRepo = new SettingsRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var thumbRepo = new ThumbnailCacheRepository(db);
+        var settings = new AppSettings { ViewMode = ViewMode.Double, FitMode = FitMode.Original };
+        var loc = new LocalizationService();
+        var imgSvc = new ImageProcessingService();
+
+        // Create 2-page CBZ where page 0 has 2 panels
+        var cbzPath = Path.Combine(_tempDir, "guided_test.cbz");
+        byte[] twoPanelBytes;
+        using (var bmp = new SKBitmap(400, 600, SKColorType.Bgra8888, SKAlphaType.Premul))
+        {
+            using (var c = new SKCanvas(bmp))
+            {
+                c.Clear(SKColors.White);
+                using var p = new SKPaint { Color = SKColors.Navy };
+                c.DrawRect(20, 20, 360, 260, p);
+                c.DrawRect(20, 320, 360, 260, p);
+            }
+            using var img = SKImage.FromBitmap(bmp);
+            using var data = img.Encode(SKEncodedImageFormat.Png, 90);
+            twoPanelBytes = data.ToArray();
+        }
+        using (var fs = File.Create(cbzPath))
+        using (var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var entry = zip.CreateEntry($"p{i:D2}.png");
+                using var es = entry.Open();
+                es.Write(twoPanelBytes);
+            }
+        }
+
+        using var source = ComicSourceFactory.Open(cbzPath);
+        using var vm = new ReaderViewModel(
+            source, imgSvc, libRepo, thumbRepo, settings, loc,
+            new ComicImageSettings(), 0, () => { },
+            settingsRepo: settingsRepo, ocrService: new FakeOcrService());
+
+        await vm.RenderCurrentPageAsync();
+        vm.SetZoomFromDoubleClick(1.75);
+
+        vm.ToggleGuidedView();
+        await Task.Delay(120);
+
+        Assert.True(vm.IsGuidedViewActive);
+        Assert.Equal(ViewMode.Single, vm.ViewMode);
+        Assert.False(vm.CanSwitchToDoubleOrWebtoon);
+        Assert.False(vm.CanChangeFitOrZoom);
+        Assert.False(vm.CanZoomManually);
+        Assert.Equal(2, vm.TotalPanelsInPage);
+        Assert.Equal(0, vm.CurrentPanelIndex);
+        Assert.Equal("1 / 2", vm.GuidedPanelLabel);
+
+        vm.NextPanel();
+        Assert.Equal(1, vm.CurrentPanelIndex);
+        Assert.Equal("2 / 2", vm.GuidedPanelLabel);
+
+        // Persist AutoTts & AutoAdvance
+        vm.GuidedViewAutoTts = true;
+        vm.GuidedViewAutoAdvance = true;
+        var reloaded = settingsRepo.Load();
+        Assert.True(reloaded.GuidedViewAutoTts);
+        Assert.True(reloaded.GuidedViewAutoAdvance);
+
+        // Exit Guided View restores previous mode/fit/zoom
+        vm.ToggleGuidedView();
+        Assert.False(vm.IsGuidedViewActive);
+        Assert.Equal(ViewMode.Double, vm.ViewMode);
+        Assert.Equal(FitMode.Original, vm.FitMode);
+        Assert.Equal(1.75, vm.ZoomFactor);
+    }
+
+    [Fact]
+    public void ReaderViewModel_MapCropRegionsToPage_MapsAndMergesLines()
+    {
+        var panel = new SKRectI(100, 200, 300, 400); // 200x200
+        var regions = new[]
+        {
+            new LupasReader.Services.Ocr.OcrTextRegion(10, 20, 80, 18),
+            new LupasReader.Services.Ocr.OcrTextRegion(12, 42, 76, 18) // close second line in same bubble
+        };
+
+        var mapped = ReaderViewModel.MapCropRegionsToPage(regions, panel, 200, 200, 0);
+        var merged = Assert.Single(mapped);
+        Assert.Equal(110f, merged.Left, 1);
+        Assert.Equal(220f, merged.Top, 1);
+        Assert.Equal(190f, merged.Right, 1);
+        Assert.Equal(260f, merged.Bottom, 1);
+    }
+
+    [Fact]
+    public void WindowsOcrService_JoinLinesWithParagraphBreaks_SeparatesParagraphs()
+    {
+        var lines = new (string Text, LupasReader.Services.Ocr.OcrTextRegion? Rect)[]
+        {
+            ("Primera línea", new(10, 10, 100, 20)),
+            ("del primer párrafo.", new(10, 34, 110, 20)), // vGap = 4px (0.2x) -> same paragraph
+            ("Segundo párrafo", new(10, 80, 100, 20)),     // vGap = 26px (1.3x) -> new paragraph
+            ("Otro bocadillo.", new(220, 80, 90, 20))      // hOverlap <= 0 -> new paragraph
+        };
+
+        string joined = LupasReader.Services.Ocr.WindowsOcrService.JoinLinesWithParagraphBreaks(lines);
+        string nl = Environment.NewLine;
+        Assert.Equal($"Primera línea{nl}del primer párrafo.{nl}{nl}Segundo párrafo{nl}{nl}Otro bocadillo.", joined);
+    }
+
+    [Fact]
+    public void ReaderViewModel_BuildGuidedSpeechBlocks_GroupsBubblesAndOrdersByMangaMode()
+    {
+        var panel = new SKRectI(100, 100, 500, 400); // 400x300
+        var lines = new LupasReader.Services.Ocr.OcrTextLine[]
+        {
+            new("Left line 1", new(20, 20, 100, 20)),
+            new("Left line 2", new(20, 44, 100, 20)),
+            new("Right bubble", new(250, 22, 110, 22))
+        };
+
+        var comicBlocks = ReaderViewModel.BuildGuidedSpeechBlocks(lines, panel, 400, 300, 0, mangaMode: false);
+        Assert.Equal(2, comicBlocks.Count);
+        Assert.Equal("Left line 1 Left line 2", comicBlocks[0].Text);
+        Assert.Equal("Right bubble", comicBlocks[1].Text);
+        Assert.Equal(120f, comicBlocks[0].PageRect.Left, 1);
+        Assert.Equal(120f, comicBlocks[0].PageRect.Top, 1);
+
+        var mangaBlocks = ReaderViewModel.BuildGuidedSpeechBlocks(lines, panel, 400, 300, 0, mangaMode: true);
+        Assert.Equal(2, mangaBlocks.Count);
+        Assert.Equal("Right bubble", mangaBlocks[0].Text);
+        Assert.Equal("Left line 1 Left line 2", mangaBlocks[1].Text);
+    }
+
+    [Fact]
+    public async Task ReaderViewModel_GetCurrentPageBitmapForActionAsync_AppliesOrSkipsFilters()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "ctx_img_action.db"));
+        var settingsRepo = new SettingsRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var thumbRepo = new ThumbnailCacheRepository(db);
+        var settings = new AppSettings { ViewMode = ViewMode.Single };
+        var loc = new LocalizationService();
+        var imgSvc = new ImageProcessingService();
+        var cbzPath = CreateSampleCbz("ctx_img.cbz");
+
+        using var source = ComicSourceFactory.Open(cbzPath);
+        using var vm = new ReaderViewModel(
+            source, imgSvc, libRepo, thumbRepo, settings, loc,
+            new ComicImageSettings { InvertColorsFilter = true }, 0, () => { },
+            settingsRepo: settingsRepo, ocrService: new FakeOcrService());
+
+        await vm.RenderCurrentPageAsync();
+
+        using var orig = await vm.GetCurrentPageBitmapForActionAsync(withFilters: false);
+        using var filtered = await vm.GetCurrentPageBitmapForActionAsync(withFilters: true);
+
+        Assert.NotNull(orig);
+        Assert.NotNull(filtered);
+        var origPx = orig!.GetPixel(10, 10);
+        var filtPx = filtered!.GetPixel(10, 10);
+        Assert.NotEqual(origPx, filtPx);
+    }
+
+    [Fact]
+    public void ReaderViewModel_GuidedViewLowercaseTts_DefaultsTruePersistsAndTransformsText()
+    {
+        var db = new AppDatabase(Path.Combine(_tempDir, "guided_lowercase.db"));
+        var settingsRepo = new SettingsRepository(db);
+        var libRepo = new LibraryRepository(db);
+        var thumbRepo = new ThumbnailCacheRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+        var imgSvc = new ImageProcessingService();
+        var cbzPath = CreateSampleCbz("guided_lc.cbz");
+
+        Assert.True(settings.GuidedViewLowercaseTts);
+
+        using var source = ComicSourceFactory.Open(cbzPath);
+        using var vm = new ReaderViewModel(
+            source, imgSvc, libRepo, thumbRepo, settings, loc,
+            new ComicImageSettings(), 0, () => { },
+            settingsRepo: settingsRepo, ocrService: new FakeOcrService());
+
+        Assert.True(vm.GuidedViewLowercaseTts);
+        Assert.Equal("hola mundo", vm.PrepareTextForOcrTts("  HOLA MUNDO  "));
+
+        vm.GuidedViewLowercaseTts = false;
+        Assert.Equal("HOLA MUNDO", vm.PrepareTextForOcrTts("  HOLA MUNDO  "));
+        Assert.False(settingsRepo.Load().GuidedViewLowercaseTts);
+    }
+
+    [Fact]
+    public void ComicPanelDetectorService_HandlesSpeechBubblesTallLayoutsStaggeredAndUnevenPaper()
+    {
+        var detector = new ComicPanelDetectorService();
+
+        // Test A: 1 tall panel left + 2 stacked panels right (normal vs manga order)
+        using (var tallBmp = new SKBitmap(500, 700, SKColorType.Bgra8888, SKAlphaType.Premul))
+        {
+            using (var c = new SKCanvas(tallBmp))
+            {
+                c.Clear(SKColors.White);
+                using var p = new SKPaint { Color = SKColors.DarkSlateBlue };
+                c.DrawRect(20, 20, 210, 660, p);   // tallLeft
+                c.DrawRect(260, 20, 220, 315, p);  // topRight
+                c.DrawRect(260, 365, 220, 315, p); // bottomRight
+            }
+
+            var comic = detector.DetectPanels(tallBmp, mangaMode: false);
+            Assert.Equal(3, comic.Count);
+            Assert.True(comic[0].Left < comic[1].Left); // tallLeft first
+            Assert.True(comic[1].Top < comic[2].Top);   // topRight then bottomRight
+
+            var manga = detector.DetectPanels(tallBmp, mangaMode: true);
+            Assert.Equal(3, manga.Count);
+            Assert.True(manga[0].Left > manga[2].Left); // topRight, bottomRight, then tallLeft
+            Assert.True(manga[0].Top < manga[1].Top);
+            Assert.True(manga[1].Left > manga[2].Left);
+        }
+
+        // Test B: Panels with large white speech bubbles / white interiors inside black frames
+        using (var bubbleBmp = new SKBitmap(500, 700, SKColorType.Bgra8888, SKAlphaType.Premul))
+        {
+            using (var c = new SKCanvas(bubbleBmp))
+            {
+                c.Clear(SKColors.White);
+                using var frame = new SKPaint { Color = SKColors.Black, Style = SKPaintStyle.Stroke, StrokeWidth = 6 };
+                using var fill = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill };
+                c.DrawRect(30, 30, 440, 290, fill);
+                c.DrawRect(30, 30, 440, 290, frame);
+                c.DrawRect(30, 360, 440, 310, fill);
+                c.DrawRect(30, 360, 440, 310, frame);
+            }
+
+            var panels = detector.DetectPanels(bubbleBmp, mangaMode: false);
+            Assert.Equal(2, panels.Count);
+            Assert.True(panels[0].Top < panels[1].Top);
+        }
+
+        // Test C: Staggered / non-guillotine panels (no single straight horizontal or vertical cut)
+        using (var staggeredBmp = new SKBitmap(600, 600, SKColorType.Bgra8888, SKAlphaType.Premul))
+        {
+            using (var c = new SKCanvas(staggeredBmp))
+            {
+                c.Clear(SKColors.White);
+                using var p = new SKPaint { Color = SKColors.DimGray };
+                c.DrawRect(20, 20, 260, 340, p);   // Left-top (extends down past y=300)
+                c.DrawRect(310, 20, 270, 230, p);  // Right-top
+                c.DrawRect(180, 390, 400, 190, p); // Bottom (overlaps X with Left-top)
+            }
+
+            var panels = detector.DetectPanels(staggeredBmp, mangaMode: false);
+            Assert.Equal(3, panels.Count);
+        }
+
+        // Test D: Aged / unevenly lit gray paper (horizontal gradient 230 -> 185) with 2 dark-framed panels
+        using (var unevenBmp = new SKBitmap(500, 700, SKColorType.Bgra8888, SKAlphaType.Premul))
+        {
+            using (var c = new SKCanvas(unevenBmp))
+            {
+                using var bgPaint = new SKPaint
+                {
+                    Shader = SKShader.CreateLinearGradient(
+                        new SKPoint(0, 0),
+                        new SKPoint(500, 0),
+                        [new SKColor(230, 230, 230), new SKColor(185, 185, 185)],
+                        SKShaderTileMode.Clamp)
+                };
+                c.DrawRect(0, 0, 500, 700, bgPaint);
+
+                using var frame = new SKPaint { Color = SKColors.Black, Style = SKPaintStyle.Stroke, StrokeWidth = 6 };
+                c.DrawRect(30, 30, 440, 290, frame);
+                c.DrawRect(30, 360, 440, 310, frame);
+            }
+
+            var panels = detector.DetectPanels(unevenBmp, mangaMode: false);
+            Assert.Equal(2, panels.Count);
+            Assert.True(panels[0].Top < panels[1].Top);
+        }
+    }
+
+    [Fact]
+    public void ComicPanelDetectorService_SampleImage_DetectsTenPanelsInThreeRows()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? samplePath = null;
+        while (dir is not null)
+        {
+            string candidate = Path.Combine(dir.FullName, "samples", "sample.png");
+            if (File.Exists(candidate))
+            {
+                samplePath = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+        Assert.NotNull(samplePath);
+
+        using var bmp = SKBitmap.Decode(samplePath!);
+        Assert.NotNull(bmp);
+
+        var detector = new ComicPanelDetectorService();
+
+        var panels = detector.DetectPanels(bmp!, mangaMode: false);
+        Assert.Equal(10, panels.Count);
+        // Row 1: 2 panels (left -> right)
+        Assert.True(panels[0].Left < panels[1].Left);
+        Assert.True(panels[0].Bottom < panels[2].Top + 20);
+        // Row 2: 5 panels (left -> right)
+        for (int i = 2; i < 6; i++)
+            Assert.True(panels[i].Left < panels[i + 1].Left);
+        Assert.True(panels[2].Bottom < panels[7].Top + 20);
+        // Row 3: 3 panels (left -> right)
+        Assert.True(panels[7].Left < panels[8].Left);
+        Assert.True(panels[8].Left < panels[9].Left);
+
+        var mangaPanels = detector.DetectPanels(bmp!, mangaMode: true);
+        Assert.Equal(10, mangaPanels.Count);
+        // Row 1: right -> left
+        Assert.True(mangaPanels[0].Left > mangaPanels[1].Left);
+        // Row 2: right -> left
+        for (int i = 2; i < 6; i++)
+            Assert.True(mangaPanels[i].Left > mangaPanels[i + 1].Left);
+        // Row 3: right -> left
+        Assert.True(mangaPanels[7].Left > mangaPanels[8].Left);
+        Assert.True(mangaPanels[8].Left > mangaPanels[9].Left);
+    }
+
+    [Fact]
+    public void OcrTextPostProcessor_CleansNoiseDehyphenatesAndNormalizesPunctuation()
+    {
+        Assert.Equal("", LupasReader.Services.Ocr.OcrTextPostProcessor.CleanLine("|"));
+        Assert.Equal("", LupasReader.Services.Ocr.OcrTextPostProcessor.CleanLine("___"));
+        Assert.Equal("", LupasReader.Services.Ocr.OcrTextPostProcessor.CleanLine("..."));
+        Assert.Equal("HEY?!", LupasReader.Services.Ocr.OcrTextPostProcessor.CleanLine("HEY ?! "));
+        Assert.Equal("I AM SORRY.", LupasReader.Services.Ocr.OcrTextPostProcessor.CleanLine("| AM   SORRY ."));
+
+        string joined = LupasReader.Services.Ocr.OcrTextPostProcessor.JoinBlockLinesForSpeech(
+        [
+            "TRAIN MY SOL-",
+            "DIERS NOW !"
+        ]);
+        Assert.Equal("TRAIN MY SOLDIERS NOW!", joined);
+    }
+
+    [Fact]
+    public async Task WindowsOcrService_SampleComicPage_RecognizesDialogueInPanels()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? samplePath = null;
+        while (dir is not null)
+        {
+            string candidate = Path.Combine(dir.FullName, "samples", "sample.png");
+            if (File.Exists(candidate))
+            {
+                samplePath = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+        Assert.NotNull(samplePath);
+
+        using var bmp = SKBitmap.Decode(samplePath!);
+        Assert.NotNull(bmp);
+
+        var detector = new ComicPanelDetectorService();
+        var panels = detector.DetectPanels(bmp!, mangaMode: false);
+        Assert.Equal(10, panels.Count);
+
+        var ocr = new LupasReader.Services.Ocr.WindowsOcrService();
+        var langs = ocr.GetAvailableLanguages("System");
+        string? enTag = langs.FirstOrDefault(l => l.Tag.StartsWith("en", StringComparison.OrdinalIgnoreCase))?.Tag;
+
+        // Row 1 Panel 1: "HOW IS YOUR LEG?" / "ROXOLANI" / "SOLDIERS"
+        var p0 = panels[0];
+        using (var crop0 = new SKBitmap(p0.Width, p0.Height, SKColorType.Bgra8888, SKAlphaType.Premul))
+        {
+            using (var c = new SKCanvas(crop0))
+            using (var img = SKImage.FromBitmap(bmp))
+                c.DrawImage(img, new SKRect(p0.Left, p0.Top, p0.Right, p0.Bottom), new SKRect(0, 0, p0.Width, p0.Height));
+
+            var res0 = await ocr.RecognizeAsync(crop0, enTag);
+            Assert.True(res0.Success);
+            Assert.True(
+                res0.Text.Contains("LEG", StringComparison.OrdinalIgnoreCase) ||
+                res0.Text.Contains("SOLDIERS", StringComparison.OrdinalIgnoreCase) ||
+                res0.Text.Contains("ROXOLANI", StringComparison.OrdinalIgnoreCase),
+                $"Unexpected OCR text for panel 0: {res0.Text}");
+        }
+
+        // Row 3 Panel 2: "HEY?!"
+        var p8 = panels[8];
+        using (var crop8 = new SKBitmap(p8.Width, p8.Height, SKColorType.Bgra8888, SKAlphaType.Premul))
+        {
+            using (var c = new SKCanvas(crop8))
+            using (var img = SKImage.FromBitmap(bmp))
+                c.DrawImage(img, new SKRect(p8.Left, p8.Top, p8.Right, p8.Bottom), new SKRect(0, 0, p8.Width, p8.Height));
+
+            var res8 = await ocr.RecognizeAsync(crop8, enTag);
+            Assert.True(res8.Success);
+            Assert.Contains("HEY", res8.Text, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public async Task WindowsOcrService_OcrSamplePanel2_RecognizesFullSpeechBubbleIncludingAGift()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? samplePath = null;
+        while (dir is not null)
+        {
+            string candidate = Path.Combine(dir.FullName, "samples", "ocr.png");
+            if (File.Exists(candidate))
+            {
+                samplePath = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+        Assert.NotNull(samplePath);
+
+        using var bmp = SKBitmap.Decode(samplePath!);
+        Assert.NotNull(bmp);
+
+        var detector = new ComicPanelDetectorService();
+        var panels = detector.DetectPanels(bmp!, mangaMode: false);
+        Assert.True(panels.Count >= 5, $"Expected >= 5 panels, got {panels.Count}");
+
+        var ocr = new LupasReader.Services.Ocr.WindowsOcrService();
+        var langs = ocr.GetAvailableLanguages("System");
+        string? enTag = langs.FirstOrDefault(l => l.Tag.StartsWith("en", StringComparison.OrdinalIgnoreCase))?.Tag;
+
+        var p1 = panels[1];
+        using var crop1 = new SKBitmap(p1.Width, p1.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using (var c = new SKCanvas(crop1))
+        using (var img = SKImage.FromBitmap(bmp))
+            c.DrawImage(img, new SKRect(p1.Left, p1.Top, p1.Right, p1.Bottom), new SKRect(0, 0, p1.Width, p1.Height));
+
+        var res = await ReaderViewModel.RecognizePanelWithBubbleRefinementAsync(
+            ocr, crop1, p1, rotationDeg: 0, mangaMode: false, enTag);
+        Assert.Contains("THAT'S A", res, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("MAGNIFICENT", res, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("EMPEROR", res, StringComparison.OrdinalIgnoreCase);
+        Assert.True(res.Contains("A GIFT", StringComparison.OrdinalIgnoreCase), $"Full OCR text was: [{res}]");
+    }
+
+    [Fact]
+    public void OcrModelDiscovery_EmptyFolder_IsNotReady()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"ocr_empty_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var inv = LupasReader.Services.Ocr.OcrModelDiscovery.DiscoverModels(dir);
+            Assert.False(inv.IsReady);
+            Assert.Null(inv.DetModelPath);
+            Assert.Empty(inv.RecModels);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OcrModelDiscovery_DetAndRecModels_DiscoversLanguagesAndDicts()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"ocr_models_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dir, "ch_PP-OCRv4_det_infer.onnx"), [1]);
+            File.WriteAllBytes(Path.Combine(dir, "en_PP-OCRv3_rec_infer.onnx"), [1]);
+            File.WriteAllText(Path.Combine(dir, "en_PP-OCRv3_rec_infer.txt"), "A\nB\n");
+            File.WriteAllBytes(Path.Combine(dir, "spanish_rec_v19.onnx"), [1]);
+            File.WriteAllText(Path.Combine(dir, "ppocr_keys_es.txt"), "ñ\n");
+
+            var inv = LupasReader.Services.Ocr.OcrModelDiscovery.DiscoverModels(dir);
+            Assert.True(inv.IsReady);
+            Assert.EndsWith("ch_PP-OCRv4_det_infer.onnx", inv.DetModelPath);
+            Assert.Equal(2, inv.RecModels.Count);
+            Assert.Contains(inv.RecModels, m => m.Tag == "en" && m.DictPath!.EndsWith("en_PP-OCRv3_rec_infer.txt"));
+            Assert.Contains(inv.RecModels, m => m.Tag == "es" && m.DictPath!.EndsWith("ppocr_keys_es.txt"));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OnnxOcrService_DecodeCtcGreedy_CollapsesDuplicatesAndBlanksAndSpace()
+    {
+        string[] charset = ["H", "E", "L", "O"];
+        // numClasses = 6: 0=blank, 1=H, 2=E, 3=L, 4=O, 5=space
+        int numClasses = 6;
+        int timeSteps = 8;
+        float[] logits = new float[timeSteps * numClasses];
+        int[] seq = [1, 1, 2, 3, 0, 3, 4, 5]; // H, H(dup), E, L, blank, L, O, space -> "HELLO "
+        for (int t = 0; t < timeSteps; t++)
+            logits[t * numClasses + seq[t]] = 10f;
+
+        string decoded = LupasReader.Services.Ocr.OnnxOcrService.DecodeCtcGreedy(logits, timeSteps, numClasses, charset);
+        Assert.Equal("HELLO ", decoded);
+    }
+
+    [Fact]
+    public void HybridOcrService_WithoutOnnxModels_FallsBackToWindows()
+    {
+        var fakeWin = new FakeOcrService();
+        var emptyOnnx = new LupasReader.Services.Ocr.OnnxOcrService(() =>
+            new LupasReader.Services.Ocr.OcrModelInventory(null, null, [], 0));
+
+        using var hybrid = new LupasReader.Services.Ocr.HybridOcrService(fakeWin, emptyOnnx);
+        Assert.True(hybrid.IsWindowsAvailable);
+        Assert.False(hybrid.IsOnnxAvailable);
+        Assert.False(hybrid.HasMultipleEngines);
+
+        hybrid.ActiveEngine = LupasReader.Services.Ocr.OcrServiceFactory.EngineOnnx;
+        Assert.Equal(LupasReader.Services.Ocr.OcrServiceFactory.EngineWindows, hybrid.ActiveEngine);
+    }
+
+    [Fact]
+    public void SettingsRepository_PersistsOcrEngine()
+    {
+        string dbPath = Path.Combine(Path.GetTempPath(), $"settings_ocr_{Guid.NewGuid():N}.db");
+        try
+        {
+            var db = new AppDatabase(dbPath);
+            var repo = new SettingsRepository(db);
+            var s = repo.Load();
+            Assert.Equal("windows", s.OcrEngine);
+
+            s.OcrEngine = "onnx";
+            repo.SaveAll(s);
+
+            var reloaded = repo.Load();
+            Assert.Equal("onnx", reloaded.OcrEngine);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+        }
+    }
+
+    [Fact]
+    public void App_ConfigureServices_ResolvesMainWindowAndSettingsViewModels()
+    {
+        string dbPath = Path.Combine(Path.GetTempPath(), $"app_di_{Guid.NewGuid():N}.db");
+        try
+        {
+            var sc = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            App.ConfigureServices(sc);
+            sc.AddSingleton(_ => new AppDatabase(dbPath));
+
+            using var sp = sc.BuildServiceProvider();
+            var hybrid = sp.GetRequiredService<LupasReader.Services.Ocr.HybridOcrService>();
+            var ocr = sp.GetRequiredService<LupasReader.Services.Ocr.IOcrService>();
+            var settingsVm = sp.GetRequiredService<SettingsViewModel>();
+            var mainVm = sp.GetRequiredService<MainWindowViewModel>();
+
+            Assert.Same(hybrid, ocr);
+            Assert.NotNull(settingsVm);
+            Assert.NotNull(mainVm);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+        }
+    }
+
+    private sealed class FakeOcrService : LupasReader.Services.Ocr.IOcrService
+    {
+        public bool IsSupported => true;
+
+        public IReadOnlyList<LupasReader.Services.Ocr.OcrLanguageOption> GetAvailableLanguages(string systemLanguageLabel) =>
+        [
+            new("auto", systemLanguageLabel),
+            new("en-US", "English (US)")
+        ];
+
+        public Task<LupasReader.Services.Ocr.OcrRecognitionResult> RecognizeAsync(SKBitmap bitmap, string? languageTag, CancellationToken ct = default)
+            => Task.FromResult(new LupasReader.Services.Ocr.OcrRecognitionResult(true, $"TEXT-{languageTag ?? "auto"}"));
     }
 
     private static void WriteZipText(System.IO.Compression.ZipArchive zip, string entryName, string content)

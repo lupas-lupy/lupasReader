@@ -6,6 +6,7 @@ using LupasReader.Data;
 using LupasReader.Models;
 using LupasReader.Services;
 using LupasReader.Services.Epub;
+using LupasReader.Services.Ocr;
 using LupasReader.Services.Sources;
 
 namespace LupasReader.ViewModels;
@@ -22,6 +23,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private readonly LogService _logService;
     private readonly ITtsService _ttsService;
     private readonly DictionaryService _dictionaryService;
+    private readonly IOcrService _ocrService;
     private readonly LocalizationService _loc;
     private readonly AppSettings _settings;
 
@@ -128,7 +130,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         SettingsViewModel settingsVm,
         HelpDialogViewModel helpVm,
         ExportDialogViewModel exportVm,
-        BatchExportViewModel batchExportVm)
+        BatchExportViewModel batchExportVm,
+        IOcrService? ocrService = null)
     {
         _settingsRepo = settingsRepo;
         _libraryRepo = libraryRepo;
@@ -140,6 +143,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         _logService = logService;
         _ttsService = ttsService;
         _dictionaryService = dictionaryService;
+        _ocrService = ocrService ?? OcrServiceFactory.Create();
         _loc = loc;
         _settings = settings;
         Library = library;
@@ -172,11 +176,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             Explorer.NavigateTo(folder);
         };
         Library.CopyPathRequested += fp => CopyTextToClipboard?.Invoke(fp);
-        Library.SendToBatchExportRequested += fp =>
+        Library.SendToBatchExportRequested += paths =>
         {
             if (BatchExportVm.IsProgressModalOpen || BatchExportVm.IsConverting) return;
             BatchExportVm.Open();
-            BatchExportVm.AddFiles([fp]);
+            BatchExportVm.AddFiles(paths);
         };
         Explorer.FileOpenRequested += fp => _ = OpenComicAsync(fp, openInNewTabIfReading: true);
         Explorer.SendToBatchExportRequested += paths =>
@@ -214,6 +218,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         {
             foreach (var t in Tabs)
                 t.Reader?.RefreshThumbFolderVisibility();
+        };
+        SettingsVm.PluginsChanged += () =>
+        {
+            foreach (var t in Tabs)
+                t.Reader?.RefreshOcrEngineOptions();
         };
         ExportVm.ShowNotification = ShowAlert;
 
@@ -640,7 +649,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             _logService,
             _annotationRepo,
             _settingsRepo,
-            _presetRepo);
+            _presetRepo,
+            _ocrService,
+            _ttsService);
 
         reader.ExportRequested += () =>
         {
@@ -696,12 +707,20 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         bool activate)
     {
         var existingLib = _libraryRepo.GetByPath(filePath);
+        string dbFilePath = existingLib?.FilePath ?? filePath;
         int savedChapter = forceChapter ?? existingLib?.CurrentPage ?? 0;
         var comicImg = existingLib?.ImageSettings?.Clone() ?? ComicImageSettings.FromDefaults(_settings);
+        var ebookSettings = existingLib?.EbookSettings?.Clone() ?? EbookReaderSettings.FromDefaults(_settings);
 
-        _libraryRepo.TouchOpened(filePath, book.Chapters.Count, comicImg, book.Metadata);
-        if (existingLib?.CoverBytes is not { Length: > 0 } && book.CoverBytes is { Length: > 0 })
-            _libraryRepo.UpdateCoverIfMissing(filePath, book.CoverBytes);
+        _libraryRepo.TouchOpened(dbFilePath, book.Chapters.Count, comicImg, book.Metadata);
+        if (existingLib?.EbookSettings is null)
+            _libraryRepo.SaveEbookSettings(dbFilePath, ebookSettings);
+        if (existingLib?.CoverBytes is not { Length: > 0 })
+        {
+            var cover = book.GetOrRenderCoverBytes();
+            if (cover is { Length: > 0 })
+                _libraryRepo.UpdateCoverIfMissing(dbFilePath, cover);
+        }
         if (_libraryLoadedOnce) Library.Refresh();
 
         int initialIdx = forceChapter.HasValue
@@ -720,7 +739,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             PersistSession,
             _annotationRepo,
             _ttsService,
-            _dictionaryService);
+            _dictionaryService,
+            ebookSettings);
 
         epubVm.SettingsRequested += () => SettingsVm.Toggle();
         epubVm.HelpRequested += () => HelpVm.Open();
@@ -843,6 +863,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public void OnWindowFullscreenChanged(bool isFullscreen)
     {
         IsFullscreen = isFullscreen;
+        if (!isFullscreen) BarsHidden = false;
         OnPropertyChanged(nameof(ShowTabsBar));
         ActiveTab?.Reader?.SetWindowVisualState(IsFullscreen, BarsHidden);
         ActiveTab?.EpubReader?.SetWindowVisualState(IsFullscreen, BarsHidden);
@@ -854,12 +875,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     public void ToggleBarsVisibility()
     {
-        if (!IsAnyReaderActive || IsFullscreen) return;
-        BarsHidden = !BarsHidden;
-        ActiveTab?.Reader?.SetWindowVisualState(IsFullscreen, BarsHidden);
-        ActiveTab?.Reader?.ShowHud(_loc[BarsHidden ? "hud.barsHidden" : "hud.barsShown"], force: true);
-        ActiveTab?.EpubReader?.SetWindowVisualState(IsFullscreen, BarsHidden);
-        ActiveTab?.EpubReader?.ShowHud(_loc[BarsHidden ? "hud.barsHidden" : "hud.barsShown"], force: true);
+        BarsHidden = false;
+        ActiveTab?.Reader?.SetWindowVisualState(IsFullscreen, false);
+        ActiveTab?.EpubReader?.SetWindowVisualState(IsFullscreen, false);
     }
 
     public void ReturnActiveTabToLibrary()

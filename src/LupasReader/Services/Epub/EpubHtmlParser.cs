@@ -159,6 +159,20 @@ public static partial class EpubHtmlParser
                 continue;
             }
 
+            if (block.Kind == EpubBlockKind.Table &&
+                TrySplitTableToFit(currentPage, block, targetHeight, MeasurePage, out var tableHead, out var tableTail))
+            {
+                currentPage.Add(tableHead);
+                pages.Add(currentPage);
+                currentPage = [];
+
+                var nextQueue = new Queue<EpubContentBlock>();
+                nextQueue.Enqueue(tableTail);
+                while (queue.Count > 0) nextQueue.Enqueue(queue.Dequeue());
+                queue = nextQueue;
+                continue;
+            }
+
             if (currentPage.Count > 0)
             {
                 pages.Add(currentPage);
@@ -173,6 +187,18 @@ public static partial class EpubHtmlParser
                     currentPage = [];
                     var nextQueue = new Queue<EpubContentBlock>();
                     nextQueue.Enqueue(pageTail);
+                    while (queue.Count > 0) nextQueue.Enqueue(queue.Dequeue());
+                    queue = nextQueue;
+                }
+                else if (block.Kind == EpubBlockKind.Table &&
+                         MeasurePage([block]) > targetHeight &&
+                         TrySplitTableToFit(currentPage, block, targetHeight, MeasurePage, out var pageTableHead, out var pageTableTail))
+                {
+                    currentPage.Add(pageTableHead);
+                    pages.Add(currentPage);
+                    currentPage = [];
+                    var nextQueue = new Queue<EpubContentBlock>();
+                    nextQueue.Enqueue(pageTableTail);
                     while (queue.Count > 0) nextQueue.Enqueue(queue.Dequeue());
                     queue = nextQueue;
                 }
@@ -258,6 +284,67 @@ public static partial class EpubHtmlParser
 
         head = hBlock with { ContinuesOnNextPage = true };
         tail = tBlock;
+        return true;
+    }
+
+    private static bool TrySplitTableToFit(
+        IReadOnlyList<EpubContentBlock> existingBlocks,
+        EpubContentBlock block,
+        double maxPageHeight,
+        Func<IReadOnlyList<EpubContentBlock>, double> measurePage,
+        out EpubContentBlock head,
+        out EpubContentBlock tail)
+    {
+        head = block;
+        tail = block;
+
+        var rows = block.TableRows;
+        if (rows is null || rows.Count < 2)
+            return false;
+
+        bool hasHeader = rows[0].IsHeader;
+        // Evitar dejar una cabecera huérfana sin filas de datos al final de una página con contenido previo.
+        int minRows = hasHeader ? 2 : 1;
+        if (rows.Count <= minRows && existingBlocks.Count > 0)
+            return false;
+
+        int lo = existingBlocks.Count == 0 ? 1 : minRows;
+        int hi = rows.Count - 1;
+        int best = 0;
+
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) / 2;
+            var candidateBlock = block with { TableRows = rows.Take(mid).ToList() };
+            var candidatePage = new List<EpubContentBlock>(existingBlocks.Count + 1);
+            candidatePage.AddRange(existingBlocks);
+            candidatePage.Add(candidateBlock);
+
+            if (measurePage(candidatePage) <= maxPageHeight)
+            {
+                best = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+
+        if (best < (existingBlocks.Count == 0 ? 1 : minRows) || best >= rows.Count)
+            return false;
+
+        // Si la página estaba vacía y solo cupo la cabecera, evitar repetir cabecera en tail (garantiza progreso).
+        bool repeatHeader = hasHeader && best >= 2;
+        var headRows = rows.Take(best).ToList();
+        var tailRows = new List<EpubTableRow>((repeatHeader ? 1 : 0) + (rows.Count - best));
+        if (repeatHeader)
+            tailRows.Add(rows[0]);
+        for (int i = best; i < rows.Count; i++)
+            tailRows.Add(rows[i]);
+
+        head = block with { TableRows = headRows, ContinuesOnNextPage = true };
+        tail = block with { TableRows = tailRows, AnchorIds = null };
         return true;
     }
 

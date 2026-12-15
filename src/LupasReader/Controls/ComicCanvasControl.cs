@@ -82,6 +82,33 @@ public sealed class ComicCanvasControl : Control
     public static readonly StyledProperty<double> MagnifierZoomProperty =
         AvaloniaProperty.Register<ComicCanvasControl, double>(nameof(MagnifierZoom), 2.5);
 
+    public static readonly StyledProperty<bool> IsGuidedViewProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, bool>(nameof(IsGuidedView), false);
+
+    public static readonly StyledProperty<SKRectI?> GuidedPanelRectProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, SKRectI?>(nameof(GuidedPanelRect), null);
+
+    public static readonly StyledProperty<IReadOnlyList<SKRect>?> GuidedTextRectsProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, IReadOnlyList<SKRect>?>(nameof(GuidedTextRects), null);
+
+    public static readonly StyledProperty<bool> GuidedTextHighlightEnabledProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, bool>(nameof(GuidedTextHighlightEnabled), true);
+
+    public static readonly StyledProperty<Color> GuidedTextStrokeColorProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, Color>(nameof(GuidedTextStrokeColor), Color.FromRgb(0xB8, 0x9C, 0xF2));
+
+    public static readonly StyledProperty<double> GuidedTextStrokeThicknessProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, double>(nameof(GuidedTextStrokeThickness), 2.0);
+
+    public static readonly StyledProperty<bool> GuidedTextFillEnabledProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, bool>(nameof(GuidedTextFillEnabled), true);
+
+    public static readonly StyledProperty<Color> GuidedTextFillColorProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, Color>(nameof(GuidedTextFillColor), Color.FromRgb(0x9D, 0x7D, 0xD9));
+
+    public static readonly StyledProperty<int> GuidedTextFillOpacityProperty =
+        AvaloniaProperty.Register<ComicCanvasControl, int>(nameof(GuidedTextFillOpacity), 22);
+
     public SharedBitmap? LeftBitmap
     {
         get => GetValue(LeftBitmapProperty);
@@ -220,11 +247,68 @@ public sealed class ComicCanvasControl : Control
         set => SetValue(MagnifierZoomProperty, value);
     }
 
+    public bool IsGuidedView
+    {
+        get => GetValue(IsGuidedViewProperty);
+        set => SetValue(IsGuidedViewProperty, value);
+    }
+
+    public SKRectI? GuidedPanelRect
+    {
+        get => GetValue(GuidedPanelRectProperty);
+        set => SetValue(GuidedPanelRectProperty, value);
+    }
+
+    public IReadOnlyList<SKRect>? GuidedTextRects
+    {
+        get => GetValue(GuidedTextRectsProperty);
+        set => SetValue(GuidedTextRectsProperty, value);
+    }
+
+    public bool GuidedTextHighlightEnabled
+    {
+        get => GetValue(GuidedTextHighlightEnabledProperty);
+        set => SetValue(GuidedTextHighlightEnabledProperty, value);
+    }
+
+    public Color GuidedTextStrokeColor
+    {
+        get => GetValue(GuidedTextStrokeColorProperty);
+        set => SetValue(GuidedTextStrokeColorProperty, value);
+    }
+
+    public double GuidedTextStrokeThickness
+    {
+        get => GetValue(GuidedTextStrokeThicknessProperty);
+        set => SetValue(GuidedTextStrokeThicknessProperty, value);
+    }
+
+    public bool GuidedTextFillEnabled
+    {
+        get => GetValue(GuidedTextFillEnabledProperty);
+        set => SetValue(GuidedTextFillEnabledProperty, value);
+    }
+
+    public Color GuidedTextFillColor
+    {
+        get => GetValue(GuidedTextFillColorProperty);
+        set => SetValue(GuidedTextFillColorProperty, value);
+    }
+
+    public int GuidedTextFillOpacity
+    {
+        get => GetValue(GuidedTextFillOpacityProperty);
+        set => SetValue(GuidedTextFillOpacityProperty, value);
+    }
+
     public event Action<int>? PageTurnRequested;
     public event Action<double>? ZoomChanged;
     public event Action<int>? MagnifierSizeChanged;
     public event Action<double>? MagnifierZoomChanged;
     public event Action<double>? EffectiveScaleChanged;
+
+    private static Cursor? _moveCursor;
+    private static Cursor MoveCursor => _moveCursor ??= new(StandardCursorType.SizeAll);
 
     private double _panX;
     private double _panY;
@@ -235,6 +319,20 @@ public sealed class ComicCanvasControl : Control
     private double _panStartY;
     private Point _lastPointerPos = new(-1000, -1000);
     private double _lastReportedScale = -1;
+
+    private DispatcherTimer? _guidedAnimTimer;
+    private bool _hasGuidedAnim;
+    private double _animScale = 1.0;
+    private double _animPanX;
+    private double _animPanY;
+    private double _animStartScale = 1.0;
+    private double _animStartPanX;
+    private double _animStartPanY;
+    private double _animTargetScale = 1.0;
+    private double _animTargetPanX;
+    private double _animTargetPanY;
+    private DateTime _animStartUtc;
+    private static readonly TimeSpan GuidedAnimDuration = TimeSpan.FromMilliseconds(180);
 
     static ComicCanvasControl()
     {
@@ -260,7 +358,16 @@ public sealed class ComicCanvasControl : Control
             ReaderBgColorProperty,
             MagnifierActiveProperty,
             MagnifierSizeProperty,
-            MagnifierZoomProperty);
+            MagnifierZoomProperty,
+            IsGuidedViewProperty,
+            GuidedPanelRectProperty,
+            GuidedTextRectsProperty,
+            GuidedTextHighlightEnabledProperty,
+            GuidedTextStrokeColorProperty,
+            GuidedTextStrokeThicknessProperty,
+            GuidedTextFillEnabledProperty,
+            GuidedTextFillColorProperty,
+            GuidedTextFillOpacityProperty);
     }
 
     public ComicCanvasControl()
@@ -279,6 +386,14 @@ public sealed class ComicCanvasControl : Control
         {
             _panX = 0;
             _panY = 0;
+        }
+        if (change.Property == IsGuidedViewProperty ||
+            change.Property == GuidedPanelRectProperty ||
+            change.Property == LeftBitmapProperty ||
+            change.Property == RotationProperty ||
+            change.Property == BoundsProperty)
+        {
+            UpdateGuidedAnimationTarget();
         }
         ClampPan();
     }
@@ -347,11 +462,111 @@ public sealed class ComicCanvasControl : Control
 
     private void ClampPan()
     {
+        if (IsGuidedView) return;
         var (_, cw, ch) = ComputeLayout(Bounds.Size);
         double maxPanX = Math.Max(0, (cw - Bounds.Width) / 2.0);
         double maxPanY = Math.Max(0, (ch - Bounds.Height) / 2.0);
         _panX = Math.Clamp(_panX, -maxPanX, maxPanX);
         _panY = Math.Clamp(_panY, -maxPanY, maxPanY);
+    }
+
+    private (double Scale, double PanX, double PanY)? ComputeGuidedTarget(Size viewport, SKRectI panel)
+    {
+        var left = LeftBitmap;
+        if (left is null || left.Bitmap is null || viewport.Width <= 0 || viewport.Height <= 0)
+            return null;
+
+        double wL = left.Width;
+        double hL = left.Height;
+        double px = (panel.Left + panel.Width / 2.0) - wL / 2.0;
+        double py = (panel.Top + panel.Height / 2.0) - hL / 2.0;
+        double pw = Math.Max(1, panel.Width);
+        double ph = Math.Max(1, panel.Height);
+
+        int rot = ((Rotation % 360) + 360) % 360;
+        switch (rot)
+        {
+            case 90:
+                (px, py) = (-py, px);
+                (pw, ph) = (ph, pw);
+                break;
+            case 180:
+                (px, py) = (-px, -py);
+                break;
+            case 270:
+                (px, py) = (py, -px);
+                (pw, ph) = (ph, pw);
+                break;
+        }
+
+        double targetScale = Math.Min((viewport.Width * 0.92) / pw, (viewport.Height * 0.92) / ph);
+        double targetPanX = -px * targetScale;
+        double targetPanY = -py * targetScale;
+        return (targetScale, targetPanX, targetPanY);
+    }
+
+    private void UpdateGuidedAnimationTarget()
+    {
+        if (!IsGuidedView || GuidedPanelRect is not SKRectI panel)
+        {
+            _guidedAnimTimer?.Stop();
+            _hasGuidedAnim = false;
+            return;
+        }
+
+        var target = ComputeGuidedTarget(Bounds.Size, panel);
+        if (target is null) return;
+
+        var (tScale, tPanX, tPanY) = target.Value;
+        if (!_hasGuidedAnim)
+        {
+            var (curScale, _, _) = ComputeLayout(Bounds.Size);
+            _animStartScale = curScale;
+            _animStartPanX = _panX;
+            _animStartPanY = _panY;
+            _animScale = curScale;
+            _animPanX = _panX;
+            _animPanY = _panY;
+            _hasGuidedAnim = true;
+        }
+        else
+        {
+            _animStartScale = _animScale;
+            _animStartPanX = _animPanX;
+            _animStartPanY = _animPanY;
+        }
+
+        _animTargetScale = tScale;
+        _animTargetPanX = tPanX;
+        _animTargetPanY = tPanY;
+        _animStartUtc = DateTime.UtcNow;
+
+        if (_guidedAnimTimer is null)
+        {
+            _guidedAnimTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+            _guidedAnimTimer.Tick += (_, _) => StepGuidedAnimation();
+        }
+        _guidedAnimTimer.Start();
+    }
+
+    private void StepGuidedAnimation()
+    {
+        double t = (DateTime.UtcNow - _animStartUtc).TotalMilliseconds / GuidedAnimDuration.TotalMilliseconds;
+        if (t >= 1.0)
+        {
+            _animScale = _animTargetScale;
+            _animPanX = _animTargetPanX;
+            _animPanY = _animTargetPanY;
+            _guidedAnimTimer?.Stop();
+        }
+        else
+        {
+            double ease = 1.0 - Math.Pow(1.0 - Math.Clamp(t, 0, 1), 3);
+            _animScale = _animStartScale + (_animTargetScale - _animStartScale) * ease;
+            _animPanX = _animStartPanX + (_animTargetPanX - _animStartPanX) * ease;
+            _animPanY = _animStartPanY + (_animTargetPanY - _animStartPanY) * ease;
+        }
+        InvalidateVisual();
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -390,7 +605,8 @@ public sealed class ComicCanvasControl : Control
                 if (cw > Bounds.Width) _panX = _panStartX + dx;
                 if (ch > Bounds.Height) _panY = _panStartY + dy;
                 ClampPan();
-                Cursor = new Cursor(StandardCursorType.Hand);
+                if (Cursor != MoveCursor)
+                    Cursor = MoveCursor;
                 InvalidateVisual();
                 return;
             }
@@ -420,6 +636,14 @@ public sealed class ComicCanvasControl : Control
             else if (xRatio > 0.65)
                 PageTurnRequested?.Invoke(1);
         }
+    }
+
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+    {
+        base.OnPointerCaptureLost(e);
+        _isPanning = false;
+        _panMoved = false;
+        Cursor = Cursor.Default;
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
@@ -462,7 +686,22 @@ public sealed class ComicCanvasControl : Control
     public override void Render(DrawingContext context)
     {
         var bounds = new Rect(0, 0, Bounds.Width, Bounds.Height);
-        var (scale, _, _) = ComputeLayout(Bounds.Size);
+        double scale;
+        double panX;
+        double panY;
+
+        if (IsGuidedView && _hasGuidedAnim)
+        {
+            scale = _animScale;
+            panX = _animPanX;
+            panY = _animPanY;
+        }
+        else
+        {
+            (scale, _, _) = ComputeLayout(Bounds.Size);
+            panX = _panX;
+            panY = _panY;
+        }
 
         if (Math.Abs(scale - _lastReportedScale) > 0.001)
         {
@@ -492,18 +731,105 @@ public sealed class ComicCanvasControl : Control
             InvertColors,
             PreviewOriginal,
             ReaderBgColor,
-            _panX,
-            _panY,
+            panX,
+            panY,
             MagnifierActive,
             _lastPointerPos,
             MagnifierSize,
-            MagnifierZoom));
+            MagnifierZoom,
+            GuidedTextHighlightEnabled ? GuidedTextRects : null,
+            GuidedTextStrokeColor,
+            GuidedTextStrokeThickness,
+            GuidedTextFillEnabled,
+            GuidedTextFillColor,
+            GuidedTextFillOpacity));
     }
 
     private static class MathHelpers
     {
         public static double Hypot(double x, double y) => Math.Sqrt(x * x + y * y);
     }
+
+    public SKBitmap? CaptureRegionAtOriginalResolution(Rect screenRect)
+    {
+        var leftBmp = LeftBitmap?.Bitmap;
+        var rightBmp = RightBitmap?.Bitmap;
+        if (leftBmp is null || leftBmp.IsNull || leftBmp.Handle == IntPtr.Zero)
+            return null;
+
+        double scale;
+        double panX;
+        double panY;
+        if (IsGuidedView && _hasGuidedAnim)
+        {
+            scale = _animScale;
+            panX = _animPanX;
+            panY = _animPanY;
+        }
+        else
+        {
+            (scale, _, _) = ComputeLayout(Bounds.Size);
+            panX = _panX;
+            panY = _panY;
+        }
+        if (scale <= 0 || screenRect.Width < 2 || screenRect.Height < 2)
+            return null;
+
+        int destW = Math.Clamp((int)Math.Ceiling(screenRect.Width / scale), 1, 8192);
+        int destH = Math.Clamp((int)Math.Ceiling(screenRect.Height / scale), 1, 8192);
+
+        var result = new SKBitmap(new SKImageInfo(destW, destH, SKColorType.Bgra8888, SKAlphaType.Premul));
+        using var canvas = new SKCanvas(result);
+        canvas.Clear(SKColors.White);
+        canvas.Translate(-(float)(screenRect.X / scale), -(float)(screenRect.Y / scale));
+
+        var ownedFilters = new List<SKColorFilter>();
+        using var paint = ComicDrawOperation.CreateFilteredPaint(
+            PreviewOriginal, Brightness, Contrast, Sharp, Gamma,
+            BlackLevel, Exposure, TempOriginal, TempIntended, Saturation,
+            GrayscaleClean, WarmPaper, InvertColors, ownedFilters);
+        try
+        {
+            ComicDrawOperation.DrawPages(
+                canvas,
+                paint,
+                leftBmp,
+                rightBmp,
+                new Rect(0, 0, Bounds.Width / scale, Bounds.Height / scale),
+                panX / scale,
+                panY / scale,
+                Rotation,
+                1.0);
+        }
+        finally
+        {
+            foreach (var f in ownedFilters)
+                f.Dispose();
+        }
+
+        canvas.Flush();
+        return result;
+    }
+
+    public static SKPaint CreateFilteredPaintStatic(
+        bool previewOriginal,
+        int brightness,
+        int contrast,
+        int sharp,
+        double gamma,
+        int blackLevel,
+        int exposure,
+        int tempOriginal,
+        int tempIntended,
+        int saturation,
+        bool grayscaleClean,
+        bool warmPaper,
+        bool invertColors,
+        List<SKColorFilter> ownedFilters) =>
+        ComicDrawOperation.CreateFilteredPaint(
+            previewOriginal, brightness, contrast, sharp, gamma,
+            blackLevel, exposure, tempOriginal, tempIntended, saturation,
+            grayscaleClean, warmPaper, invertColors, ownedFilters);
 
     private sealed class ComicDrawOperation : ICustomDrawOperation
     {
@@ -531,6 +857,11 @@ public sealed class ComicCanvasControl : Control
         private readonly Point _pointerPos;
         private readonly int _magSize;
         private readonly double _magZoom;
+        private readonly IReadOnlyList<SKRect>? _guidedTextRects;
+        private readonly SKColor _guidedStrokeColor;
+        private readonly float _guidedStrokeThickness;
+        private readonly bool _guidedFillEnabled;
+        private readonly SKColor _guidedFillColor;
 
         public Rect Bounds { get; }
 
@@ -559,7 +890,13 @@ public sealed class ComicCanvasControl : Control
             bool magnifierActive,
             Point pointerPos,
             int magSize,
-            double magZoom)
+            double magZoom,
+            IReadOnlyList<SKRect>? guidedTextRects = null,
+            Color guidedStrokeColor = default,
+            double guidedStrokeThickness = 2.0,
+            bool guidedFillEnabled = true,
+            Color guidedFillColor = default,
+            int guidedFillOpacity = 22)
         {
             Bounds = bounds;
             _leftRef = left is not null && left.TryAddRef() ? left : null;
@@ -586,6 +923,12 @@ public sealed class ComicCanvasControl : Control
             _pointerPos = pointerPos;
             _magSize = magSize;
             _magZoom = magZoom;
+            _guidedTextRects = guidedTextRects;
+            _guidedStrokeColor = new SKColor(guidedStrokeColor.R, guidedStrokeColor.G, guidedStrokeColor.B, 0xEA);
+            _guidedStrokeThickness = (float)Math.Clamp(guidedStrokeThickness, 1.0, 8.0);
+            _guidedFillEnabled = guidedFillEnabled;
+            byte fillAlpha = (byte)Math.Clamp((int)Math.Round(guidedFillOpacity * 2.55), 0, 230);
+            _guidedFillColor = new SKColor(guidedFillColor.R, guidedFillColor.G, guidedFillColor.B, fillAlpha);
         }
 
         public void Dispose()
@@ -622,6 +965,9 @@ public sealed class ComicCanvasControl : Control
             {
                 DrawPages(canvas, paint, leftBmp, rightBmp);
 
+                if (_guidedTextRects is { Count: > 0 } && rightBmp is null)
+                    DrawGuidedTextHighlights(canvas, leftBmp, _guidedTextRects);
+
                 if (_magnifierActive &&
                     _pointerPos.X >= 0 && _pointerPos.Y >= 0 &&
                     _pointerPos.X <= Bounds.Width && _pointerPos.Y <= Bounds.Height)
@@ -638,39 +984,53 @@ public sealed class ComicCanvasControl : Control
             canvas.Restore();
         }
 
-        private SKPaint CreateFilteredPaint(List<SKColorFilter> ownedFilters)
+        internal static SKPaint CreateFilteredPaint(
+            bool previewOriginal,
+            int brightness,
+            int contrast,
+            int sharp,
+            double gamma,
+            int blackLevel,
+            int exposure,
+            int tempOriginal,
+            int tempIntended,
+            int saturation,
+            bool grayscaleClean,
+            bool warmPaper,
+            bool invertColors,
+            List<SKColorFilter> ownedFilters)
         {
             var paint = new SKPaint
             {
                 IsAntialias = true
             };
 
-            if (_previewOriginal)
+            if (previewOriginal)
                 return paint;
 
             var settings = new ComicImageSettings
             {
-                Brightness = _brightness,
-                Contrast = _contrast,
-                Sharp = _sharp,
-                Gamma = _gamma,
-                BlackLevel = _blackLevel,
-                Exposure = _exposure,
-                TempOriginal = _tempOriginal,
-                TempIntended = _tempIntended,
-                Saturation = _saturation,
-                GrayscaleCleanFilter = _grayscaleClean,
-                WarmPaperFilter = _warmPaper,
-                InvertColorsFilter = _invertColors
+                Brightness = brightness,
+                Contrast = contrast,
+                Sharp = sharp,
+                Gamma = (int)Math.Round(gamma),
+                BlackLevel = blackLevel,
+                Exposure = exposure,
+                TempOriginal = tempOriginal,
+                TempIntended = tempIntended,
+                Saturation = saturation,
+                GrayscaleCleanFilter = grayscaleClean,
+                WarmPaperFilter = warmPaper,
+                InvertColorsFilter = invertColors
             };
 
             var colorFilter = Services.ImageProcessingService.BuildColorFilter(settings, ownedFilters);
             if (colorFilter is not null)
                 paint.ColorFilter = colorFilter;
 
-            if (_sharp > 0)
+            if (sharp > 0)
             {
-                float k = _sharp * 0.15f;
+                float k = sharp * 0.15f;
                 float center = 1f + 4f * k;
                 float[] kernel =
                 [
@@ -691,6 +1051,11 @@ public sealed class ComicCanvasControl : Control
             return paint;
         }
 
+        private SKPaint CreateFilteredPaint(List<SKColorFilter> ownedFilters) => CreateFilteredPaint(
+            _previewOriginal, _brightness, _contrast, _sharp, _gamma,
+            _blackLevel, _exposure, _tempOriginal, _tempIntended, _saturation,
+            _grayscaleClean, _warmPaper, _invertColors, ownedFilters);
+
         private static void DrawBitmapWithSampling(SKCanvas canvas, SKBitmap bmp, SKRect destRect, SKPaint paint)
         {
             var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear);
@@ -709,7 +1074,7 @@ public sealed class ComicCanvasControl : Control
                 canvas.DrawImage(fallbackImg, destRect, sampling, paint);
         }
 
-        private static void DrawPages(SKCanvas canvas, SKPaint paint, SKBitmap left, SKBitmap? right, Rect bounds, double panX, double panY, int rotation, double scale)
+        internal static void DrawPages(SKCanvas canvas, SKPaint paint, SKBitmap left, SKBitmap? right, Rect bounds, double panX, double panY, int rotation, double scale)
         {
             float cx = (float)(bounds.Width / 2.0 + panX);
             float cy = (float)(bounds.Height / 2.0 + panY);
@@ -744,6 +1109,48 @@ public sealed class ComicCanvasControl : Control
 
         private void DrawPages(SKCanvas canvas, SKPaint paint, SKBitmap left, SKBitmap? right)
             => DrawPages(canvas, paint, left, right, Bounds, _panX, _panY, _rotation, _scale);
+
+        private void DrawGuidedTextHighlights(SKCanvas canvas, SKBitmap left, IReadOnlyList<SKRect> textRects)
+        {
+            float cx = (float)(Bounds.Width / 2.0 + _panX);
+            float cy = (float)(Bounds.Height / 2.0 + _panY);
+            float scale = (float)_scale;
+            float halfW = (float)(left.Width * scale) / 2f;
+            float halfH = (float)(left.Height * scale) / 2f;
+
+            canvas.Save();
+            canvas.Translate(cx, cy);
+            if (_rotation != 0)
+                canvas.RotateDegrees(_rotation);
+
+            using var fillPaint = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Fill,
+                Color = _guidedFillColor
+            };
+            using var strokePaint = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = _guidedStrokeThickness,
+                Color = _guidedStrokeColor
+            };
+
+            foreach (var r in textRects)
+            {
+                var dest = new SKRect(
+                    -halfW + r.Left * scale - 4f,
+                    -halfH + r.Top * scale - 3f,
+                    -halfW + r.Right * scale + 4f,
+                    -halfH + r.Bottom * scale + 3f);
+                if (_guidedFillEnabled && _guidedFillColor.Alpha > 0)
+                    canvas.DrawRoundRect(dest, 4f, 4f, fillPaint);
+                canvas.DrawRoundRect(dest, 4f, 4f, strokePaint);
+            }
+
+            canvas.Restore();
+        }
 
         private void DrawMagnifier(SKCanvas canvas, SKPaint paint, SKBitmap left, SKBitmap? right)
         {

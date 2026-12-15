@@ -62,6 +62,10 @@
   <Style Selector="Button.tb-icon.active">
     <Setter Property="Foreground" Value="#ffffff" />
   </Style>
+  <Style Selector="Button.tb-icon:disabled">
+    <Setter Property="Opacity" Value="0.35" />
+    <Setter Property="Cursor" Value="Arrow" />
+  </Style>
 
   <Style Selector="Button.primary-btn">
     <Setter Property="Background" Value="{DynamicResource AccentBrush}" />

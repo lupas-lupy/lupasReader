@@ -10,6 +10,8 @@ voices/
 dictionaries/
 fonts/
 dictionaries/
+todo/
+samples/
 src/LupasReader/Assets/Tools/ffmpeg.exe
 
 # Test results & coverage

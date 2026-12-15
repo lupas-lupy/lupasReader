@@ -105,8 +105,32 @@ public sealed class AppDatabase
                     TotalPages        INTEGER NOT NULL DEFAULT 0,
                     CoverBlob         BLOB NULL,
                     ImageSettingsJson TEXT NULL,
+                    EbookSettingsJson TEXT NULL,
                     MetadataJson      TEXT NULL,
+                    IsFavorite        INTEGER NOT NULL DEFAULT 0,
+                    ReadingState      INTEGER NOT NULL DEFAULT 0,
+                    CollectionId      INTEGER NULL,
                     LastOpenedUtc     TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS LibraryCollections (
+                    Id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                    Name               TEXT NOT NULL COLLATE NOCASE,
+                    ParentCollectionId INTEGER NULL,
+                    CustomCoverBlob    BLOB NULL,
+                    CreatedUtc         TEXT NOT NULL,
+                    UpdatedUtc         TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS LibraryTags (
+                    Id   INTEGER PRIMARY KEY AUTOINCREMENT,
+                    Name TEXT NOT NULL UNIQUE COLLATE NOCASE
+                );
+
+                CREATE TABLE IF NOT EXISTS LibraryItemTags (
+                    FilePath TEXT NOT NULL,
+                    TagId    INTEGER NOT NULL,
+                    PRIMARY KEY (FilePath, TagId)
                 );
 
                 CREATE TABLE IF NOT EXISTS SessionTabs (
@@ -183,6 +207,57 @@ public sealed class AppDatabase
         }
 
         EnsureColumnExists(conn, "Library", "MetadataJson", "TEXT NULL");
+        EnsureColumnExists(conn, "Library", "EbookSettingsJson", "TEXT NULL");
+        EnsureColumnExists(conn, "Library", "IsFavorite", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(conn, "Library", "ReadingState", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(conn, "Library", "CollectionId", "INTEGER NULL");
+        MigrateLibraryCollectionsIfNeeded(conn);
+    }
+
+    private static void MigrateLibraryCollectionsIfNeeded(SqliteConnection conn)
+    {
+        string? createSql = null;
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT sql FROM sqlite_master WHERE type='table' AND name='LibraryCollections';";
+            createSql = cmd.ExecuteScalar() as string;
+        }
+
+        if (!string.IsNullOrEmpty(createSql) &&
+            (createSql.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase) ||
+             !createSql.Contains("ParentCollectionId", StringComparison.OrdinalIgnoreCase)))
+        {
+            bool hasParent = createSql.Contains("ParentCollectionId", StringComparison.OrdinalIgnoreCase);
+            using var tx = conn.BeginTransaction();
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = $"""
+                    CREATE TABLE LibraryCollections_new (
+                        Id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                        Name               TEXT NOT NULL COLLATE NOCASE,
+                        ParentCollectionId INTEGER NULL,
+                        CustomCoverBlob    BLOB NULL,
+                        CreatedUtc         TEXT NOT NULL,
+                        UpdatedUtc         TEXT NOT NULL
+                    );
+                    INSERT INTO LibraryCollections_new (Id, Name, ParentCollectionId, CustomCoverBlob, CreatedUtc, UpdatedUtc)
+                    SELECT Id, Name, {(hasParent ? "ParentCollectionId" : "NULL")}, CustomCoverBlob, CreatedUtc, UpdatedUtc
+                    FROM LibraryCollections;
+                    DROP TABLE LibraryCollections;
+                    ALTER TABLE LibraryCollections_new RENAME TO LibraryCollections;
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+
+        using var idxCmd = conn.CreateCommand();
+        idxCmd.CommandText = """
+            CREATE UNIQUE INDEX IF NOT EXISTS UX_LibraryCollections_Parent_Name
+            ON LibraryCollections (COALESCE(ParentCollectionId, 0), Name COLLATE NOCASE);
+            """;
+        idxCmd.ExecuteNonQuery();
     }
 
     private static void EnsureColumnExists(SqliteConnection conn, string table, string column, string definition)

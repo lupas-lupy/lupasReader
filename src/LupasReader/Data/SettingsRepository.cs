@@ -91,6 +91,8 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.EpubMarginLeft), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginLeft = Math.Clamp(d, 0, 180);
         if (map.TryGetValue(nameof(AppSettings.EpubMarginRight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginRight = Math.Clamp(d, 0, 180);
         if (map.TryGetValue(nameof(AppSettings.EpubTocWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubTocWidth = Math.Clamp(d, 160, 1600);
+        if (map.TryGetValue(nameof(AppSettings.EpubTocVisible), out v) && bool.TryParse(v, out b)) s.EpubTocVisible = b;
+        if (map.TryGetValue(nameof(AppSettings.EpubSidePanelTabIndex), out v) && int.TryParse(v, out i)) s.EpubSidePanelTabIndex = Math.Clamp(i, 0, 1);
         if (map.TryGetValue(nameof(AppSettings.EpubClickToTurnPage), out v) && bool.TryParse(v, out b)) s.EpubClickToTurnPage = b;
         if (map.TryGetValue(nameof(AppSettings.ComicClickToTurnPage), out v) && bool.TryParse(v, out b)) s.ComicClickToTurnPage = b;
         if (map.TryGetValue(nameof(AppSettings.EpubShowHighlights), out v) && bool.TryParse(v, out b)) s.EpubShowHighlights = b;
@@ -124,6 +126,25 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColNameWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerDetailColNameWidth = Math.Clamp(d, 140, 1200);
         if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColSizeWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerDetailColSizeWidth = Math.Clamp(d, 70, 400);
         if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColDateWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerDetailColDateWidth = Math.Clamp(d, 100, 400);
+
+        if (map.TryGetValue(nameof(AppSettings.OcrEngine), out v)) s.OcrEngine = string.IsNullOrWhiteSpace(v) ? "windows" : v;
+        if (map.TryGetValue(nameof(AppSettings.OcrLanguageTag), out v)) s.OcrLanguageTag = string.IsNullOrWhiteSpace(v) ? "auto" : v;
+        if (map.TryGetValue(nameof(AppSettings.OcrKeepSelectionMode), out v) && bool.TryParse(v, out b)) s.OcrKeepSelectionMode = b;
+        if (map.TryGetValue(nameof(AppSettings.OcrTtsVoiceName), out v)) s.OcrTtsVoiceName = v;
+        if (map.TryGetValue(nameof(AppSettings.OcrTtsLanguageFilter), out v)) s.OcrTtsLanguageFilter = v;
+        if (map.TryGetValue(nameof(AppSettings.OcrTtsAudioOutputId), out v)) s.OcrTtsAudioOutputId = v;
+        if (map.TryGetValue(nameof(AppSettings.OcrTtsRate), out v) && int.TryParse(v, out i)) s.OcrTtsRate = Math.Clamp(i, -10, 10);
+        if (map.TryGetValue(nameof(AppSettings.OcrTtsVolume), out v) && int.TryParse(v, out i)) s.OcrTtsVolume = Math.Clamp(i, 0, 100);
+        if (map.TryGetValue(nameof(AppSettings.OcrTtsPitch), out v) && int.TryParse(v, out i)) s.OcrTtsPitch = Math.Clamp(i, -50, 50);
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewAutoTts), out v) && bool.TryParse(v, out b)) s.GuidedViewAutoTts = b;
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewAutoAdvance), out v) && bool.TryParse(v, out b)) s.GuidedViewAutoAdvance = b;
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewLowercaseTts), out v) && bool.TryParse(v, out b)) s.GuidedViewLowercaseTts = b;
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewShowTextHighlight), out v) && bool.TryParse(v, out b)) s.GuidedViewShowTextHighlight = b;
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightColor), out v) && !string.IsNullOrWhiteSpace(v)) s.GuidedViewHighlightColor = v;
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightThickness), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.GuidedViewHighlightThickness = Math.Clamp(d, 1.0, 8.0);
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightFillEnabled), out v) && bool.TryParse(v, out b)) s.GuidedViewHighlightFillEnabled = b;
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightFillColor), out v) && !string.IsNullOrWhiteSpace(v)) s.GuidedViewHighlightFillColor = v;
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightFillOpacity), out v) && int.TryParse(v, out i)) s.GuidedViewHighlightFillOpacity = Math.Clamp(i, 0, 90);
 
         return s;
     }
@@ -212,6 +233,8 @@ public sealed class SettingsRepository
             (nameof(AppSettings.EpubMarginLeft), s.EpubMarginLeft),
             (nameof(AppSettings.EpubMarginRight), s.EpubMarginRight),
             (nameof(AppSettings.EpubTocWidth), s.EpubTocWidth),
+            (nameof(AppSettings.EpubTocVisible), s.EpubTocVisible),
+            (nameof(AppSettings.EpubSidePanelTabIndex), s.EpubSidePanelTabIndex),
             (nameof(AppSettings.EpubClickToTurnPage), s.EpubClickToTurnPage),
             (nameof(AppSettings.ComicClickToTurnPage), s.ComicClickToTurnPage),
             (nameof(AppSettings.EpubShowHighlights), s.EpubShowHighlights),
@@ -244,6 +267,24 @@ public sealed class SettingsRepository
             (nameof(AppSettings.ExplorerDetailColNameWidth), s.ExplorerDetailColNameWidth),
             (nameof(AppSettings.ExplorerDetailColSizeWidth), s.ExplorerDetailColSizeWidth),
             (nameof(AppSettings.ExplorerDetailColDateWidth), s.ExplorerDetailColDateWidth),
+            (nameof(AppSettings.OcrEngine), s.OcrEngine),
+            (nameof(AppSettings.OcrLanguageTag), s.OcrLanguageTag),
+            (nameof(AppSettings.OcrKeepSelectionMode), s.OcrKeepSelectionMode),
+            (nameof(AppSettings.OcrTtsVoiceName), s.OcrTtsVoiceName),
+            (nameof(AppSettings.OcrTtsLanguageFilter), s.OcrTtsLanguageFilter),
+            (nameof(AppSettings.OcrTtsAudioOutputId), s.OcrTtsAudioOutputId),
+            (nameof(AppSettings.OcrTtsRate), s.OcrTtsRate),
+            (nameof(AppSettings.OcrTtsVolume), s.OcrTtsVolume),
+            (nameof(AppSettings.OcrTtsPitch), s.OcrTtsPitch),
+            (nameof(AppSettings.GuidedViewAutoTts), s.GuidedViewAutoTts),
+            (nameof(AppSettings.GuidedViewAutoAdvance), s.GuidedViewAutoAdvance),
+            (nameof(AppSettings.GuidedViewLowercaseTts), s.GuidedViewLowercaseTts),
+            (nameof(AppSettings.GuidedViewShowTextHighlight), s.GuidedViewShowTextHighlight),
+            (nameof(AppSettings.GuidedViewHighlightColor), s.GuidedViewHighlightColor),
+            (nameof(AppSettings.GuidedViewHighlightThickness), s.GuidedViewHighlightThickness),
+            (nameof(AppSettings.GuidedViewHighlightFillEnabled), s.GuidedViewHighlightFillEnabled),
+            (nameof(AppSettings.GuidedViewHighlightFillColor), s.GuidedViewHighlightFillColor),
+            (nameof(AppSettings.GuidedViewHighlightFillOpacity), s.GuidedViewHighlightFillOpacity),
         };
 
         lock (_lock)

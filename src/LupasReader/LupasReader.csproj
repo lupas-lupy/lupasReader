@@ -35,6 +35,7 @@
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.3.2" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.17.1" />
     <PackageReference Include="PDFtoImage" Version="5.0.0" />
     <PackageReference Include="SharpCompress" Version="0.50.12" />
     <PackageReference Include="org.k2fsa.sherpa.onnx" Version="[1.12.0, 2.0.0)" />

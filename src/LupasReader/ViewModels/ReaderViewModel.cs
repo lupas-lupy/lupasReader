@@ -1,12 +1,18 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Globalization;
+using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using LupasReader.Data;
 using LupasReader.Models;
 using LupasReader.Services;
+using LupasReader.Services.Epub;
+using LupasReader.Services.Ocr;
 using LupasReader.Services.Sources;
 using SkiaSharp;
 
@@ -153,10 +159,8 @@ public sealed partial class WebtoonPageViewModel : ViewModelBase
                 shared = await _cache.GetPageBitmapAsync(Index, _filters.AutoLevels, _filters.AutoCrop).ConfigureAwait(false);
                 var skBmp = shared?.Bitmap;
                 if (skBmp is null) return;
-                using var img = SKImage.FromBitmap(skBmp);
-                using var data = img.Encode(SKEncodedImageFormat.Png, 100);
-                using var ms = new MemoryStream(data.ToArray());
-                var avBmp = new Bitmap(ms);
+                var avBmp = CreateWriteableBitmap(skBmp);
+                if (avBmp is null) return;
                 Dispatcher.UIThread.Post(() => PageBitmap = avBmp);
             }
             catch { }
@@ -166,6 +170,90 @@ public sealed partial class WebtoonPageViewModel : ViewModelBase
                 _loading = false;
             }
         });
+    }
+
+    internal static bool CanDirectCopyBgra8888(SKBitmap skBmp) =>
+        skBmp.ColorType == SKColorType.Bgra8888 &&
+        skBmp.AlphaType is SKAlphaType.Opaque or SKAlphaType.Premul or SKAlphaType.Unpremul &&
+        skBmp.GetPixels() != IntPtr.Zero;
+
+    internal static WriteableBitmap? CreateWriteableBitmap(SKBitmap skBmp)
+    {
+        if (skBmp.Width <= 0 || skBmp.Height <= 0) return null;
+
+        var alphaFormat = CanDirectCopyBgra8888(skBmp)
+            ? skBmp.AlphaType switch
+            {
+                SKAlphaType.Opaque => AlphaFormat.Opaque,
+                SKAlphaType.Premul => AlphaFormat.Premul,
+                _ => AlphaFormat.Unpremul
+            }
+            : AlphaFormat.Premul;
+
+        var wb = new WriteableBitmap(
+            new PixelSize(skBmp.Width, skBmp.Height),
+            new Vector(96, 96),
+            PixelFormat.Bgra8888,
+            alphaFormat);
+
+        using var fb = wb.Lock();
+        if (!CopySkBitmapToBuffer(skBmp, fb.Address, fb.RowBytes))
+        {
+            wb.Dispose();
+            return null;
+        }
+
+        return wb;
+    }
+
+    public static unsafe bool CopySkBitmapToBuffer(SKBitmap skBmp, IntPtr destAddress, int destRowBytes)
+    {
+        if (skBmp.Width <= 0 || skBmp.Height <= 0 || destAddress == IntPtr.Zero || destRowBytes <= 0)
+            return false;
+
+        if (CanDirectCopyBgra8888(skBmp))
+        {
+            CopyRawPixels(skBmp.GetPixels(), skBmp.RowBytes, destAddress, destRowBytes, skBmp.Width * 4, skBmp.Height);
+            return true;
+        }
+
+        var info = new SKImageInfo(skBmp.Width, skBmp.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var surface = SKSurface.Create(info, destAddress, destRowBytes);
+        if (surface is not null)
+        {
+            surface.Canvas.Clear(SKColors.Transparent);
+            surface.Canvas.DrawBitmap(skBmp, 0, 0);
+            return true;
+        }
+
+        using var converted = skBmp.Copy(SKColorType.Bgra8888);
+        if (converted is null || converted.GetPixels() == IntPtr.Zero)
+            return false;
+
+        CopyRawPixels(converted.GetPixels(), converted.RowBytes, destAddress, destRowBytes, converted.Width * 4, converted.Height);
+        return true;
+    }
+
+    private static unsafe void CopyRawPixels(
+        IntPtr srcAddress,
+        int srcRowBytes,
+        IntPtr destAddress,
+        int destRowBytes,
+        int pixelRowBytes,
+        int height)
+    {
+        if (srcRowBytes == destRowBytes)
+        {
+            long totalBytes = (long)destRowBytes * height;
+            Buffer.MemoryCopy((void*)srcAddress, (void*)destAddress, totalBytes, totalBytes);
+            return;
+        }
+
+        int copyBytes = Math.Min(pixelRowBytes, Math.Min(srcRowBytes, destRowBytes));
+        byte* src = (byte*)srcAddress;
+        byte* dst = (byte*)destAddress;
+        for (int y = 0; y < height; y++)
+            Buffer.MemoryCopy(src + (long)y * srcRowBytes, dst + (long)y * destRowBytes, destRowBytes, copyBytes);
     }
 }
 
@@ -191,6 +279,11 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private CancellationTokenSource? _hudCts;
     private readonly SemaphoreSlim _thumbLoadGate = new(3, 3);
     private int _activeThumbLoads;
+    private readonly IOcrService _ocr;
+    private readonly ITtsService _ocrTts;
+    private CancellationTokenSource? _ocrCts;
+    private SKBitmap? _lastOcrCrop;
+    private bool _suppressOcrSave;
     private bool _disposed;
 
     public IComicSource Source => _source;
@@ -221,7 +314,12 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private FitMode _fitMode;
     [ObservableProperty] private double _zoomFactor = 1.0;
     private double? _savedNonWebtoonZoom;
+    private FitMode? _savedNonWebtoonFitMode;
+    private bool? _savedNonWebtoonMangaMode;
+    private bool? _savedNonWebtoonAutoCrop;
+    private int? _savedNonWebtoonRotation;
     private double _savedWebtoonZoom = 1.0;
+    private bool _isSwitchingViewMode;
     [ObservableProperty] private string _zoomLabel = "100%";
     [ObservableProperty] private int _rotation;
     [ObservableProperty] private bool _mangaMode;
@@ -303,18 +401,87 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isFullscreen;
     [ObservableProperty] private bool _barsHidden;
 
-    public bool ShowBars => !IsFullscreen && !BarsHidden;
+    public bool ShowBars => !IsFullscreen;
     public bool IsWebtoonMode => ViewMode == ViewMode.Webtoon;
     public bool IsSingleMode => ViewMode == ViewMode.Single;
     public bool IsDoubleMode => ViewMode == ViewMode.Double;
     public bool IsFitWidth => FitMode == FitMode.FitWidth;
     public bool IsFitHeight => FitMode == FitMode.FitHeight;
     public bool IsFitOriginal => FitMode == FitMode.Original;
+    public bool CanSwitchToDoubleOrWebtoon => !IsGuidedViewActive;
+    public bool CanChangeFitOrZoom => !IsWebtoonMode && !IsGuidedViewActive;
+    public bool CanZoomManually => !IsGuidedViewActive;
+    public bool CanUseAutoCrop => !IsWebtoonMode;
 
     public ObservableCollection<ThumbnailItemViewModel> Thumbnails { get; } = [];
     public ObservableCollection<ChapterItemViewModel> Chapters { get; } = [];
     public ObservableCollection<WebtoonPageViewModel> WebtoonPages { get; } = [];
     public ObservableCollection<ComicBookmarkEntry> Bookmarks { get; } = [];
+
+    // ═══════════════════════════════════════════════════════════════
+    // LECTURA GUIADA POR VIÑETAS (GUIDED VIEW)
+    // ═══════════════════════════════════════════════════════════════
+    private readonly ComicPanelDetectorService _panelDetector = new();
+    private readonly Dictionary<(int Page, bool Manga, bool AutoLevels, bool AutoCrop), IReadOnlyList<SKRectI>> _panelCache = [];
+    private IReadOnlyList<SKRectI> _currentPagePanels = [];
+    private ViewMode? _savedPreGuidedViewMode;
+    private FitMode? _savedPreGuidedFitMode;
+    private double? _savedPreGuidedZoom;
+    private bool _pendingGuidedLastPanel;
+    private CancellationTokenSource? _guidedAutoTtsCts;
+    private bool _guidedTtsActive;
+    private IReadOnlyList<(string Text, SKRect PageRect)> _guidedSpeechQueue = [];
+    private int _guidedSpeechQueueIndex;
+
+    [ObservableProperty] private bool _isGuidedViewActive;
+    [ObservableProperty] private bool _isGuidedViewOptionsOpen;
+    [ObservableProperty] private bool _guidedViewAutoTts;
+    [ObservableProperty] private bool _guidedViewAutoAdvance;
+    [ObservableProperty] private bool _guidedViewLowercaseTts = true;
+    [ObservableProperty] private bool _guidedViewShowTextHighlight = true;
+    [ObservableProperty] private Color _guidedViewHighlightColor = Color.FromRgb(0xB8, 0x9C, 0xF2);
+    [ObservableProperty] private double _guidedViewHighlightThickness = 2.0;
+    [ObservableProperty] private bool _guidedViewHighlightFillEnabled = true;
+    [ObservableProperty] private Color _guidedViewHighlightFillColor = Color.FromRgb(0x9D, 0x7D, 0xD9);
+    [ObservableProperty] private int _guidedViewHighlightFillOpacity = 22;
+    [ObservableProperty] private SKRectI? _activeGuidedPanelRect;
+    [ObservableProperty] private IReadOnlyList<SKRect>? _activeGuidedTextRects;
+    [ObservableProperty] private int _currentPanelIndex;
+    [ObservableProperty] private int _totalPanelsInPage;
+
+    public string GuidedPanelLabel => TotalPanelsInPage > 0 ? $"{CurrentPanelIndex + 1} / {TotalPanelsInPage}" : "";
+
+    // ═══════════════════════════════════════════════════════════════
+    // OCR & OCR TTS
+    // ═══════════════════════════════════════════════════════════════
+    [ObservableProperty] private bool _isOcrSelectionActive;
+    [ObservableProperty] private bool _ocrKeepSelectionMode;
+    [ObservableProperty] private bool _isOcrResultOpen;
+    [ObservableProperty] private bool _isOcrScanning;
+    [ObservableProperty] private string _ocrResultText = "";
+    [ObservableProperty] private string _ocrStatusMessage = "";
+    [ObservableProperty] private int _selectedOcrEngineIndex;
+    [ObservableProperty] private int _selectedOcrLanguageIndex;
+    [ObservableProperty] private bool _isOcrTtsConfigOpen;
+    [ObservableProperty] private bool _isOcrTtsPlaying;
+    [ObservableProperty] private int _ocrTtsLanguageFilterIndex;
+    [ObservableProperty] private int _ocrTtsVoiceIndex = -1;
+    [ObservableProperty] private int _ocrTtsAudioOutputIndex = -1;
+    [ObservableProperty] private int _ocrTtsRate;
+    [ObservableProperty] private int _ocrTtsVolume = 100;
+    [ObservableProperty] private int _ocrTtsPitch;
+    [ObservableProperty] private bool _canAdjustOcrTtsPitch = true;
+
+    public bool HasOcrText => !string.IsNullOrWhiteSpace(OcrResultText);
+    public bool IsOcrSupported => _ocr.IsSupported;
+    public bool HasOcrEngineChoice => OcrEngines.Count > 1;
+    public bool IsOcrTtsSupported => _ocrTts.IsSupported;
+    public ObservableCollection<OcrEngineOption> OcrEngines { get; } = [];
+    public ObservableCollection<OcrLanguageOption> OcrLanguages { get; } = [];
+    public ObservableCollection<TtsLanguageFilterChoice> OcrTtsLanguages { get; } = [];
+    public ObservableCollection<TtsVoiceChoice> OcrTtsVoices { get; } = [];
+    public ObservableCollection<TtsAudioOutputChoice> OcrTtsAudioOutputs { get; } = [];
+    private readonly List<TtsVoiceChoice> _ocrTtsAllVoices = [];
 
     public event Action? ExportRequested;
     public event Action? SettingsRequested;
@@ -338,7 +505,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         LogService? logService = null,
         EbookAnnotationRepository? annotationRepo = null,
         SettingsRepository? settingsRepo = null,
-        EffectPresetRepository? presetRepo = null)
+        EffectPresetRepository? presetRepo = null,
+        IOcrService? ocrService = null,
+        ITtsService? ttsService = null)
     {
         _source = source;
         _imgProc = imgProc;
@@ -350,6 +519,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _logService = logService;
         _annotationRepo = annotationRepo;
         _settingsRepo = settingsRepo;
+        _ocr = ocrService ?? OcrServiceFactory.Create();
+        _ocrTts = ttsService ?? TtsServiceFactory.Create();
+        _ocrTts.SpeakCompleted += OnOcrTtsSpeakCompleted;
 
         Effects = new ComicEffectsViewModel(presetRepo, settings, loc, showReaderBg: true);
         Effects.SettingsChanged += (s, reRender) =>
@@ -369,6 +541,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         CurrentIndex = TotalPages > 0 ? Math.Clamp(initialPage, 0, TotalPages - 1) : 0;
 
         SyncFromSettings();
+        InitializeOcrAndTts();
         BuildChaptersAndThumbnails();
         LoadBookmarks();
     }
@@ -404,6 +577,20 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             : ComicImage.Rotation;
         SyncEffectsBackgroundFields();
         _suppressEffectsSync = false;
+
+        _savedWebtoonZoom = Math.Clamp(ComicImage.WebtoonZoom ?? 1.0, 0.25, 4.0);
+        if (ViewMode == ViewMode.Webtoon)
+        {
+            _isSwitchingViewMode = true;
+            try
+            {
+                ZoomFactor = _savedWebtoonZoom;
+            }
+            finally
+            {
+                _isSwitchingViewMode = false;
+            }
+        }
 
         ApplyReaderBackground();
         ApplyThumbSizeLayout();
@@ -596,7 +783,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public void SetWindowVisualState(bool isFullscreen, bool barsHidden)
     {
         IsFullscreen = isFullscreen;
-        BarsHidden = barsHidden;
+        BarsHidden = false;
         OnPropertyChanged(nameof(ShowBars));
     }
 
@@ -751,6 +938,13 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
             LeftBitmap = bmpL;
             RightBitmap = bmpR;
+
+            if (IsGuidedViewActive)
+            {
+                bool atLast = _pendingGuidedLastPanel;
+                _pendingGuidedLastPanel = false;
+                RefreshGuidedPanelsForCurrentPage(atLast);
+            }
 
             if (corruptDetails.Count > 0)
             {
@@ -907,6 +1101,11 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void NextPage()
     {
+        if (IsGuidedViewActive)
+        {
+            NextPanel();
+            return;
+        }
         bool atEnd = TotalPages == 0 || CurrentIndex >= TotalPages - 1 ||
                      (ViewMode == ViewMode.Double && RightBitmap is not null && CurrentIndex + 1 >= TotalPages - 1);
         if (atEnd)
@@ -921,6 +1120,11 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void PrevPage()
     {
+        if (IsGuidedViewActive)
+        {
+            PrevPanel();
+            return;
+        }
         if (CurrentIndex <= 0)
         {
             BoundaryReached?.Invoke(-1);
@@ -960,6 +1164,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void SetFitMode(string modeName)
     {
+        if (IsWebtoonMode) return;
         if (Enum.TryParse<FitMode>(modeName, true, out var mode))
         {
             ZoomFactor = 1.0;
@@ -977,33 +1182,87 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         if (Enum.TryParse<ViewMode>(modeName, true, out var mode))
         {
             var prevMode = ViewMode;
-            if (prevMode != ViewMode.Webtoon && mode == ViewMode.Webtoon)
+            _isSwitchingViewMode = true;
+            try
             {
-                _savedNonWebtoonZoom = ZoomFactor;
-                ZoomFactor = _savedWebtoonZoom;
-            }
-            else if (prevMode == ViewMode.Webtoon && mode != ViewMode.Webtoon)
-            {
-                _savedWebtoonZoom = ZoomFactor;
-                ZoomFactor = _savedNonWebtoonZoom ?? 1.0;
-            }
+                if (prevMode != ViewMode.Webtoon && mode == ViewMode.Webtoon)
+                {
+                    _savedNonWebtoonZoom = ZoomFactor;
+                    _savedNonWebtoonFitMode = FitMode;
+                    _savedNonWebtoonMangaMode = MangaMode;
+                    _savedNonWebtoonAutoCrop = AutoCrop;
+                    _savedNonWebtoonRotation = Rotation;
 
-            ViewMode = mode;
-            _settings.ViewMode = mode;
-            if (mode == ViewMode.Webtoon) BuildWebtoonList();
-            OnPropertyChanged(nameof(IsWebtoonMode));
-            OnPropertyChanged(nameof(IsSingleMode));
-            OnPropertyChanged(nameof(IsDoubleMode));
-            _ = RenderCurrentPageAsync();
+                    double targetWebtoonZoom = Math.Clamp(ComicImage.WebtoonZoom ?? _savedWebtoonZoom, 0.25, 4.0);
+                    _savedWebtoonZoom = targetWebtoonZoom;
+                    ZoomFactor = targetWebtoonZoom;
+                }
+                else if (prevMode == ViewMode.Webtoon && mode != ViewMode.Webtoon)
+                {
+                    double currentWebtoonZoom = Math.Clamp(ZoomFactor, 0.25, 4.0);
+                    _savedWebtoonZoom = currentWebtoonZoom;
+                    ComicImage.WebtoonZoom = currentWebtoonZoom;
+                    _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+
+                    if (_savedNonWebtoonFitMode.HasValue)
+                    {
+                        FitMode = _savedNonWebtoonFitMode.Value;
+                        _settings.FitMode = FitMode;
+                        OnPropertyChanged(nameof(IsFitWidth));
+                        OnPropertyChanged(nameof(IsFitHeight));
+                        OnPropertyChanged(nameof(IsFitOriginal));
+                    }
+
+                    if (_savedNonWebtoonMangaMode.HasValue)
+                    {
+                        MangaMode = _savedNonWebtoonMangaMode.Value;
+                        _settings.MangaMode = MangaMode;
+                    }
+
+                    if (_savedNonWebtoonAutoCrop.HasValue && AutoCrop != _savedNonWebtoonAutoCrop.Value)
+                        AutoCrop = _savedNonWebtoonAutoCrop.Value;
+
+                    if (_savedNonWebtoonRotation.HasValue)
+                        Rotation = _savedNonWebtoonRotation.Value;
+
+                    ZoomFactor = _savedNonWebtoonZoom ?? 1.0;
+                }
+
+                ViewMode = mode;
+                _settings.ViewMode = mode;
+                if (mode == ViewMode.Webtoon) BuildWebtoonList();
+                OnPropertyChanged(nameof(IsWebtoonMode));
+                OnPropertyChanged(nameof(IsSingleMode));
+                OnPropertyChanged(nameof(IsDoubleMode));
+                _ = RenderCurrentPageAsync();
+            }
+            finally
+            {
+                _isSwitchingViewMode = false;
+            }
         }
+    }
+
+    partial void OnZoomFactorChanged(double value)
+    {
+        if (_isSwitchingViewMode || _suppressEffectsSync || !IsWebtoonMode) return;
+
+        double clamped = Math.Clamp(value, 0.25, 4.0);
+        _savedWebtoonZoom = clamped;
+        ComicImage.WebtoonZoom = clamped;
+        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
     }
 
     [RelayCommand]
     public void ToggleManga()
     {
+        if (IsWebtoonMode) return;
         MangaMode = !MangaMode;
         _settings.MangaMode = MangaMode;
-        _ = RenderCurrentPageAsync();
+        if (IsGuidedViewActive)
+            RefreshGuidedPanelsForCurrentPage(startAtLastPanel: false);
+        else
+            _ = RenderCurrentPageAsync();
         ShowHud(_loc[MangaMode ? "hud.mangaOn" : "hud.mangaOff"]);
     }
 
@@ -1029,6 +1288,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void ToggleAutoCrop()
     {
+        if (IsWebtoonMode) return;
         AutoCrop = !AutoCrop;
     }
 
@@ -1392,6 +1652,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void Rotate90()
     {
+        if (IsWebtoonMode) return;
         Rotation = (Rotation + 90) % 360;
         ComicImage.Rotation = Rotation;
         ComicImage.PageRotations?.Remove(CurrentIndex);
@@ -1402,6 +1663,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void RotatePage90()
     {
+        if (IsWebtoonMode) return;
         Rotation = (Rotation + 90) % 360;
         ComicImage.PageRotations ??= new Dictionary<int, int>();
         ComicImage.PageRotations[CurrentIndex] = Rotation;
@@ -1441,6 +1703,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
     public void CycleFitMode()
     {
+        if (IsWebtoonMode) return;
         var next = FitMode switch
         {
             FitMode.FitWidth => FitMode.FitHeight,
@@ -1490,6 +1753,1249 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }
     }
 
+    // ═══════════════════════════════════════════════════════════════
+    // OCR & TTS PARA CÓMICS
+    // ═══════════════════════════════════════════════════════════════
+
+    private void InitializeOcrAndTts()
+    {
+        _suppressOcrSave = true;
+        OcrKeepSelectionMode = _settings.OcrKeepSelectionMode;
+        GuidedViewAutoTts = _settings.GuidedViewAutoTts;
+        GuidedViewAutoAdvance = _settings.GuidedViewAutoAdvance;
+        GuidedViewLowercaseTts = _settings.GuidedViewLowercaseTts;
+        GuidedViewShowTextHighlight = _settings.GuidedViewShowTextHighlight;
+        GuidedViewHighlightColor = Color.TryParse(_settings.GuidedViewHighlightColor, out var hc)
+            ? hc : Color.FromRgb(0xB8, 0x9C, 0xF2);
+        GuidedViewHighlightThickness = Math.Clamp(_settings.GuidedViewHighlightThickness, 1.0, 8.0);
+        GuidedViewHighlightFillEnabled = _settings.GuidedViewHighlightFillEnabled;
+        GuidedViewHighlightFillColor = Color.TryParse(_settings.GuidedViewHighlightFillColor, out var fc)
+            ? fc : Color.FromRgb(0x9D, 0x7D, 0xD9);
+        GuidedViewHighlightFillOpacity = Math.Clamp(_settings.GuidedViewHighlightFillOpacity, 0, 90);
+
+        RefreshOcrEngineOptions();
+
+        OcrTtsRate = Math.Clamp(_settings.OcrTtsRate, -10, 10);
+        OcrTtsVolume = Math.Clamp(_settings.OcrTtsVolume, 0, 100);
+        OcrTtsPitch = Math.Clamp(_settings.OcrTtsPitch, -50, 50);
+
+        _ocrTtsAllVoices.Clear();
+        if (_ocrTts.IsSupported)
+            _ocrTtsAllVoices.AddRange(_ocrTts.GetVoices());
+
+        RebuildOcrTtsLanguages();
+        if (OcrTtsLanguages.Count > 0)
+        {
+            int lIdx = OcrTtsLanguages.ToList().FindIndex(l =>
+                string.Equals(l.Code, _settings.OcrTtsLanguageFilter, StringComparison.OrdinalIgnoreCase));
+            OcrTtsLanguageFilterIndex = lIdx >= 0 ? lIdx : 0;
+        }
+        RebuildFilteredOcrTtsVoices(_settings.OcrTtsVoiceName);
+        RebuildOcrTtsAudioOutputs(_settings.OcrTtsAudioOutputId);
+        _suppressOcrSave = false;
+    }
+
+    private void RebuildOcrTtsLanguages()
+    {
+        int prevIdx = OcrTtsLanguageFilterIndex;
+        string? prevCode = prevIdx >= 0 && prevIdx < OcrTtsLanguages.Count ? OcrTtsLanguages[prevIdx].Code : null;
+
+        OcrTtsLanguages.Clear();
+        OcrTtsLanguages.Add(new TtsLanguageFilterChoice("", _loc["epub.ttsAllLanguages"]));
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var langs = new List<TtsLanguageFilterChoice>();
+        foreach (var v in _ocrTtsAllVoices)
+        {
+            if (string.IsNullOrWhiteSpace(v.LanguageCode)) continue;
+            if (seen.Add(v.LanguageCode))
+            {
+                string label = string.IsNullOrWhiteSpace(v.LanguageName) ? v.LanguageCode : v.LanguageName;
+                langs.Add(new TtsLanguageFilterChoice(v.LanguageCode, label));
+            }
+        }
+        langs.Sort((a, b) => string.Compare(a.DisplayName, b.DisplayName, StringComparison.CurrentCultureIgnoreCase));
+        foreach (var l in langs)
+            OcrTtsLanguages.Add(l);
+
+        if (prevCode is not null)
+        {
+            int idx = OcrTtsLanguages.ToList().FindIndex(l => string.Equals(l.Code, prevCode, StringComparison.OrdinalIgnoreCase));
+            OcrTtsLanguageFilterIndex = idx >= 0 ? idx : 0;
+        }
+    }
+
+    private void RebuildFilteredOcrTtsVoices(string? preferredId)
+    {
+        string filterCode = OcrTtsLanguageFilterIndex >= 0 && OcrTtsLanguageFilterIndex < OcrTtsLanguages.Count
+            ? OcrTtsLanguages[OcrTtsLanguageFilterIndex].Code
+            : "";
+
+        bool prevSuppress = _suppressOcrSave;
+        _suppressOcrSave = true;
+        try
+        {
+            OcrTtsVoices.Clear();
+            foreach (var v in _ocrTtsAllVoices)
+            {
+                if (string.IsNullOrEmpty(filterCode) ||
+                    string.Equals(v.LanguageCode, filterCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    OcrTtsVoices.Add(v);
+                }
+            }
+
+            if (OcrTtsVoices.Count > 0)
+            {
+                int idx = !string.IsNullOrWhiteSpace(preferredId)
+                    ? OcrTtsVoices.ToList().FindIndex(v => string.Equals(v.Id, preferredId, StringComparison.OrdinalIgnoreCase))
+                    : -1;
+                OcrTtsVoiceIndex = idx >= 0 ? idx : 0;
+            }
+            else
+            {
+                OcrTtsVoiceIndex = -1;
+            }
+            UpdateOcrTtsPitchSupport();
+        }
+        finally
+        {
+            _suppressOcrSave = prevSuppress;
+        }
+    }
+
+    private void RebuildOcrTtsAudioOutputs(string? preferredId)
+    {
+        OcrTtsAudioOutputs.Clear();
+        if (_ocrTts.IsSupported)
+        {
+            foreach (var a in _ocrTts.GetAudioOutputs())
+                OcrTtsAudioOutputs.Add(a);
+        }
+
+        if (OcrTtsAudioOutputs.Count > 0)
+        {
+            int idx = !string.IsNullOrWhiteSpace(preferredId)
+                ? OcrTtsAudioOutputs.ToList().FindIndex(a => string.Equals(a.Id, preferredId, StringComparison.OrdinalIgnoreCase))
+                : -1;
+            OcrTtsAudioOutputIndex = idx >= 0 ? idx : 0;
+        }
+        else
+        {
+            OcrTtsAudioOutputIndex = -1;
+        }
+    }
+
+    private void UpdateOcrTtsPitchSupport()
+    {
+        var selected = OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count
+            ? OcrTtsVoices[OcrTtsVoiceIndex]
+            : null;
+        CanAdjustOcrTtsPitch = selected is null || _ocrTts.SupportsPitch(selected.Id);
+    }
+
+    private void SaveOcrSettings()
+    {
+        if (_suppressOcrSave) return;
+        _settings.OcrKeepSelectionMode = OcrKeepSelectionMode;
+        if (SelectedOcrLanguageIndex >= 0 && SelectedOcrLanguageIndex < OcrLanguages.Count)
+            _settings.OcrLanguageTag = OcrLanguages[SelectedOcrLanguageIndex].Tag;
+        if (OcrTtsLanguageFilterIndex >= 0 && OcrTtsLanguageFilterIndex < OcrTtsLanguages.Count)
+            _settings.OcrTtsLanguageFilter = OcrTtsLanguages[OcrTtsLanguageFilterIndex].Code;
+        if (OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count)
+            _settings.OcrTtsVoiceName = OcrTtsVoices[OcrTtsVoiceIndex].Id;
+        if (OcrTtsAudioOutputIndex >= 0 && OcrTtsAudioOutputIndex < OcrTtsAudioOutputs.Count)
+            _settings.OcrTtsAudioOutputId = OcrTtsAudioOutputs[OcrTtsAudioOutputIndex].Id;
+        _settings.OcrTtsRate = OcrTtsRate;
+        _settings.OcrTtsVolume = OcrTtsVolume;
+        _settings.OcrTtsPitch = OcrTtsPitch;
+        _settings.GuidedViewAutoTts = GuidedViewAutoTts;
+        _settings.GuidedViewAutoAdvance = GuidedViewAutoAdvance;
+        _settings.GuidedViewLowercaseTts = GuidedViewLowercaseTts;
+        _settings.GuidedViewShowTextHighlight = GuidedViewShowTextHighlight;
+        _settings.GuidedViewHighlightColor = $"#{GuidedViewHighlightColor.R:X2}{GuidedViewHighlightColor.G:X2}{GuidedViewHighlightColor.B:X2}";
+        _settings.GuidedViewHighlightThickness = Math.Round(GuidedViewHighlightThickness, 1);
+        _settings.GuidedViewHighlightFillEnabled = GuidedViewHighlightFillEnabled;
+        _settings.GuidedViewHighlightFillColor = $"#{GuidedViewHighlightFillColor.R:X2}{GuidedViewHighlightFillColor.G:X2}{GuidedViewHighlightFillColor.B:X2}";
+        _settings.GuidedViewHighlightFillOpacity = GuidedViewHighlightFillOpacity;
+        if (_settingsRepo is not null)
+            _settingsRepo.SaveAll(_settings);
+    }
+
+    partial void OnIsGuidedViewActiveChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanSwitchToDoubleOrWebtoon));
+        OnPropertyChanged(nameof(CanChangeFitOrZoom));
+        OnPropertyChanged(nameof(CanZoomManually));
+    }
+
+    partial void OnCurrentPanelIndexChanged(int value) => OnPropertyChanged(nameof(GuidedPanelLabel));
+    partial void OnTotalPanelsInPageChanged(int value) => OnPropertyChanged(nameof(GuidedPanelLabel));
+
+    partial void OnGuidedViewAutoTtsChanged(bool value)
+    {
+        SaveOcrSettings();
+        if (!value)
+        {
+            CancelGuidedAutoTts();
+        }
+        else if (IsGuidedViewActive && ActiveGuidedPanelRect is SKRectI panel)
+        {
+            _ = RunGuidedPanelAutoTtsAsync(panel);
+        }
+    }
+
+    partial void OnGuidedViewAutoAdvanceChanged(bool value) => SaveOcrSettings();
+    partial void OnGuidedViewLowercaseTtsChanged(bool value) => SaveOcrSettings();
+    partial void OnGuidedViewShowTextHighlightChanged(bool value) => SaveOcrSettings();
+    partial void OnGuidedViewHighlightColorChanged(Color value) => SaveOcrSettings();
+    partial void OnGuidedViewHighlightThicknessChanged(double value) => SaveOcrSettings();
+    partial void OnGuidedViewHighlightFillEnabledChanged(bool value) => SaveOcrSettings();
+    partial void OnGuidedViewHighlightFillColorChanged(Color value) => SaveOcrSettings();
+    partial void OnGuidedViewHighlightFillOpacityChanged(int value) => SaveOcrSettings();
+
+    [RelayCommand]
+    public void ToggleGuidedView()
+    {
+        if (!IsGuidedViewActive)
+        {
+            _savedPreGuidedViewMode = ViewMode;
+            _savedPreGuidedFitMode = FitMode;
+            _savedPreGuidedZoom = ZoomFactor;
+
+            MagnifierActive = false;
+            IsOcrSelectionActive = false;
+            IsGuidedViewActive = true;
+            _pendingGuidedLastPanel = false;
+
+            if (ViewMode != ViewMode.Single)
+            {
+                ViewMode = ViewMode.Single;
+                OnPropertyChanged(nameof(IsSingleMode));
+                OnPropertyChanged(nameof(IsDoubleMode));
+                OnPropertyChanged(nameof(IsWebtoonMode));
+                OnPropertyChanged(nameof(CanUseAutoCrop));
+                _ = RenderCurrentPageAsync();
+            }
+            else if (LeftBitmap is not null)
+            {
+                RefreshGuidedPanelsForCurrentPage(startAtLastPanel: false);
+            }
+            else
+            {
+                _ = RenderCurrentPageAsync();
+            }
+
+            ShowHud(_loc["guided.hudOn"], force: true);
+        }
+        else
+        {
+            CancelGuidedAutoTts();
+            IsGuidedViewActive = false;
+            IsGuidedViewOptionsOpen = false;
+            ActiveGuidedPanelRect = null;
+            _currentPagePanels = [];
+            CurrentPanelIndex = 0;
+            TotalPanelsInPage = 0;
+
+            if (_savedPreGuidedViewMode.HasValue)
+            {
+                ViewMode = _savedPreGuidedViewMode.Value;
+                OnPropertyChanged(nameof(IsSingleMode));
+                OnPropertyChanged(nameof(IsDoubleMode));
+                OnPropertyChanged(nameof(IsWebtoonMode));
+                OnPropertyChanged(nameof(CanUseAutoCrop));
+            }
+            if (_savedPreGuidedFitMode.HasValue)
+            {
+                FitMode = _savedPreGuidedFitMode.Value;
+                OnPropertyChanged(nameof(IsFitWidth));
+                OnPropertyChanged(nameof(IsFitHeight));
+                OnPropertyChanged(nameof(IsFitOriginal));
+            }
+            if (_savedPreGuidedZoom.HasValue)
+                ZoomFactor = _savedPreGuidedZoom.Value;
+
+            _savedPreGuidedViewMode = null;
+            _savedPreGuidedFitMode = null;
+            _savedPreGuidedZoom = null;
+
+            _ = RenderCurrentPageAsync();
+            ShowHud(_loc["guided.hudOff"], force: true);
+        }
+    }
+
+    [RelayCommand]
+    public void ToggleGuidedViewOptions()
+    {
+        IsGuidedViewOptionsOpen = !IsGuidedViewOptionsOpen;
+    }
+
+    [RelayCommand]
+    public void NextPanel()
+    {
+        if (!IsGuidedViewActive)
+        {
+            NextPage();
+            return;
+        }
+
+        if (_currentPagePanels.Count > 0 && CurrentPanelIndex + 1 < _currentPagePanels.Count)
+        {
+            SelectGuidedPanel(CurrentPanelIndex + 1);
+            return;
+        }
+
+        if (CurrentIndex + 1 < TotalPages)
+        {
+            _pendingGuidedLastPanel = false;
+            GoToPage(CurrentIndex + 1);
+            return;
+        }
+
+        BoundaryReached?.Invoke(1);
+    }
+
+    [RelayCommand]
+    public void PrevPanel()
+    {
+        if (!IsGuidedViewActive)
+        {
+            PrevPage();
+            return;
+        }
+
+        if (_currentPagePanels.Count > 0 && CurrentPanelIndex > 0)
+        {
+            SelectGuidedPanel(CurrentPanelIndex - 1);
+            return;
+        }
+
+        if (CurrentIndex > 0)
+        {
+            _pendingGuidedLastPanel = true;
+            GoToPage(CurrentIndex - 1);
+            return;
+        }
+
+        BoundaryReached?.Invoke(-1);
+    }
+
+    private void RefreshGuidedPanelsForCurrentPage(bool startAtLastPanel)
+    {
+        if (!IsGuidedViewActive || LeftBitmap?.Bitmap is null)
+        {
+            _currentPagePanels = [];
+            TotalPanelsInPage = 0;
+            CurrentPanelIndex = 0;
+            ActiveGuidedPanelRect = null;
+            return;
+        }
+
+        var key = (CurrentIndex, MangaMode, AutoLevels, AutoCrop);
+        if (!_panelCache.TryGetValue(key, out var panels))
+        {
+            panels = _panelDetector.DetectPanels(LeftBitmap.Bitmap, MangaMode);
+            _panelCache[key] = panels;
+        }
+
+        _currentPagePanels = panels;
+        TotalPanelsInPage = panels.Count;
+        if (panels.Count == 0)
+        {
+            CurrentPanelIndex = 0;
+            ActiveGuidedPanelRect = null;
+            return;
+        }
+
+        int idx = startAtLastPanel ? panels.Count - 1 : 0;
+        SelectGuidedPanel(idx);
+    }
+
+    private void SelectGuidedPanel(int index)
+    {
+        if (_currentPagePanels.Count == 0) return;
+        int clamped = Math.Clamp(index, 0, _currentPagePanels.Count - 1);
+        CurrentPanelIndex = clamped;
+        var panel = _currentPagePanels[clamped];
+        ActiveGuidedPanelRect = panel;
+
+        if (GuidedViewAutoTts)
+            _ = RunGuidedPanelAutoTtsAsync(panel);
+    }
+
+    [RelayCommand]
+    public async Task ShowCurrentPanelOcrAsync()
+    {
+        if (LeftBitmap?.Bitmap is null) return;
+        var panel = ActiveGuidedPanelRect ?? new SKRectI(0, 0, LeftBitmap.Bitmap.Width, LeftBitmap.Bitmap.Height);
+        var crop = CropPanelBitmapWithEffects(LeftBitmap.Bitmap, panel);
+        if (crop is null) return;
+
+        if (!IsGuidedViewActive)
+        {
+            await ProcessOcrCropAsync(crop);
+            return;
+        }
+
+        _lastOcrCrop?.Dispose();
+        _lastOcrCrop = crop;
+        StopOcrTts();
+        IsOcrResultOpen = true;
+        IsOcrScanning = true;
+        OcrStatusMessage = _loc["ocr.scanning"];
+        OcrResultText = "";
+
+        string? langTag = SelectedOcrLanguageIndex >= 0 && SelectedOcrLanguageIndex < OcrLanguages.Count
+            ? OcrLanguages[SelectedOcrLanguageIndex].Tag
+            : null;
+
+        try
+        {
+            string refined = await RecognizePanelWithBubbleRefinementAsync(_ocr, crop, panel, Rotation, MangaMode, langTag);
+            if (!string.IsNullOrWhiteSpace(refined))
+            {
+                OcrResultText = refined;
+                OcrStatusMessage = "";
+            }
+            else
+            {
+                OcrResultText = "";
+                OcrStatusMessage = _loc["ocr.noTextFound"];
+            }
+        }
+        finally
+        {
+            IsOcrScanning = false;
+        }
+    }
+
+    public static async Task<string> RecognizePanelWithBubbleRefinementAsync(
+        IOcrService ocr,
+        SKBitmap panelCrop,
+        SKRectI panel,
+        int rotationDeg,
+        bool mangaMode,
+        string? langTag,
+        CancellationToken ct = default)
+    {
+        var res = await ocr.RecognizeAsync(panelCrop, langTag, ct);
+        if (!res.Success || string.IsNullOrWhiteSpace(res.Text))
+            return "";
+
+        if (res.Lines is not { Count: > 0 })
+            return OcrTextPostProcessor.CleanLine(res.Text);
+
+        var initialBlocks = BuildGuidedSpeechBlocksWithCropRects(
+            res.Lines, panel, panelCrop.Width, panelCrop.Height, rotationDeg, mangaMode);
+        var refined = await RefineSpeechBlocksAsync(ocr, panelCrop, initialBlocks, langTag, ct);
+        if (refined.Count == 0)
+            return res.Text.Trim();
+
+        return string.Join(Environment.NewLine + Environment.NewLine, refined.Select(b => b.Text));
+    }
+
+    private SKBitmap? CropPanelBitmapWithEffects(SKBitmap src, SKRectI panel)
+    {
+        int left = Math.Clamp(panel.Left, 0, Math.Max(0, src.Width - 1));
+        int top = Math.Clamp(panel.Top, 0, Math.Max(0, src.Height - 1));
+        int right = Math.Clamp(panel.Right, left + 1, src.Width);
+        int bottom = Math.Clamp(panel.Bottom, top + 1, src.Height);
+        int w = right - left;
+        int h = bottom - top;
+        if (w <= 0 || h <= 0) return null;
+
+        int rot = ((Rotation % 360) + 360) % 360;
+        int outW = (rot == 90 || rot == 270) ? h : w;
+        int outH = (rot == 90 || rot == 270) ? w : h;
+
+        var result = new SKBitmap(new SKImageInfo(outW, outH, SKColorType.Bgra8888, SKAlphaType.Premul));
+        using var canvas = new SKCanvas(result);
+        canvas.Clear(SKColors.White);
+
+        var ownedFilters = new List<SKColorFilter>();
+        using var paint = Controls.ComicCanvasControl.CreateFilteredPaintStatic(
+            previewOriginal: false, Brightness, Contrast, Sharp, Gamma,
+            BlackLevel, Exposure, TempOriginal, TempIntended, Saturation,
+            GrayscaleCleanFilter, WarmPaperFilter, InvertColorsFilter, ownedFilters);
+        try
+        {
+            canvas.Translate(outW / 2f, outH / 2f);
+            if (rot != 0) canvas.RotateDegrees(rot);
+            using var img = SKImage.FromBitmap(src);
+            if (img is not null)
+            {
+                canvas.DrawImage(
+                    img,
+                    new SKRect(left, top, right, bottom),
+                    new SKRect(-w / 2f, -h / 2f, w / 2f, h / 2f),
+                    new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None),
+                    paint);
+            }
+        }
+        finally
+        {
+            foreach (var f in ownedFilters)
+                f.Dispose();
+        }
+        canvas.Flush();
+        return result;
+    }
+
+    private void CancelGuidedAutoTts()
+    {
+        _guidedAutoTtsCts?.Cancel();
+        _guidedAutoTtsCts?.Dispose();
+        _guidedAutoTtsCts = null;
+        _guidedSpeechQueue = [];
+        _guidedSpeechQueueIndex = 0;
+        if (_guidedTtsActive)
+        {
+            _guidedTtsActive = false;
+            _ocrTts.Stop();
+            IsOcrTtsPlaying = false;
+        }
+        ActiveGuidedTextRects = null;
+    }
+
+    private async Task RunGuidedPanelAutoTtsAsync(SKRectI panel)
+    {
+        if (LeftBitmap?.Bitmap is null || !_ocr.IsSupported) return;
+
+        CancelGuidedAutoTts();
+        var cts = new CancellationTokenSource();
+        _guidedAutoTtsCts = cts;
+        var ct = cts.Token;
+
+        using var crop = CropPanelBitmapWithEffects(LeftBitmap.Bitmap, panel);
+        if (crop is null) return;
+
+        string? langTag = SelectedOcrLanguageIndex >= 0 && SelectedOcrLanguageIndex < OcrLanguages.Count
+            ? OcrLanguages[SelectedOcrLanguageIndex].Tag
+            : null;
+
+        try
+        {
+            var res = await _ocr.RecognizeAsync(crop, langTag, ct);
+            if (ct.IsCancellationRequested || _disposed || !IsGuidedViewActive || !GuidedViewAutoTts)
+                return;
+
+            if (res.Success && !string.IsNullOrWhiteSpace(res.Text) && _ocrTts.IsSupported)
+            {
+                if (res.Lines is { Count: > 0 })
+                {
+                    var initialBlocks = BuildGuidedSpeechBlocksWithCropRects(
+                        res.Lines, panel, crop.Width, crop.Height, Rotation, MangaMode);
+                    _guidedSpeechQueue = await RefineSpeechBlocksAsync(_ocr, crop, initialBlocks, langTag, ct);
+                }
+                else
+                {
+                    _guidedSpeechQueue = [(OcrTextPostProcessor.CleanLine(res.Text), SKRect.Empty)];
+                }
+
+                if (!ct.IsCancellationRequested && _guidedSpeechQueue.Count > 0)
+                    StartGuidedSpeechBlock(0);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private static async Task<IReadOnlyList<(string Text, SKRect PageRect)>> RefineSpeechBlocksAsync(
+        IOcrService ocr,
+        SKBitmap panelCrop,
+        IReadOnlyList<(string Text, SKRect PageRect, SKRect CropRect)> initialBlocks,
+        string? langTag,
+        CancellationToken ct)
+    {
+        if (initialBlocks.Count == 0) return [];
+
+        var refined = new List<(string Text, SKRect PageRect)>(initialBlocks.Count);
+        foreach (var block in initialBlocks)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            if (block.CropRect.IsEmpty || block.CropRect.Width < 12 || block.CropRect.Height < 10)
+            {
+                if (!string.IsNullOrWhiteSpace(block.Text))
+                    refined.Add((block.Text, block.PageRect));
+                continue;
+            }
+
+            string finalText = block.Text;
+            using var cleanBubble = OcrTextPostProcessor.ExtractCleanBubbleBitmap(panelCrop, block.CropRect);
+            if (cleanBubble is not null)
+            {
+                var secondPass = await ocr.RecognizeAsync(cleanBubble, langTag, ct);
+                if (ct.IsCancellationRequested)
+                    return [];
+
+                if (secondPass.Success && !string.IsNullOrWhiteSpace(secondPass.Text))
+                {
+                    if (secondPass.Lines is { Count: > 0 })
+                    {
+                        var linesList = secondPass.Lines.Select(l => l.Text).ToList();
+                        int minRecY = (int)Math.Floor(secondPass.Lines.Where(l => l.Rect is not null).Select(l => l.Rect!.Y).DefaultIfEmpty(0).Min());
+                        int maxRecY = (int)Math.Ceiling(secondPass.Lines.Where(l => l.Rect is not null).Select(l => l.Rect!.Y + l.Rect!.Height).DefaultIfEmpty(cleanBubble.Height).Max());
+
+                        using var topStrip = OcrTextPostProcessor.ExtractMissedInkStrip(cleanBubble, 0, minRecY - 2);
+                        if (topStrip is not null)
+                        {
+                            var topRes = await ocr.RecognizeAsync(topStrip, langTag, ct);
+                            if (ct.IsCancellationRequested) return [];
+                            if (topRes.Success && !string.IsNullOrWhiteSpace(topRes.Text))
+                            {
+                                string topClean = OcrTextPostProcessor.CleanLine(topRes.Text);
+                                if (!string.IsNullOrEmpty(topClean))
+                                    linesList.Insert(0, topClean);
+                            }
+                        }
+
+                        using var bottomStrip = OcrTextPostProcessor.ExtractMissedInkStrip(cleanBubble, maxRecY + 2, cleanBubble.Height);
+                        if (bottomStrip is not null)
+                        {
+                            var botRes = await ocr.RecognizeAsync(bottomStrip, langTag, ct);
+                            if (ct.IsCancellationRequested) return [];
+                            if (botRes.Success && !string.IsNullOrWhiteSpace(botRes.Text))
+                            {
+                                string botClean = OcrTextPostProcessor.CleanLine(botRes.Text);
+                                if (!string.IsNullOrEmpty(botClean))
+                                    linesList.Add(botClean);
+                            }
+                        }
+
+                        string pass2Text = OcrTextPostProcessor.JoinBlockLinesForSpeech(linesList);
+                        if (!string.IsNullOrWhiteSpace(pass2Text))
+                            finalText = pass2Text;
+                    }
+                    else
+                    {
+                        string pass2Text = OcrTextPostProcessor.CleanLine(secondPass.Text);
+                        if (!string.IsNullOrWhiteSpace(pass2Text))
+                            finalText = pass2Text;
+                    }
+                }
+            }
+            else
+            {
+                const int marginX = 16;
+                int marginY = Math.Max(28, (int)Math.Ceiling(Math.Min(block.CropRect.Height, 120) * 0.35));
+                int left = Math.Max(0, (int)Math.Floor(block.CropRect.Left) - marginX);
+                int top = Math.Max(0, (int)Math.Floor(block.CropRect.Top) - marginY);
+                int right = Math.Min(panelCrop.Width, (int)Math.Ceiling(block.CropRect.Right) + marginX);
+                int bottom = Math.Min(panelCrop.Height, (int)Math.Ceiling(block.CropRect.Bottom) + marginY);
+                int bw = right - left;
+                int bh = bottom - top;
+
+                if (bw >= 12 && bh >= 10)
+                {
+                    using var bubbleBmp = new SKBitmap(new SKImageInfo(bw, bh, SKColorType.Bgra8888, SKAlphaType.Premul));
+                    using (var c = new SKCanvas(bubbleBmp))
+                    {
+                        c.Clear(SKColors.White);
+                        using var img = SKImage.FromBitmap(panelCrop);
+                        if (img is not null)
+                            c.DrawImage(img, new SKRect(left, top, right, bottom), new SKRect(0, 0, bw, bh));
+                        c.Flush();
+                    }
+
+                    var secondPass = await ocr.RecognizeAsync(bubbleBmp, langTag, ct);
+                    if (ct.IsCancellationRequested)
+                        return [];
+
+                    if (secondPass.Success && !string.IsNullOrWhiteSpace(secondPass.Text))
+                    {
+                        string pass2Text = secondPass.Lines is { Count: > 0 }
+                            ? OcrTextPostProcessor.JoinBlockLinesForSpeech(secondPass.Lines.Select(l => l.Text).ToList())
+                            : OcrTextPostProcessor.CleanLine(secondPass.Text);
+                        if (!string.IsNullOrWhiteSpace(pass2Text))
+                            finalText = pass2Text;
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(finalText))
+                refined.Add((finalText, block.PageRect));
+        }
+
+        return refined;
+    }
+
+    private void StartGuidedSpeechBlock(int blockIndex)
+    {
+        if (blockIndex < 0 || blockIndex >= _guidedSpeechQueue.Count) return;
+
+        string? voiceId = OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count
+            ? OcrTtsVoices[OcrTtsVoiceIndex].Id
+            : null;
+        string? audioId = OcrTtsAudioOutputIndex >= 0 && OcrTtsAudioOutputIndex < OcrTtsAudioOutputs.Count
+            ? OcrTtsAudioOutputs[OcrTtsAudioOutputIndex].Id
+            : null;
+
+        _guidedSpeechQueueIndex = blockIndex;
+        _guidedTtsActive = true;
+        IsOcrTtsPlaying = true;
+        var block = _guidedSpeechQueue[blockIndex];
+        ActiveGuidedTextRects = !block.PageRect.IsEmpty ? [block.PageRect] : null;
+        _ocrTts.Speak(PrepareTextForOcrTts(block.Text), voiceId, OcrTtsRate, OcrTtsVolume, OcrTtsPitch, audioId);
+    }
+
+    public string PrepareTextForOcrTts(string text)
+    {
+        string trimmed = text.Trim();
+        return GuidedViewLowercaseTts ? trimmed.ToLower(CultureInfo.CurrentCulture) : trimmed;
+    }
+
+    public static IReadOnlyList<(string Text, SKRect PageRect)> BuildGuidedSpeechBlocks(
+        IReadOnlyList<OcrTextLine> lines,
+        SKRectI panel,
+        int cropW,
+        int cropH,
+        int rotationDeg,
+        bool mangaMode)
+        => BuildGuidedSpeechBlocksWithCropRects(lines, panel, cropW, cropH, rotationDeg, mangaMode)
+            .Select(b => (b.Text, b.PageRect))
+            .ToList();
+
+    public static IReadOnlyList<(string Text, SKRect PageRect, SKRect CropRect)> BuildGuidedSpeechBlocksWithCropRects(
+        IReadOnlyList<OcrTextLine> lines,
+        SKRectI panel,
+        int cropW,
+        int cropH,
+        int rotationDeg,
+        bool mangaMode)
+    {
+        if (lines.Count == 0) return [];
+
+        int rot = ((rotationDeg % 360) + 360) % 360;
+        float panelCx = panel.Left + panel.Width / 2f;
+        float panelCy = panel.Top + panel.Height / 2f;
+        float cropCx = cropW / 2f;
+        float cropCy = cropH / 2f;
+
+        var mappedLines = new List<(string Text, SKRect Rect, SKRect CropRect)>(lines.Count);
+        foreach (var line in lines)
+        {
+            if (string.IsNullOrWhiteSpace(line.Text)) continue;
+            if (line.Rect is null)
+            {
+                mappedLines.Add((line.Text.Trim(), SKRect.Empty, SKRect.Empty));
+                continue;
+            }
+
+            var r = line.Rect;
+            float dx = (float)(r.X + r.Width / 2.0) - cropCx;
+            float dy = (float)(r.Y + r.Height / 2.0) - cropCy;
+            float rw = (float)r.Width;
+            float rh = (float)r.Height;
+
+            switch (rot)
+            {
+                case 90:
+                    (dx, dy) = (dy, -dx);
+                    (rw, rh) = (rh, rw);
+                    break;
+                case 180:
+                    (dx, dy) = (-dx, -dy);
+                    break;
+                case 270:
+                    (dx, dy) = (-dy, dx);
+                    (rw, rh) = (rh, rw);
+                    break;
+            }
+
+            float cx = panelCx + dx;
+            float cy = panelCy + dy;
+            var pageRect = new SKRect(cx - rw / 2f, cy - rh / 2f, cx + rw / 2f, cy + rh / 2f);
+            var cropRect = new SKRect((float)r.X, (float)r.Y, (float)(r.X + r.Width), (float)(r.Y + r.Height));
+            mappedLines.Add((line.Text.Trim(), pageRect, cropRect));
+        }
+
+        if (mappedLines.Count == 0) return [];
+
+        // Group nearby lines into speech-bubble blocks using upright crop coordinates
+        var blocks = new List<(List<string> Texts, SKRect PageRect, SKRect CropRect)>();
+        foreach (var item in mappedLines)
+        {
+            if (item.CropRect.IsEmpty)
+            {
+                blocks.Add(([item.Text], SKRect.Empty, SKRect.Empty));
+                continue;
+            }
+
+            bool merged = false;
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                var b = blocks[i];
+                if (b.CropRect.IsEmpty) continue;
+
+                float maxLineH = Math.Max(b.CropRect.Height, item.CropRect.Height);
+                float vGap = Math.Max(0, item.CropRect.Top - b.CropRect.Bottom);
+                float hOverlap = Math.Min(b.CropRect.Right, item.CropRect.Right) - Math.Max(b.CropRect.Left, item.CropRect.Left);
+                float minW = Math.Min(b.CropRect.Width, item.CropRect.Width);
+                bool jumpedUp = (item.CropRect.Top + item.CropRect.Height * 0.5f) < b.CropRect.Top;
+
+                if (!jumpedUp && vGap <= maxLineH * 0.9f && hOverlap >= -maxLineH * 0.6f && (hOverlap > 0 || minW < maxLineH * 2))
+                {
+                    b.Texts.Add(item.Text);
+                    blocks[i] = (b.Texts, SKRect.Union(b.PageRect, item.Rect), SKRect.Union(b.CropRect, item.CropRect));
+                    merged = true;
+                    break;
+                }
+            }
+
+            if (!merged)
+                blocks.Add(([item.Text], item.Rect, item.CropRect));
+        }
+
+        // Order blocks in reading order (vertical bands; R->L in manga, L->R in comic)
+        var byTop = blocks.OrderBy(b => b.CropRect.Top).ThenBy(b => b.CropRect.Left).ToList();
+        var rows = new List<List<(List<string> Texts, SKRect PageRect, SKRect CropRect)>>();
+        foreach (var b in byTop)
+        {
+            List<(List<string> Texts, SKRect PageRect, SKRect CropRect)>? targetRow = null;
+            foreach (var row in rows)
+            {
+                float rowTop = row.Min(x => x.CropRect.Top);
+                float rowBottom = row.Max(x => x.CropRect.Bottom);
+                float overlap = Math.Min(rowBottom, b.CropRect.Bottom) - Math.Max(rowTop, b.CropRect.Top);
+                float minH = Math.Min(rowBottom - rowTop, b.CropRect.Height);
+                if (minH > 0 && overlap >= minH * 0.35f)
+                {
+                    targetRow = row;
+                    break;
+                }
+            }
+            if (targetRow is not null) targetRow.Add(b);
+            else rows.Add([b]);
+        }
+
+        var ordered = new List<(string Text, SKRect PageRect, SKRect CropRect)>(blocks.Count);
+        foreach (var row in rows)
+        {
+            var sortedRow = mangaMode
+                ? row.OrderByDescending(b => b.CropRect.Right).ThenBy(b => b.CropRect.Top)
+                : row.OrderBy(b => b.CropRect.Left).ThenBy(b => b.CropRect.Top);
+            foreach (var b in sortedRow)
+            {
+                string blockText = OcrTextPostProcessor.JoinBlockLinesForSpeech(b.Texts);
+                if (!string.IsNullOrWhiteSpace(blockText))
+                    ordered.Add((blockText, b.PageRect, b.CropRect));
+            }
+        }
+
+        return ordered;
+    }
+
+    public static IReadOnlyList<SKRect> MapCropRegionsToPage(
+        IReadOnlyList<OcrTextRegion> regions,
+        SKRectI panel,
+        int cropW,
+        int cropH,
+        int rotationDeg)
+    {
+        if (regions.Count == 0) return [];
+
+        int rot = ((rotationDeg % 360) + 360) % 360;
+        float panelCx = panel.Left + panel.Width / 2f;
+        float panelCy = panel.Top + panel.Height / 2f;
+        float cropCx = cropW / 2f;
+        float cropCy = cropH / 2f;
+
+        var mapped = new List<SKRect>(regions.Count);
+        foreach (var r in regions)
+        {
+            float dx = (float)(r.X + r.Width / 2.0) - cropCx;
+            float dy = (float)(r.Y + r.Height / 2.0) - cropCy;
+            float rw = (float)r.Width;
+            float rh = (float)r.Height;
+
+            // Inverse rotation from upright crop back to page bitmap coordinates
+            switch (rot)
+            {
+                case 90:
+                    (dx, dy) = (dy, -dx);
+                    (rw, rh) = (rh, rw);
+                    break;
+                case 180:
+                    (dx, dy) = (-dx, -dy);
+                    break;
+                case 270:
+                    (dx, dy) = (-dy, dx);
+                    (rw, rh) = (rh, rw);
+                    break;
+            }
+
+            float cx = panelCx + dx;
+            float cy = panelCy + dy;
+            mapped.Add(new SKRect(cx - rw / 2f, cy - rh / 2f, cx + rw / 2f, cy + rh / 2f));
+        }
+
+        // Merge nearby lines belonging to the same speech bubble
+        return MergeNearbyTextRects(mapped);
+    }
+
+    private static List<SKRect> MergeNearbyTextRects(List<SKRect> rects)
+    {
+        if (rects.Count <= 1) return rects;
+        var sorted = rects.OrderBy(r => r.Top).ThenBy(r => r.Left).ToList();
+        var merged = new List<SKRect>();
+
+        foreach (var r in sorted)
+        {
+            bool combined = false;
+            for (int i = 0; i < merged.Count; i++)
+            {
+                var m = merged[i];
+                float maxLineH = Math.Max(m.Height, r.Height);
+                float vGap = Math.Max(0, r.Top - m.Bottom);
+                float hOverlap = Math.Min(m.Right, r.Right) - Math.Max(m.Left, r.Left);
+                float minW = Math.Min(m.Width, r.Width);
+                if (vGap <= maxLineH * 0.9f && hOverlap >= -maxLineH * 0.6f && (hOverlap > 0 || minW < maxLineH * 2))
+                {
+                    merged[i] = SKRect.Union(m, r);
+                    combined = true;
+                    break;
+                }
+            }
+            if (!combined)
+                merged.Add(r);
+        }
+
+        return merged;
+    }
+
+    partial void OnIsOcrSelectionActiveChanged(bool value)
+    {
+        if (value)
+            MagnifierActive = false;
+    }
+
+    partial void OnOcrKeepSelectionModeChanged(bool value) => SaveOcrSettings();
+
+    partial void OnOcrResultTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasOcrText));
+    }
+
+    public void RefreshOcrEngineOptions()
+    {
+        bool prevSuppress = _suppressOcrSave;
+        _suppressOcrSave = true;
+        try
+        {
+            OcrEngines.Clear();
+            if (_ocr is HybridOcrService hybrid)
+            {
+                hybrid.ActiveEngine = _settings.OcrEngine;
+                foreach (var eng in hybrid.GetAvailableEngines(_loc["ocr.engineWindows"], _loc["ocr.engineOnnx"]))
+                    OcrEngines.Add(eng);
+
+                int engIdx = OcrEngines.ToList().FindIndex(e =>
+                    string.Equals(e.Id, hybrid.ActiveEngine, StringComparison.OrdinalIgnoreCase));
+                SelectedOcrEngineIndex = engIdx >= 0 ? engIdx : 0;
+            }
+            else if (_ocr.IsSupported)
+            {
+                OcrEngines.Add(new OcrEngineOption(OcrServiceFactory.EngineWindows, _loc["ocr.engineWindows"]));
+                SelectedOcrEngineIndex = 0;
+            }
+
+            OnPropertyChanged(nameof(HasOcrEngineChoice));
+            OnPropertyChanged(nameof(IsOcrSupported));
+            LoadOcrLanguages();
+        }
+        finally
+        {
+            _suppressOcrSave = prevSuppress;
+        }
+    }
+
+    private void LoadOcrLanguages()
+    {
+        OcrLanguages.Clear();
+        if (_ocr.IsSupported)
+        {
+            foreach (var lang in _ocr.GetAvailableLanguages(_loc["ocr.systemLanguage"]))
+                OcrLanguages.Add(lang);
+        }
+        if (OcrLanguages.Count == 0)
+            OcrLanguages.Add(new OcrLanguageOption(OcrLanguageOption.SystemLanguageTag, _loc["ocr.systemLanguage"]));
+
+        int langIdx = OcrLanguages.ToList().FindIndex(l =>
+            string.Equals(l.Tag, _settings.OcrLanguageTag, StringComparison.OrdinalIgnoreCase));
+        SelectedOcrLanguageIndex = langIdx >= 0 ? langIdx : 0;
+    }
+
+    partial void OnSelectedOcrEngineIndexChanged(int value)
+    {
+        if (_suppressOcrSave || value < 0 || value >= OcrEngines.Count) return;
+
+        var chosen = OcrEngines[value];
+        _settings.OcrEngine = chosen.Id;
+        if (_ocr is HybridOcrService hybrid)
+            hybrid.ActiveEngine = chosen.Id;
+
+        bool prevSuppress = _suppressOcrSave;
+        _suppressOcrSave = true;
+        LoadOcrLanguages();
+        _suppressOcrSave = prevSuppress;
+
+        _settingsRepo?.Set(nameof(AppSettings.OcrEngine), chosen.Id);
+        if (IsOcrResultOpen && _lastOcrCrop is not null)
+            _ = RunOcrOnCurrentCropAsync();
+    }
+
+    partial void OnSelectedOcrLanguageIndexChanged(int value)
+    {
+        SaveOcrSettings();
+        if (IsOcrResultOpen && _lastOcrCrop is not null && !_suppressOcrSave)
+            _ = RunOcrOnCurrentCropAsync();
+    }
+
+    partial void OnOcrTtsLanguageFilterIndexChanged(int value)
+    {
+        if (value < 0 || value >= OcrTtsLanguages.Count) return;
+        string? currentId = OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count
+            ? OcrTtsVoices[OcrTtsVoiceIndex].Id
+            : _settings.OcrTtsVoiceName;
+        RebuildFilteredOcrTtsVoices(currentId);
+        SaveOcrSettings();
+    }
+
+    partial void OnOcrTtsVoiceIndexChanged(int value)
+    {
+        UpdateOcrTtsPitchSupport();
+        SaveOcrSettings();
+    }
+
+    partial void OnOcrTtsAudioOutputIndexChanged(int value) => SaveOcrSettings();
+    partial void OnOcrTtsRateChanged(int value) => SaveOcrSettings();
+    partial void OnOcrTtsVolumeChanged(int value) => SaveOcrSettings();
+    partial void OnOcrTtsPitchChanged(int value) => SaveOcrSettings();
+
+    [RelayCommand]
+    public void ToggleOcrSelection()
+    {
+        if (!_ocr.IsSupported)
+        {
+            IsOcrSelectionActive = false;
+            OcrResultText = "";
+            OcrStatusMessage = _loc["ocr.unsupported"];
+            IsOcrResultOpen = true;
+            return;
+        }
+        IsOcrSelectionActive = !IsOcrSelectionActive;
+    }
+
+    [RelayCommand]
+    public void CancelOcrSelection()
+    {
+        IsOcrSelectionActive = false;
+    }
+
+    public async Task ProcessOcrCropAsync(SKBitmap crop)
+    {
+        _lastOcrCrop?.Dispose();
+        _lastOcrCrop = crop;
+
+        if (!OcrKeepSelectionMode)
+            IsOcrSelectionActive = false;
+
+        StopOcrTts();
+        IsOcrResultOpen = true;
+        await RunOcrOnCurrentCropAsync();
+    }
+
+    public async Task RunOcrOnCurrentCropAsync()
+    {
+        if (_lastOcrCrop is null) return;
+        if (!_ocr.IsSupported)
+        {
+            OcrResultText = "";
+            OcrStatusMessage = _loc["ocr.unsupported"];
+            return;
+        }
+
+        _ocrCts?.Cancel();
+        _ocrCts?.Dispose();
+        _ocrCts = new CancellationTokenSource();
+        var ct = _ocrCts.Token;
+
+        string? langTag = SelectedOcrLanguageIndex >= 0 && SelectedOcrLanguageIndex < OcrLanguages.Count
+            ? OcrLanguages[SelectedOcrLanguageIndex].Tag
+            : null;
+
+        IsOcrScanning = true;
+        OcrStatusMessage = _loc["ocr.scanning"];
+        OcrResultText = "";
+
+        try
+        {
+            var res = await _ocr.RecognizeAsync(_lastOcrCrop, langTag, ct);
+            if (ct.IsCancellationRequested) return;
+
+            if (res.Success && !string.IsNullOrWhiteSpace(res.Text))
+            {
+                OcrResultText = res.Text.Trim();
+                OcrStatusMessage = "";
+            }
+            else
+            {
+                OcrResultText = "";
+                OcrStatusMessage = string.IsNullOrWhiteSpace(res.ErrorMessage)
+                    ? _loc["ocr.noTextFound"]
+                    : res.ErrorMessage!;
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            IsOcrScanning = false;
+        }
+    }
+
+    [RelayCommand]
+    public void CloseOcrResult()
+    {
+        StopOcrTts();
+        IsOcrTtsConfigOpen = false;
+        IsOcrResultOpen = false;
+    }
+
+    [RelayCommand]
+    public void ToggleOcrTtsConfig()
+    {
+        IsOcrTtsConfigOpen = !IsOcrTtsConfigOpen;
+    }
+
+    [RelayCommand]
+    public void RefreshOcrTtsVoices()
+    {
+        _ocrTts.RefreshVoices();
+        string? currentId = OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count
+            ? OcrTtsVoices[OcrTtsVoiceIndex].Id
+            : _settings.OcrTtsVoiceName;
+        _ocrTtsAllVoices.Clear();
+        if (_ocrTts.IsSupported)
+            _ocrTtsAllVoices.AddRange(_ocrTts.GetVoices());
+        RebuildOcrTtsLanguages();
+        RebuildFilteredOcrTtsVoices(currentId);
+    }
+
+    [RelayCommand]
+    public void ResetOcrTtsParam(string? param)
+    {
+        switch (param)
+        {
+            case "Rate": OcrTtsRate = 0; break;
+            case "Volume": OcrTtsVolume = 100; break;
+            case "Pitch": OcrTtsPitch = 0; break;
+        }
+    }
+
+    [RelayCommand]
+    public void ToggleOcrTtsPlay()
+    {
+        if (IsOcrTtsPlaying)
+        {
+            StopOcrTts();
+            return;
+        }
+
+        if (!_ocrTts.IsSupported || string.IsNullOrWhiteSpace(OcrResultText))
+            return;
+
+        string? voiceId = OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count
+            ? OcrTtsVoices[OcrTtsVoiceIndex].Id
+            : null;
+        string? audioId = OcrTtsAudioOutputIndex >= 0 && OcrTtsAudioOutputIndex < OcrTtsAudioOutputs.Count
+            ? OcrTtsAudioOutputs[OcrTtsAudioOutputIndex].Id
+            : null;
+
+        IsOcrTtsPlaying = true;
+        _ocrTts.Speak(OcrResultText.Trim(), voiceId, OcrTtsRate, OcrTtsVolume, OcrTtsPitch, audioId);
+    }
+
+    public void StopOcrTts()
+    {
+        _ocrTts.Stop();
+        IsOcrTtsPlaying = false;
+    }
+
+    private void OnOcrTtsSpeakCompleted(object? sender, EventArgs e)
+    {
+        Dispatcher.UIThread.Post(async () =>
+        {
+            IsOcrTtsPlaying = false;
+            if (_guidedTtsActive)
+            {
+                if (IsGuidedViewActive && GuidedViewAutoTts &&
+                    _guidedSpeechQueueIndex + 1 < _guidedSpeechQueue.Count && !_disposed)
+                {
+                    StartGuidedSpeechBlock(_guidedSpeechQueueIndex + 1);
+                    return;
+                }
+
+                _guidedTtsActive = false;
+                _guidedSpeechQueue = [];
+                _guidedSpeechQueueIndex = 0;
+                ActiveGuidedTextRects = null;
+                if (IsGuidedViewActive && GuidedViewAutoTts && GuidedViewAutoAdvance && !_disposed)
+                {
+                    var ct = _guidedAutoTtsCts?.Token ?? CancellationToken.None;
+                    try
+                    {
+                        await Task.Delay(400, ct);
+                        if (!ct.IsCancellationRequested && IsGuidedViewActive && GuidedViewAutoTts && GuidedViewAutoAdvance)
+                            NextPanel();
+                    }
+                    catch (OperationCanceledException) { }
+                }
+            }
+        });
+    }
+
+    public void OpenOcrTranslation(string provider)
+    {
+        if (string.IsNullOrWhiteSpace(OcrResultText)) return;
+        string url = Views.EpubReaderView.BuildTranslationUrl(provider, OcrResultText, _loc.CurrentLanguage);
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch
+        {
+            // Ignore shell open failures on restricted environments.
+        }
+    }
+
+    public Task<SharedBitmap?> GetWebtoonPageBitmapAsync(int pageIndex)
+        => _cache.GetPageBitmapAsync(pageIndex, AutoLevels, AutoCrop);
+
+    public async Task<SKBitmap?> GetCurrentPageBitmapForActionAsync(bool withFilters)
+    {
+        if (_disposed || TotalPages == 0 || CurrentIndex < 0 || CurrentIndex >= TotalPages)
+            return null;
+
+        if (!withFilters)
+            return await _source.DecodePageAsync(CurrentIndex);
+
+        var src = LeftBitmap?.Bitmap;
+        if (src is null || src.IsNull || src.Handle == IntPtr.Zero)
+            src = await _source.DecodePageAsync(CurrentIndex);
+
+        if (src is null) return null;
+        bool ownsSrc = LeftBitmap?.Bitmap != src;
+        try
+        {
+            return CropPanelBitmapWithEffects(src, new SKRectI(0, 0, src.Width, src.Height));
+        }
+        finally
+        {
+            if (ownsSrc) src.Dispose();
+        }
+    }
+
     private void ScheduleSaveProgress()
     {
         _saveDebounceCts?.Cancel();
@@ -1525,9 +3031,21 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _saveDebounceCts?.Dispose();
         _hudCts?.Cancel();
         _hudCts?.Dispose();
+        _ocrCts?.Cancel();
+        _ocrCts?.Dispose();
+        _guidedAutoTtsCts?.Cancel();
+        _guidedAutoTtsCts?.Dispose();
+        _lastOcrCrop?.Dispose();
+        _lastOcrCrop = null;
+        _ocrTts.SpeakCompleted -= OnOcrTtsSpeakCompleted;
+        _ocrTts.Stop();
+        _ocrTts.Dispose();
 
         LeftBitmap = null;
         RightBitmap = null;
+        foreach (var page in WebtoonPages)
+            page.PageBitmap = null;
+        WebtoonPages.Clear();
         _cache.Dispose();
         _source.Dispose();
         _thumbLoadGate.Dispose();

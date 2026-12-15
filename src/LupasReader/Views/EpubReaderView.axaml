@@ -779,7 +779,7 @@
     <!-- FICHA DE METADATOS (EPUB / FB2) -->
     <Panel IsVisible="{Binding IsMetadataOpen}" ZIndex="46">
       <Border Background="#66000000" PointerPressed="MetadataBackdrop_PointerPressed" />
-      <Border Width="440" MaxHeight="520"
+      <Border Width="460" MaxHeight="540"
               HorizontalAlignment="Center"
               VerticalAlignment="Center"
               Padding="20"
@@ -787,13 +787,15 @@
               Background="{DynamicResource BgPanelBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}"
               BorderThickness="1">
-        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-          <StackPanel Spacing="10">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="{Binding Loc[comic.metadata]}" FontWeight="Bold" FontSize="15"
-                         Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
-              <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CloseMetadataCommand}" Content="✕" />
-            </Grid>
+        <Grid RowDefinitions="Auto,*">
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+            <TextBlock Text="{Binding Loc[comic.metadata]}" FontWeight="Bold" FontSize="15"
+                       Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CloseMetadataCommand}" Content="✕" />
+          </Grid>
+
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" Padding="0,0,14,0">
+            <StackPanel Spacing="10">
 
             <StackPanel Spacing="6" IsVisible="{Binding HasMetadata}">
               <TextBlock Text="{Binding Metadata.Title}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"
@@ -831,8 +833,9 @@
                          Foreground="{DynamicResource TextPrimaryBrush}"
                          IsVisible="{Binding Metadata.Summary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             </StackPanel>
-          </StackPanel>
-        </ScrollViewer>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
       </Border>
     </Panel>
 

@@ -109,7 +109,7 @@ public partial class App : Application
         return null;
     }
 
-    private static void ConfigureServices(IServiceCollection services)
+    public static void ConfigureServices(IServiceCollection services)
     {
         services.AddSingleton<AppDatabase>();
         services.AddSingleton<SettingsRepository>();
@@ -123,6 +123,8 @@ public partial class App : Application
 
         services.AddSingleton<LogService>();
         services.AddSingleton(_ => LupasReader.Services.Epub.TtsServiceFactory.Create());
+        services.AddSingleton(_ => new LupasReader.Services.Ocr.HybridOcrService());
+        services.AddSingleton<LupasReader.Services.Ocr.IOcrService>(sp => sp.GetRequiredService<LupasReader.Services.Ocr.HybridOcrService>());
         services.AddSingleton<LupasReader.Services.Epub.DictionaryService>();
         services.AddSingleton<LocalizationService>();
         services.AddSingleton<ImageProcessingService>();

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Text.Json;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -256,6 +257,16 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isPropertiesDialogOpen;
     [ObservableProperty] private string _propertiesTitle = "";
     [ObservableProperty] private string _propertiesBody = "";
+
+    // Diálogo de nueva colección desde carpeta o archivos
+    [ObservableProperty] private bool _isNewCollectionDialogOpen;
+    [ObservableProperty] private string _newCollectionNameInput = "";
+    private ExplorerFolderItemViewModel? _pendingCollectionFolder;
+    private List<ExplorerFileItemViewModel>? _pendingCollectionFiles;
+
+    private string _typeAheadBuffer = "";
+    private DateTime _lastTypeAheadUtc = DateTime.MinValue;
+    private static readonly TimeSpan TypeAheadTimeout = TimeSpan.FromMilliseconds(900);
 
     public double CardScale => LibraryViewModel.ScaleSteps[Math.Clamp(CardScaleIndex, 0, LibraryViewModel.ScaleSteps.Length - 1)];
     public double CardWidth => Math.Round(178.0 * CardScale);
@@ -814,6 +825,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
         HasDisplayItems = DisplayItems.Count > 0;
         FocusedDisplayIndex = -1;
+        ResetTypeAhead();
     }
 
     private void LoadDirectoryFiles(string fullPath)
@@ -1233,6 +1245,78 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         return idx;
     }
 
+    public bool HasActiveTypeAhead =>
+        !string.IsNullOrEmpty(_typeAheadBuffer) &&
+        (DateTime.UtcNow - _lastTypeAheadUtc) <= TypeAheadTimeout;
+
+    public void ResetTypeAhead()
+    {
+        _typeAheadBuffer = "";
+        _lastTypeAheadUtc = DateTime.MinValue;
+    }
+
+    public int TypeAheadSelect(string text, DateTime? nowUtc = null)
+    {
+        if (DisplayItems.Count == 0 || string.IsNullOrEmpty(text))
+            return -1;
+
+        var now = nowUtc ?? DateTime.UtcNow;
+        if ((now - _lastTypeAheadUtc) > TypeAheadTimeout)
+            _typeAheadBuffer = "";
+
+        if (string.IsNullOrEmpty(_typeAheadBuffer) && string.IsNullOrWhiteSpace(text))
+            return -1;
+
+        bool wasEmpty = string.IsNullOrEmpty(_typeAheadBuffer);
+        _typeAheadBuffer += text;
+        _lastTypeAheadUtc = now;
+
+        int startIdx = wasEmpty ? 0 : Math.Max(0, FocusedDisplayIndex);
+        for (int offset = 0; offset < DisplayItems.Count; offset++)
+        {
+            int i = (startIdx + offset) % DisplayItems.Count;
+            if (MatchesTypeAhead(GetDisplayItemName(DisplayItems[i]), _typeAheadBuffer))
+            {
+                MoveDisplaySelection(i, extendSelection: false);
+                return i;
+            }
+        }
+
+        // Repeated same-character cycling (e.g. pressing 'a' repeatedly cycles through 'A*' items)
+        if (_typeAheadBuffer.Length > 1 &&
+            _typeAheadBuffer.All(c => char.ToUpperInvariant(c) == char.ToUpperInvariant(_typeAheadBuffer[0])))
+        {
+            string singleChar = _typeAheadBuffer[0].ToString();
+            int cycleStart = FocusedDisplayIndex >= 0 ? (FocusedDisplayIndex + 1) % DisplayItems.Count : 0;
+            for (int offset = 0; offset < DisplayItems.Count; offset++)
+            {
+                int i = (cycleStart + offset) % DisplayItems.Count;
+                if (MatchesTypeAhead(GetDisplayItemName(DisplayItems[i]), singleChar))
+                {
+                    MoveDisplaySelection(i, extendSelection: false);
+                    return i;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    private static string GetDisplayItemName(object item) => item switch
+    {
+        ExplorerFolderItemViewModel folder => folder.IsParentEntry ? "" : folder.Name,
+        ExplorerFileItemViewModel file => file.Name,
+        _ => ""
+    };
+
+    private static bool MatchesTypeAhead(string name, string prefix)
+    {
+        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(prefix))
+            return false;
+        return CultureInfo.CurrentCulture.CompareInfo.IsPrefix(
+            name, prefix, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace);
+    }
+
     public int MoveFileSelection(int targetIndex, bool extendSelection)
     {
         if (Files.Count == 0) return -1;
@@ -1521,13 +1605,18 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    public async Task AddSelectedToLibraryAsync()
+    public Task AddSelectedToLibraryAsync() => AddSelectedToLibraryInCollectionAsync(null);
+
+    public Task AddSelectedToLibraryInCollectionAsync(long? collectionId)
+        => AddFilesToLibraryAsync(GetSelectedFiles(), collectionId);
+
+    private async Task AddFilesToLibraryAsync(IReadOnlyList<ExplorerFileItemViewModel> items, long? collectionId)
     {
-        var selected = GetSelectedFiles();
-        if (selected.Count == 0) return;
+        if (items.Count == 0) return;
 
         var defaults = ComicImageSettings.FromDefaults(_settings);
-        foreach (var item in selected)
+        var addedPaths = new List<string>();
+        foreach (var item in items)
         {
             if (!File.Exists(item.FilePath)) continue;
             try
@@ -1541,9 +1630,166 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     await AddComicToLibraryAsync(item, defaults);
                 }
                 item.IsInLibrary = true;
+                addedPaths.Add(item.FilePath);
             }
             catch { }
         }
+
+        if (collectionId.HasValue && addedPaths.Count > 0)
+            _libraryRepo.SetItemsCollection(addedPaths, collectionId.Value);
+
+        LibraryChanged?.Invoke();
+        RefreshQuickAccess();
+    }
+
+    public IReadOnlyList<LibraryCollection> GetLibraryCollections() => _libraryRepo.GetAllCollections();
+
+    public void BeginAddFolderToNewCollection(ExplorerFolderItemViewModel? folder)
+    {
+        if (folder is null || folder.IsParentEntry || !Directory.Exists(folder.FullPath)) return;
+        _pendingCollectionFolder = folder;
+        _pendingCollectionFiles = null;
+        NewCollectionNameInput = folder.Name;
+        IsNewCollectionDialogOpen = true;
+    }
+
+    public void BeginAddSelectedFilesToNewCollection()
+    {
+        var selected = GetSelectedFiles();
+        if (selected.Count == 0) return;
+        _pendingCollectionFolder = null;
+        _pendingCollectionFiles = selected;
+        NewCollectionNameInput = selected.Count == 1 ? Path.GetFileNameWithoutExtension(selected[0].Name) : "";
+        IsNewCollectionDialogOpen = true;
+    }
+
+    [RelayCommand]
+    public async Task ConfirmNewCollectionDialogAsync()
+    {
+        string name = NewCollectionNameInput.Trim();
+        if (string.IsNullOrWhiteSpace(name)) return;
+
+        var folder = _pendingCollectionFolder;
+        var files = _pendingCollectionFiles;
+        IsNewCollectionDialogOpen = false;
+        _pendingCollectionFolder = null;
+        _pendingCollectionFiles = null;
+
+        var created = _libraryRepo.CreateCollection(name);
+        if (folder is not null)
+            await AddFolderToLibraryAsync(folder, created.Id);
+        else if (files is { Count: > 0 })
+            await AddFilesToLibraryAsync(files, created.Id);
+        else
+            LibraryChanged?.Invoke();
+    }
+
+    [RelayCommand]
+    public void CancelNewCollectionDialog()
+    {
+        IsNewCollectionDialogOpen = false;
+        _pendingCollectionFolder = null;
+        _pendingCollectionFiles = null;
+    }
+
+    public async Task AddFolderToLibraryAsync(ExplorerFolderItemViewModel? folder, long? collectionId = null)
+    {
+        if (folder is null || folder.IsParentEntry || !Directory.Exists(folder.FullPath)) return;
+
+        var defaults = ComicImageSettings.FromDefaults(_settings);
+        var addedPaths = new List<string>();
+
+        List<string> matchingFiles;
+        try
+        {
+            matchingFiles = Directory.EnumerateFiles(folder.FullPath)
+                .Where(f => ExplorerCoverService.IsFilterMatch(f, FilterIndex))
+                .OrderBy(f => Path.GetFileName(f), NaturalSortComparer.Instance)
+                .ToList();
+        }
+        catch
+        {
+            matchingFiles = [];
+        }
+
+        if (matchingFiles.Count > 0)
+        {
+            foreach (var filePath in matchingFiles)
+            {
+                try
+                {
+                    var fi = new FileInfo(filePath);
+                    if (!fi.Exists) continue;
+                    var kind = ExplorerCoverService.ClassifyFile(filePath);
+                    var tempItem = new ExplorerFileItemViewModel(
+                        filePath,
+                        folder.FullPath,
+                        fi.Name,
+                        fi.Length,
+                        fi.LastWriteTimeUtc,
+                        kind,
+                        isInLibrary: false,
+                        readingProgressPercent: 0);
+
+                    if (ExplorerCoverService.IsEbookFileForExplorer(filePath) || ComicSourceHelpers.IsEbookFile(filePath))
+                        await AddEbookToLibraryAsync(tempItem, defaults);
+                    else
+                        await AddComicToLibraryAsync(tempItem, defaults);
+
+                    addedPaths.Add(filePath);
+                }
+                catch { }
+            }
+        }
+        else
+        {
+            bool hasLooseImages = false;
+            try
+            {
+                hasLooseImages = Directory.EnumerateFiles(folder.FullPath)
+                    .Any(ComicSourceHelpers.IsImageFile);
+            }
+            catch { }
+
+            if (hasLooseImages)
+            {
+                try
+                {
+                    int totalPages = 0;
+                    ComicMetadata? meta = null;
+                    byte[]? coverBytes = null;
+
+                    await Task.Run(async () =>
+                    {
+                        using var source = ComicSourceFactory.Open(folder.FullPath);
+                        totalPages = source.Pages.Count;
+                        meta = source.Metadata;
+                        if (totalPages > 0)
+                        {
+                            var raw = await source.GetPageBytesAsync(0, CancellationToken.None).ConfigureAwait(false);
+                            if (raw is { Length: > 0 })
+                            {
+                                using var bmp = ComicSourceHelpers.DecodeBitmap(raw);
+                                if (bmp is not null)
+                                    coverBytes = _imageSvc.CreateCoverJpeg(bmp, 540, 720, 85);
+                            }
+                        }
+                    });
+
+                    if (totalPages > 0)
+                    {
+                        _libraryRepo.TouchOpened(folder.FullPath, totalPages, defaults, meta);
+                        if (coverBytes is { Length: > 0 })
+                            _libraryRepo.UpdateCoverIfMissing(folder.FullPath, coverBytes);
+                        addedPaths.Add(folder.FullPath);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        if (collectionId.HasValue && addedPaths.Count > 0)
+            _libraryRepo.SetItemsCollection(addedPaths, collectionId.Value);
 
         LibraryChanged?.Invoke();
         RefreshQuickAccess();
@@ -1588,10 +1834,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
         await Task.Run(() =>
         {
-            var book = EpubBook.OpenDocument(item.FilePath);
+            using var book = EpubBook.OpenDocument(item.FilePath);
             totalChapters = book.Chapters.Count;
             meta = book.Metadata;
-            coverBytes ??= book.CoverBytes;
+            coverBytes ??= book.GetOrRenderCoverBytes();
         });
 
         _libraryRepo.TouchOpened(item.FilePath, Math.Max(1, totalChapters), defaults, meta);

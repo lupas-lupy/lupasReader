@@ -22,6 +22,7 @@ public sealed class ComicImageSettings
     public Dictionary<int, int>? PageRotations { get; set; } = null;
     public string ReaderBg { get; set; } = "default";
     public int? ThumbColumns { get; set; } = null;
+    public double? WebtoonZoom { get; set; } = null;
 
     public ComicImageSettings Clone() => new()
     {
@@ -42,7 +43,8 @@ public sealed class ComicImageSettings
         Rotation = Rotation,
         PageRotations = PageRotations is null ? null : new Dictionary<int, int>(PageRotations),
         ReaderBg = ReaderBg,
-        ThumbColumns = ThumbColumns
+        ThumbColumns = ThumbColumns,
+        WebtoonZoom = WebtoonZoom
     };
 
     public static ComicImageSettings FromDefaults(AppSettings s) => new()
@@ -54,6 +56,75 @@ public sealed class ComicImageSettings
         AutoCrop = s.AutoCrop,
         Rotation = s.Rotation,
         ReaderBg = string.IsNullOrWhiteSpace(s.ReaderBg) ? "default" : s.ReaderBg
+    };
+}
+
+public sealed class EbookReaderSettings
+{
+    public EpubReadingMode ReadingMode { get; set; } = EpubReadingMode.Scroll;
+    public EpubTheme Theme { get; set; } = EpubTheme.Dark;
+    public EpubFontFamily FontFamily { get; set; } = EpubFontFamily.Serif;
+    public string FontKey { get; set; } = "preset:serif";
+    public bool Justify { get; set; } = false;
+    public string CustomBg { get; set; } = "#FAF9F5";
+    public string CustomFg { get; set; } = "#1F1F24";
+    public double FontSize { get; set; } = 18;
+    public double LineHeight { get; set; } = 1.6;
+    public double MaxWidth { get; set; } = 740;
+    public double MarginTop { get; set; } = 28;
+    public double MarginBottom { get; set; } = 28;
+    public double MarginLeft { get; set; } = 36;
+    public double MarginRight { get; set; } = 36;
+    public double TocWidth { get; set; } = 280;
+    public bool TocVisible { get; set; } = false;
+    public int SidePanelTabIndex { get; set; } = 0;
+    public bool ClickToTurnPage { get; set; } = true;
+    public bool ShowHighlights { get; set; } = true;
+
+    public EbookReaderSettings Clone() => new()
+    {
+        ReadingMode = ReadingMode,
+        Theme = Theme,
+        FontFamily = FontFamily,
+        FontKey = FontKey,
+        Justify = Justify,
+        CustomBg = CustomBg,
+        CustomFg = CustomFg,
+        FontSize = FontSize,
+        LineHeight = LineHeight,
+        MaxWidth = MaxWidth,
+        MarginTop = MarginTop,
+        MarginBottom = MarginBottom,
+        MarginLeft = MarginLeft,
+        MarginRight = MarginRight,
+        TocWidth = TocWidth,
+        TocVisible = TocVisible,
+        SidePanelTabIndex = SidePanelTabIndex,
+        ClickToTurnPage = ClickToTurnPage,
+        ShowHighlights = ShowHighlights
+    };
+
+    public static EbookReaderSettings FromDefaults(AppSettings s) => new()
+    {
+        ReadingMode = s.EpubReadingMode,
+        Theme = s.EpubTheme,
+        FontFamily = s.EpubFontFamily,
+        FontKey = string.IsNullOrWhiteSpace(s.EpubFontKey) ? "preset:serif" : s.EpubFontKey,
+        Justify = s.EpubJustify,
+        CustomBg = string.IsNullOrWhiteSpace(s.EpubCustomBg) ? "#FAF9F5" : s.EpubCustomBg,
+        CustomFg = string.IsNullOrWhiteSpace(s.EpubCustomFg) ? "#1F1F24" : s.EpubCustomFg,
+        FontSize = Math.Clamp(s.EpubFontSize, 12, 36),
+        LineHeight = Math.Clamp(s.EpubLineHeight, 1.2, 2.4),
+        MaxWidth = Math.Clamp(s.EpubMaxWidth, 480, 4000),
+        MarginTop = Math.Clamp(s.EpubMarginTop, 0, 140),
+        MarginBottom = Math.Clamp(s.EpubMarginBottom, 0, 140),
+        MarginLeft = Math.Clamp(s.EpubMarginLeft, 0, 180),
+        MarginRight = Math.Clamp(s.EpubMarginRight, 0, 180),
+        TocWidth = Math.Clamp(s.EpubTocWidth, 160, 1600),
+        TocVisible = s.EpubTocVisible,
+        SidePanelTabIndex = Math.Clamp(s.EpubSidePanelTabIndex, 0, 1),
+        ClickToTurnPage = s.EpubClickToTurnPage,
+        ShowHighlights = s.EpubShowHighlights
     };
 }
 
@@ -140,6 +211,8 @@ public sealed class AppSettings
     public double EpubMarginLeft { get; set; } = 36;
     public double EpubMarginRight { get; set; } = 36;
     public double EpubTocWidth { get; set; } = 280;
+    public bool EpubTocVisible { get; set; } = false;
+    public int EpubSidePanelTabIndex { get; set; } = 0;
     public bool EpubClickToTurnPage { get; set; } = true;
     public bool ComicClickToTurnPage { get; set; } = true;
     public bool EpubShowHighlights { get; set; } = true;
@@ -154,6 +227,36 @@ public sealed class AppSettings
     public bool TtsAutoAdvanceChapter { get; set; } = true;
     public bool TtsHighlightParagraph { get; set; } = true;
     public bool TtsAutoScroll { get; set; } = true;
+
+    public string OcrEngine { get; set; } = "windows";
+    public string OcrLanguageTag { get; set; } = "auto";
+    public bool OcrKeepSelectionMode { get; set; }
+    public string OcrTtsVoiceName { get; set; } = "";
+    public string OcrTtsLanguageFilter { get; set; } = "";
+    public string OcrTtsAudioOutputId { get; set; } = "";
+    public int OcrTtsRate { get; set; } = 0;
+    public int OcrTtsVolume { get; set; } = 100;
+    public int OcrTtsPitch { get; set; } = 0;
+
+    public bool GuidedViewAutoTts { get; set; }
+    public bool GuidedViewAutoAdvance { get; set; }
+    public bool GuidedViewLowercaseTts { get; set; } = true;
+    public bool GuidedViewShowTextHighlight { get; set; } = true;
+    public string GuidedViewHighlightColor { get; set; } = "#B89CF2";
+    public double GuidedViewHighlightThickness { get; set; } = 2.0;
+    public bool GuidedViewHighlightFillEnabled { get; set; } = true;
+    public string GuidedViewHighlightFillColor { get; set; } = "#9D7DD9";
+    public int GuidedViewHighlightFillOpacity { get; set; } = 22;
+}
+
+public sealed class LibraryCollection
+{
+    public long Id { get; set; }
+    public string Name { get; set; } = "";
+    public long? ParentCollectionId { get; set; }
+    public byte[]? CustomCoverBytes { get; set; }
+    public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedUtc { get; set; } = DateTime.UtcNow;
 }
 
 public sealed class LibraryEntry
@@ -165,7 +268,12 @@ public sealed class LibraryEntry
     public byte[]? CoverBytes { get; set; }
     public DateTime LastOpenedUtc { get; set; } = DateTime.UtcNow;
     public ComicImageSettings? ImageSettings { get; set; }
+    public EbookReaderSettings? EbookSettings { get; set; }
     public ComicMetadata? Metadata { get; set; }
+    public bool IsFavorite { get; set; }
+    public LibraryReadingState ReadingState { get; set; } = LibraryReadingState.Unread;
+    public long? CollectionId { get; set; }
+    public List<string> Tags { get; set; } = [];
 }
 
 public sealed class SessionTabEntry

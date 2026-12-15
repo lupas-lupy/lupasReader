@@ -3,15 +3,23 @@
              xmlns:vm="using:LupasReader.ViewModels"
              x:Class="LupasReader.Views.LibraryView"
              x:DataType="vm:MainWindowViewModel"
-             Background="{DynamicResource BgPrimaryBrush}">
+             Background="{DynamicResource BgPrimaryBrush}"
+             Focusable="True">
 
-  <Grid RowDefinitions="Auto,*">
-    <!-- HEADER BIBLIOTECA -->
+  <UserControl.Styles>
+    <Style Selector="Border.lib-card.selected-card">
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="2" />
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,Auto,*">
+    <!-- HEADER PRINCIPAL BIBLIOTECA -->
     <Border Grid.Row="0"
             Background="{DynamicResource BgPrimaryBrush}"
             BorderBrush="{DynamicResource BorderSubtleBrush}"
             BorderThickness="0,0,0,1"
-            Padding="28,16">
+            Padding="24,12">
       <Grid ColumnDefinitions="Auto,*,Auto">
         <!-- Logo y Título -->
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
@@ -22,9 +30,10 @@
 
         <!-- Buscador, Ordenación y Acciones -->
         <WrapPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-          <TextBox Text="{Binding Library.SearchQuery}"
+          <TextBox x:Name="LibrarySearchBox"
+                   Text="{Binding Library.SearchQuery}"
                    Watermark="{Binding Loc[library.search]}"
-                   Width="210" Margin="0,0,8,0"
+                   Width="220" Margin="0,0,8,0"
                    Background="{DynamicResource BgInputBrush}"
                    Foreground="{DynamicResource TextPrimaryBrush}"
                    BorderBrush="{DynamicResource BorderSubtleBrush}"
@@ -32,7 +41,7 @@
 
           <ComboBox SelectedIndex="{Binding Library.SortIndex}"
                     ToolTip.Tip="{Binding Loc[library.sortTitle]}"
-                    Width="150" Margin="0,0,10,0"
+                    Width="145" Margin="0,0,10,0"
                     Background="{DynamicResource BgInputBrush}"
                     Foreground="{DynamicResource TextPrimaryBrush}"
                     BorderBrush="{DynamicResource BorderSubtleBrush}">
@@ -90,8 +99,107 @@
       </Grid>
     </Border>
 
-    <!-- ESTADO VACÍO -->
-    <StackPanel Grid.Row="1"
+    <!-- SUBBARRA: HOME / COLECCIONES / FILTROS -->
+    <Border Grid.Row="1"
+            Background="{DynamicResource BgToolbarBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}"
+            BorderThickness="0,0,0,1"
+            Padding="24,6">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <!-- Izquierda: Home, migas de pan y Nueva colección -->
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <Button Classes="tb-icon"
+                  Command="{Binding Library.GoHomeCommand}"
+                  ToolTip.Tip="{Binding Loc[library.homeTooltip]}"
+                  Padding="8,0">
+            <StackPanel Orientation="Horizontal" Spacing="5">
+              <TextBlock Text="⌂" FontSize="14" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding Loc[library.home]}" FontSize="12.5" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+
+          <ItemsControl ItemsSource="{Binding Library.Breadcrumbs}"
+                        IsVisible="{Binding Library.IsInsideCollection}"
+                        VerticalAlignment="Center">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Orientation="Horizontal" Spacing="4" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:LibraryBreadcrumbItem">
+                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                  <TextBlock Text="›" FontSize="14" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                  <Button Classes="tb-icon"
+                          Padding="6,0"
+                          Command="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.NavigateToBreadcrumbCommand}"
+                          CommandParameter="{Binding}">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                      <TextBlock Text="📁" FontSize="12.5" VerticalAlignment="Center" />
+                      <TextBlock Text="{Binding Label}" FontSize="13" FontWeight="SemiBold"
+                                 Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+                    </StackPanel>
+                  </Button>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <Border Width="1" Height="18" Background="{DynamicResource BorderSubtleBrush}" Margin="4,0" />
+
+          <Button Classes="tb-icon"
+                  Command="{Binding Library.BeginCreateCollectionCommand}"
+                  ToolTip.Tip="{Binding Loc[library.newCollection]}"
+                  Padding="8,0">
+            <StackPanel Orientation="Horizontal" Spacing="5">
+              <TextBlock Text="+" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding Loc[library.newCollection]}" FontSize="12.5" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+
+          <TextBlock Text="{Binding Library.SelectedCountLabel}"
+                     IsVisible="{Binding Library.SelectedCountLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                     FontSize="12" Foreground="{DynamicResource AccentLightBrush}"
+                     VerticalAlignment="Center" Margin="8,0,0,0" />
+        </StackPanel>
+
+        <!-- Derecha: Filtros de estado, favoritos y etiquetas -->
+        <WrapPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+          <ComboBox SelectedIndex="{Binding Library.ReadingStateFilterIndex}"
+                    Width="150" Margin="0,0,6,0"
+                    FontSize="12.5"
+                    Background="{DynamicResource BgInputBrush}"
+                    Foreground="{DynamicResource TextPrimaryBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}">
+            <ComboBoxItem Content="{Binding Loc[library.stateAll]}" />
+            <ComboBoxItem Content="{Binding Loc[library.stateUnread]}" />
+            <ComboBoxItem Content="{Binding Loc[library.stateReading]}" />
+            <ComboBoxItem Content="{Binding Loc[library.stateRead]}" />
+          </ComboBox>
+
+          <Button Classes="tb-icon" Classes.active="{Binding Library.FavoritesOnly}"
+                  Click="FavoritesFilterBtn_Click"
+                  ToolTip.Tip="{Binding Loc[library.favoritesOnlyTooltip]}"
+                  Padding="9,0" Margin="0,0,6,0">
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <TextBlock Text="★" FontSize="13" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding Loc[library.favoritesOnly]}" FontSize="12.5" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+
+          <ComboBox ItemsSource="{Binding Library.TagFilterOptions}"
+                    SelectedIndex="{Binding Library.SelectedTagFilterIndex}"
+                    Width="165"
+                    FontSize="12.5"
+                    Background="{DynamicResource BgInputBrush}"
+                    Foreground="{DynamicResource TextPrimaryBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}" />
+        </WrapPanel>
+      </Grid>
+    </Border>
+
+    <!-- ESTADO VACÍO GLOBAL -->
+    <StackPanel Grid.Row="2"
                 IsVisible="{Binding Library.IsEmpty}"
                 HorizontalAlignment="Center" VerticalAlignment="Center"
                 Spacing="16">
@@ -113,44 +221,122 @@
       </StackPanel>
     </StackPanel>
 
-    <!-- GRID DE TARJETAS -->
-    <ScrollViewer Grid.Row="1"
+    <!-- ESTADO SIN ELEMENTOS VISIBLES (COLECCIÓN VACÍA O FILTROS SIN COINCIDENCIAS) -->
+    <StackPanel Grid.Row="2"
+                IsVisible="{Binding Library.HasNoVisibleItems}"
+                HorizontalAlignment="Center" VerticalAlignment="Center"
+                Spacing="12">
+      <TextBlock Text="🔍" FontSize="48" HorizontalAlignment="Center" />
+      <TextBlock Text="{Binding Library.EmptyVisibleMessage}"
+                 Foreground="{DynamicResource TextMutedBrush}"
+                 FontSize="15" HorizontalAlignment="Center" />
+      <Button Classes="secondary-btn"
+              IsVisible="{Binding Library.IsInsideCollection}"
+              Command="{Binding Library.GoHomeCommand}"
+              Content="{Binding Loc[library.home]}"
+              HorizontalAlignment="Center" />
+    </StackPanel>
+
+    <!-- GRID DE TARJETAS (COLECCIONES + OBRAS) -->
+    <ScrollViewer x:Name="LibraryScroll"
+                  Grid.Row="2"
                   IsVisible="{Binding !Library.IsEmpty}"
                   HorizontalScrollBarVisibility="Disabled"
-                  VerticalScrollBarVisibility="Auto">
-      <ItemsControl ItemsSource="{Binding Library.Cards}" Margin="28,22,28,32">
+                  VerticalScrollBarVisibility="Auto"
+                  PointerPressed="LibraryBackground_PointerPressed">
+      <ItemsControl x:Name="LibraryItemsControl"
+                    ItemsSource="{Binding Library.DisplayItems}"
+                    Margin="28,22,28,36">
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
             <WrapPanel Orientation="Horizontal" />
           </ItemsPanelTemplate>
         </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="vm:LibraryCardViewModel">
-            <Border Classes="lib-card" Margin="0,0,18,18" ToolTip.Tip="{Binding CardToolTip}"
+
+        <ItemsControl.DataTemplates>
+          <!-- PLANTILLA DE COLECCIÓN (ESTILO CARPETA) -->
+          <DataTemplate DataType="vm:LibraryCollectionCardViewModel">
+            <Border Classes="lib-card" Classes.selected-card="{Binding IsSelected}"
+                    Margin="0,0,18,18"
                     Width="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardWidth}"
-                    PointerPressed="Card_PointerPressed">
-              <Border.ContextMenu>
-                <ContextMenu>
-                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[explorer.ctxOpen]}"
-                            Command="{Binding OpenCommand}" />
-                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[comic.metadata]}"
-                            Command="{Binding ShowMetadataCommand}"
-                            IsVisible="{Binding HasMetadata}" />
-                  <Separator />
-                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[library.openInExplorer]}"
-                            Command="{Binding OpenInExplorerCommand}" />
-                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[library.showInFolder]}"
-                            Command="{Binding ShowInFolderCommand}" />
-                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[explorer.ctxCopyPath]}"
-                            Command="{Binding CopyPathCommand}" />
-                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[explorer.ctxBatchExport]}"
-                            Command="{Binding SendToBatchExportCommand}"
-                            IsVisible="{Binding CanSendToBatchExport}" />
-                  <Separator />
-                  <MenuItem Header="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[library.remove]}"
-                            Command="{Binding RemoveCommand}" />
-                </ContextMenu>
-              </Border.ContextMenu>
+                    PointerPressed="CollectionCard_PointerPressed"
+                    DoubleTapped="CollectionCard_DoubleTapped"
+                    ContextRequested="CollectionCard_ContextRequested">
+              <StackPanel>
+                <Grid Height="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CoverHeight}"
+                      Background="{DynamicResource BgSecondaryBrush}">
+                  <Grid Margin="10">
+                    <Grid RowDefinitions="Auto,*">
+                      <Border Grid.Row="0" HorizontalAlignment="Left"
+                              Background="#D4A63B" CornerRadius="6,6,0,0"
+                              Padding="10,2">
+                        <TextBlock Text="📁" FontSize="11.5" />
+                      </Border>
+                      <Border Grid.Row="1"
+                              Background="#2AD4A63B"
+                              BorderBrush="#B0D4A63B"
+                              BorderThickness="1.5"
+                              CornerRadius="0,8,8,8"
+                              Padding="5"
+                              ClipToBounds="True">
+                        <Grid>
+                          <!-- Imagen personalizada -->
+                          <Border CornerRadius="5" ClipToBounds="True"
+                                  IsVisible="{Binding HasCustomCoverImage}"
+                                  Background="#000000">
+                            <Image Source="{Binding CustomCoverImage}" Stretch="UniformToFill" />
+                          </Border>
+
+                          <!-- Collage automático 2x2 -->
+                          <ItemsControl ItemsSource="{Binding PreviewCovers}"
+                                        IsVisible="{Binding ShowCollage}">
+                            <ItemsControl.ItemsPanel>
+                              <ItemsPanelTemplate>
+                                <UniformGrid Columns="2" Rows="2" />
+                              </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate>
+                                <Border Margin="2" CornerRadius="4" ClipToBounds="True" Background="#14141F">
+                                  <Image Source="{Binding}" Stretch="UniformToFill" />
+                                </Border>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+
+                          <!-- Icono si colección vacía o sin portadas -->
+                          <TextBlock Text="📁" FontSize="48"
+                                     IsVisible="{Binding ShowFallbackIcon}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                      </Border>
+                    </Grid>
+                  </Grid>
+                </Grid>
+
+                <!-- Info Colección -->
+                <StackPanel Margin="10,8,10,10" Spacing="4">
+                  <TextBlock Text="{Binding Name}"
+                             Foreground="{DynamicResource TextPrimaryBrush}"
+                             FontSize="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardTitleFontSize}"
+                             FontWeight="SemiBold"
+                             TextTrimming="CharacterEllipsis" MaxLines="1" />
+                  <TextBlock Text="{Binding CountLabel}"
+                             Foreground="{DynamicResource AccentLightBrush}"
+                             FontSize="11.5" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+          </DataTemplate>
+
+          <!-- PLANTILLA DE OBRA (CÓMIC / EBOOK) -->
+          <DataTemplate DataType="vm:LibraryCardViewModel">
+            <Border Classes="lib-card" Classes.selected-card="{Binding IsSelected}"
+                    Margin="0,0,18,18" ToolTip.Tip="{Binding CardToolTip}"
+                    Width="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardWidth}"
+                    PointerPressed="ItemCard_PointerPressed"
+                    DoubleTapped="ItemCard_DoubleTapped"
+                    ContextRequested="ItemCard_ContextRequested">
               <StackPanel>
                 <!-- Portada -->
                 <Border x:Name="CoverContainer"
@@ -165,7 +351,33 @@
                                IsVisible="{Binding !HasCover}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
 
-                    <!-- Botones de acción en esquina (solo visibles al pasar el ratón sobre la portada) -->
+                    <!-- Estrella de favorito (siempre visible si es favorito, o al pasar el ratón) -->
+                    <Button Command="{Binding ToggleFavoriteCommand}"
+                            HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6"
+                            Width="26" Height="26" Padding="0" CornerRadius="5"
+                            Background="#B012121a"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                            IsVisible="{Binding IsFavorite}"
+                            ToolTip.Tip="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[library.favoriteRemove]}">
+                      <TextBlock Text="★" FontSize="14" Foreground="#FFD43B" />
+                    </Button>
+
+                    <Button Command="{Binding ToggleFavoriteCommand}"
+                            HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6"
+                            Width="26" Height="26" Padding="0" CornerRadius="5"
+                            Background="#B012121a"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                            ToolTip.Tip="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Loc[library.favoriteAdd]}">
+                      <Button.IsVisible>
+                        <MultiBinding Converter="{x:Static BoolConverters.And}">
+                          <Binding Path="!IsFavorite" />
+                          <Binding ElementName="CoverContainer" Path="IsPointerOver" />
+                        </MultiBinding>
+                      </Button.IsVisible>
+                      <TextBlock Text="☆" FontSize="14" Foreground="#ffffff" />
+                    </Button>
+
+                    <!-- Botones de acción en esquina superior derecha (al pasar el ratón) -->
                     <StackPanel Orientation="Horizontal" Spacing="4"
                                 IsVisible="{Binding #CoverContainer.IsPointerOver}"
                                 HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6">
@@ -199,7 +411,7 @@
                 </Border>
 
                 <!-- Info -->
-                <StackPanel Margin="10,8,10,10" Spacing="5">
+                <StackPanel Margin="10,8,10,10" Spacing="4">
                   <TextBlock Text="{Binding Title}"
                              Foreground="{DynamicResource TextPrimaryBrush}"
                              FontSize="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardTitleFontSize}"
@@ -210,8 +422,13 @@
                              Foreground="{DynamicResource AccentLightBrush}"
                              FontSize="11"
                              TextTrimming="CharacterEllipsis" MaxLines="1" />
+                  <TextBlock Text="{Binding TagsSummary}"
+                             IsVisible="{Binding HasTags}"
+                             Foreground="{DynamicResource TextMutedBrush}"
+                             FontSize="10.5"
+                             TextTrimming="CharacterEllipsis" MaxLines="1" />
                   <ProgressBar Value="{Binding ProgressPercent}" Minimum="0" Maximum="100"
-                               MinWidth="0" HorizontalAlignment="Stretch" Margin="4,0"
+                               MinWidth="0" HorizontalAlignment="Stretch" Margin="2,1"
                                Height="4" CornerRadius="2"
                                Foreground="{DynamicResource AccentBrush}"
                                Background="{DynamicResource ProgressBgBrush}" />
@@ -222,14 +439,148 @@
               </StackPanel>
             </Border>
           </DataTemplate>
-        </ItemsControl.ItemTemplate>
+        </ItemsControl.DataTemplates>
       </ItemsControl>
     </ScrollViewer>
 
+    <!-- MODAL: CREAR / RENOMBRAR COLECCIÓN -->
+    <Panel Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding Library.IsCollectionNameDialogOpen}" ZIndex="50">
+      <Border Background="#66000000" PointerPressed="CollectionNameBackdrop_PointerPressed" />
+      <Border Width="400" Padding="20" CornerRadius="12"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+        <StackPanel Spacing="14">
+          <TextBlock Text="{Binding Library.CollectionNameDialogTitle}" FontSize="15" FontWeight="Bold"
+                     Foreground="{DynamicResource AccentLightBrush}" />
+          <TextBox x:Name="CollectionNameTextBox"
+                   Text="{Binding Library.CollectionNameInput}"
+                   Watermark="{Binding Loc[library.collectionNamePlaceholder]}"
+                   KeyDown="CollectionNameTextBox_KeyDown" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Classes="secondary-btn" Command="{Binding Library.CancelCollectionNameCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+            <Button Classes="primary-btn" Command="{Binding Library.ConfirmCollectionNameCommand}"
+                    Content="{Binding Loc[common.save]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Panel>
+
+    <!-- MODAL: ELIMINAR COLECCIÓN -->
+    <Panel Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding Library.IsDeleteCollectionDialogOpen}" ZIndex="50">
+      <Border Background="#66000000" PointerPressed="DeleteCollectionBackdrop_PointerPressed" />
+      <Border Width="420" Padding="20" CornerRadius="12"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+        <StackPanel Spacing="16">
+          <TextBlock Text="{Binding Library.DeleteCollectionPrompt}" FontSize="14" TextWrapping="Wrap"
+                     Foreground="{DynamicResource TextPrimaryBrush}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Classes="secondary-btn" Command="{Binding Library.CancelDeleteCollectionCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+            <Button Classes="primary-btn" Command="{Binding Library.ConfirmDeleteCollectionCommand}"
+                    Content="{Binding Loc[library.deleteCollection]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Panel>
+
+    <!-- MODAL: GESTIONAR ETIQUETAS -->
+    <Panel Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding Library.IsTagsDialogOpen}" ZIndex="50">
+      <Border Background="#66000000" PointerPressed="TagsBackdrop_PointerPressed" />
+      <Border Width="420" MaxHeight="500" Padding="20" CornerRadius="12"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+        <Grid RowDefinitions="Auto,Auto,*,Auto">
+          <TextBlock Grid.Row="0" Text="{Binding Library.TagsDialogTitle}" FontSize="15" FontWeight="Bold"
+                     Foreground="{DynamicResource AccentLightBrush}" Margin="0,0,0,10" />
+
+          <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+            <TextBox x:Name="NewTagTextBox" Grid.Column="0"
+                     Text="{Binding Library.NewTagInput}"
+                     Watermark="{Binding Loc[library.tagsPlaceholder]}"
+                     Margin="0,0,8,0"
+                     KeyDown="NewTagTextBox_KeyDown" />
+            <Button Grid.Column="1" Classes="secondary-btn"
+                    Command="{Binding Library.AddNewTagChoiceCommand}"
+                    Content="{Binding Loc[library.tagsAdd]}" />
+          </Grid>
+
+          <ScrollViewer Grid.Row="2" MaxHeight="260" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="6">
+              <TextBlock Text="{Binding Loc[library.tagsNone]}"
+                         IsVisible="{Binding !Library.TagChoices.Count}"
+                         FontSize="12.5" Foreground="{DynamicResource TextMutedBrush}" />
+              <ItemsControl ItemsSource="{Binding Library.TagChoices}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:LibraryTagChoiceViewModel">
+                    <CheckBox IsChecked="{Binding IsChecked}" Content="{Binding Name}" Margin="0,2" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </ScrollViewer>
+
+          <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Classes="secondary-btn" Command="{Binding Library.CancelTagsCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+            <Button Classes="primary-btn" Command="{Binding Library.ConfirmTagsCommand}"
+                    Content="{Binding Loc[common.save]}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </Panel>
+
+    <!-- MODAL: ELEGIR PORTADA DESDE ELEMENTO DE LA COLECCIÓN -->
+    <Panel Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding Library.IsCoverPickerOpen}" ZIndex="50">
+      <Border Background="#66000000" PointerPressed="CoverPickerBackdrop_PointerPressed" />
+      <Border Width="540" MaxHeight="520" Padding="20" CornerRadius="12"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+        <Grid RowDefinitions="Auto,*,Auto">
+          <TextBlock Grid.Row="0" Text="{Binding Loc[library.pickItemCoverTitle]}" FontSize="15" FontWeight="Bold"
+                     Foreground="{DynamicResource AccentLightBrush}" Margin="0,0,0,10" />
+
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding Library.CoverPickerItems}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:LibraryCoverPickerItemViewModel">
+                  <Button Margin="6" Padding="4" Background="Transparent" BorderThickness="1"
+                          BorderBrush="{DynamicResource BorderSubtleBrush}" CornerRadius="8"
+                          Command="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.SelectCoverFromItemCommand}"
+                          CommandParameter="{Binding}" Cursor="Hand">
+                    <StackPanel Width="105" Spacing="4">
+                      <Border Height="140" CornerRadius="5" ClipToBounds="True" Background="#000000">
+                        <Image Source="{Binding CoverImage}" Stretch="UniformToFill" />
+                      </Border>
+                      <TextBlock Text="{Binding Title}" FontSize="11" TextTrimming="CharacterEllipsis" MaxLines="1" />
+                    </StackPanel>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+
+          <Button Grid.Row="2" Classes="secondary-btn" HorizontalAlignment="Right"
+                  Command="{Binding Library.CancelCoverPickerCommand}"
+                  Content="{Binding Loc[common.cancel]}" />
+        </Grid>
+      </Border>
+    </Panel>
+
     <!-- FICHA DE METADATOS (ComicInfo.xml / EPUB) -->
-    <Panel Grid.Row="0" Grid.RowSpan="2" IsVisible="{Binding Library.IsMetadataOpen}" ZIndex="46">
+    <Panel Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding Library.IsMetadataOpen}" ZIndex="46">
       <Border Background="#66000000" PointerPressed="MetadataBackdrop_PointerPressed" />
-      <Border Width="440" MaxHeight="520"
+      <Border Width="460" MaxHeight="540"
               HorizontalAlignment="Center"
               VerticalAlignment="Center"
               Padding="20"
@@ -237,13 +588,15 @@
               Background="{DynamicResource BgPanelBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}"
               BorderThickness="1">
-        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-          <StackPanel Spacing="10">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="{Binding Loc[comic.metadata]}" FontWeight="Bold" FontSize="15"
-                         Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
-              <Button Grid.Column="1" Classes="tb-icon" Command="{Binding Library.CloseMetadataCommand}" Content="✕" />
-            </Grid>
+        <Grid RowDefinitions="Auto,*">
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+            <TextBlock Text="{Binding Loc[comic.metadata]}" FontWeight="Bold" FontSize="15"
+                       Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="tb-icon" Command="{Binding Library.CloseMetadataCommand}" Content="✕" />
+          </Grid>
+
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" Padding="0,0,14,0">
+            <StackPanel Spacing="10">
 
             <StackPanel Spacing="6" IsVisible="{Binding Library.SelectedMetadata, Converter={x:Static ObjectConverters.IsNotNull}}">
               <TextBlock Text="{Binding Library.SelectedMetadata.Title}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"
@@ -281,8 +634,9 @@
                          Foreground="{DynamicResource TextPrimaryBrush}"
                          IsVisible="{Binding Library.SelectedMetadata.Summary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             </StackPanel>
-          </StackPanel>
-        </ScrollViewer>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
       </Border>
     </Panel>
   </Grid>

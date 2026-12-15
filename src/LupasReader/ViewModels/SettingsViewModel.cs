@@ -6,6 +6,7 @@ using LupasReader.Data;
 using LupasReader.Models;
 using LupasReader.Services;
 using LupasReader.Services.Epub;
+using LupasReader.Services.Ocr;
 
 namespace LupasReader.ViewModels;
 
@@ -33,6 +34,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private readonly LogService _logService;
     private readonly LocalizationService _loc;
     private readonly AppSettings _settings;
+    private readonly DictionaryService? _dictionaryService;
+    private readonly HybridOcrService? _ocrService;
 
     private ReaderViewModel? _activeReader;
     private bool _suppressSave;
@@ -145,7 +148,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public bool IsInterfaceTabSelected => SelectedTabIndex == 4;
     public bool IsSystemTabSelected => SelectedTabIndex == 5;
     public bool IsExplorerTabSelected => SelectedTabIndex == 6;
-    public bool IsSimpleTabSelected => IsAppearanceTabSelected || IsInterfaceTabSelected || IsSystemTabSelected || IsExplorerTabSelected;
+    public bool IsPluginsTabSelected => SelectedTabIndex == 7;
+    public bool IsSimpleTabSelected => IsAppearanceTabSelected || IsInterfaceTabSelected || IsSystemTabSelected || IsExplorerTabSelected || IsPluginsTabSelected;
 
     [ObservableProperty] private int _explorerDriveBehaviorIndex; // 0=Ir a raíz, 1=Recordar carpeta
     public bool IsEpubCustomTheme => EpubThemeIndex == 3;
@@ -168,6 +172,37 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public event Action? ShowThumbFoldersChanged;
     public event Action? ThumbLayoutChanged;
     public event Action? ReaderSettingsChanged;
+    public event Action? PluginsChanged;
+
+    // ── Plugins ──
+    [ObservableProperty] private string _externalFontsPath = "";
+    [ObservableProperty] private string _externalFontsCountText = "";
+
+    [ObservableProperty] private bool _isFfmpegAvailable;
+    [ObservableProperty] private string _ffmpegStatusText = "";
+    [ObservableProperty] private string _ffmpegExternalPath = "";
+    [ObservableProperty] private bool _isDownloadingFfmpeg;
+    [ObservableProperty] private string _ffmpegDownloadStatus = "";
+    public bool CanDownloadFfmpeg => OperatingSystem.IsWindows() && !IsDownloadingFfmpeg;
+
+    [ObservableProperty] private string _dictionariesPath = "";
+    [ObservableProperty] private string _dictionariesCountText = "";
+    [ObservableProperty] private bool _isDownloadingDictionaries;
+    [ObservableProperty] private string _dictionariesDownloadStatus = "";
+
+    [ObservableProperty] private string _voicesPath = "";
+    [ObservableProperty] private string _voicesCountText = "";
+    [ObservableProperty] private bool _isDownloadingVoices;
+    [ObservableProperty] private string _voicesDownloadStatus = "";
+
+    [ObservableProperty] private string _ocrModelsPath = "";
+    [ObservableProperty] private string _ocrModelsCountText = "";
+    [ObservableProperty] private bool _hasOcrModels;
+    [ObservableProperty] private bool _isDownloadingOcrModels;
+    [ObservableProperty] private string _ocrDownloadStatus = "";
+    [ObservableProperty] private int _ocrEngineIndex;
+    public ObservableCollection<OcrEngineOption> OcrEngines { get; } = [];
+    public bool HasOcrEngineChoice => OcrEngines.Count > 1;
 
     public SettingsViewModel(
         SettingsRepository settingsRepo,
@@ -177,7 +212,9 @@ public sealed partial class SettingsViewModel : ViewModelBase
         ExplorerRepository explorerRepo,
         LogService logService,
         LocalizationService loc,
-        AppSettings settings)
+        AppSettings settings,
+        DictionaryService? dictionaryService = null,
+        HybridOcrService? ocrService = null)
     {
         _settingsRepo = settingsRepo;
         _libraryRepo = libraryRepo;
@@ -187,6 +224,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
         _logService = logService;
         _loc = loc;
         _settings = settings;
+        _dictionaryService = dictionaryService;
+        _ocrService = ocrService;
 
         foreach (var f in EpubFontService.LoadFonts())
             EpubFonts.Add(f);
@@ -335,6 +374,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsInterfaceTabSelected));
         OnPropertyChanged(nameof(IsSystemTabSelected));
         OnPropertyChanged(nameof(IsExplorerTabSelected));
+        OnPropertyChanged(nameof(IsPluginsTabSelected));
         OnPropertyChanged(nameof(IsSimpleTabSelected));
         OnPropertyChanged(nameof(IsComicReaderBgCustom));
     }
@@ -345,9 +385,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
         IsOpen = !IsOpen;
         if (IsOpen)
         {
+            LoadFromAppSettings();
             SelectedTabIndex = 1;
             NotifyTabSelectionChanged();
             RefreshDatabaseSize();
+            RefreshPluginsInfo();
             DatabaseStatusMessage = "";
         }
     }
@@ -386,7 +428,9 @@ public sealed partial class SettingsViewModel : ViewModelBase
     {
         if (int.TryParse(tabIdx, out int idx))
         {
-            SelectedTabIndex = Math.Clamp(idx, 1, 6);
+            SelectedTabIndex = Math.Clamp(idx, 1, 7);
+            if (SelectedTabIndex == 7)
+                RefreshPluginsInfo();
             NotifyTabSelectionChanged();
         }
     }
@@ -1016,4 +1060,248 @@ public sealed partial class SettingsViewModel : ViewModelBase
         };
         return Color.TryParse(hex, out var c) ? c : Color.Parse("#0d0d16");
     }
+
+    // ── Plugins ──
+    partial void OnIsDownloadingFfmpegChanged(bool value) => OnPropertyChanged(nameof(CanDownloadFfmpeg));
+
+    partial void OnOcrEngineIndexChanged(int value)
+    {
+        if (_suppressSave || value < 0 || value >= OcrEngines.Count) return;
+        string id = OcrEngines[value].Id;
+        _settings.OcrEngine = id;
+        _settingsRepo.Set(nameof(AppSettings.OcrEngine), id);
+        if (_ocrService is not null)
+            _ocrService.ActiveEngine = id;
+        PluginsChanged?.Invoke();
+    }
+
+    public void RefreshPluginsInfo()
+    {
+        // 1. Fuentes Externas
+        string exeFonts = Path.Combine(AppContext.BaseDirectory, "fonts");
+        ExternalFontsPath = exeFonts;
+        int fontCount = 0;
+        if (Directory.Exists(exeFonts))
+        {
+            try
+            {
+                fontCount = Directory.EnumerateFiles(exeFonts, "*.*", SearchOption.AllDirectories)
+                    .Count(f => f.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) ||
+                                f.EndsWith(".otf", StringComparison.OrdinalIgnoreCase));
+            }
+            catch { }
+        }
+        ExternalFontsCountText = _loc.Translate("plugins.fontsCount", ("count", fontCount));
+
+        // 2. FFmpeg (Exportar MP3)
+        string? ffPath = FfmpegHelper.FindFfmpegPath();
+        IsFfmpegAvailable = !string.IsNullOrEmpty(ffPath);
+        string binName = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
+        FfmpegExternalPath = Path.Combine(FfmpegHelper.ToolsDirectory, binName);
+        FfmpegStatusText = IsFfmpegAvailable
+            ? _loc["plugins.ffmpegAvailable"]
+            : _loc["plugins.ffmpegMissing"];
+
+        // 3. Diccionarios
+        DictionariesPath = DictionaryService.GetPreferredDictionariesFolder();
+        _dictionaryService?.RefreshDictionaries();
+        int dictCount = _dictionaryService?.DictionaryCount ?? 0;
+        DictionariesCountText = _loc.Translate("plugins.dictsCount", ("count", dictCount));
+
+        // 4. Voces
+        VoicesPath = PiperVoiceDiscovery.GetPreferredVoicesFolder();
+        int voiceCount = PiperVoiceDiscovery.DiscoverVoices().Count;
+        VoicesCountText = _loc.Translate("plugins.voicesCount", ("count", voiceCount));
+
+        // 5. OCR
+        OcrModelsPath = Directory.Exists(OcrModelDiscovery.ExecutableOcrRoot)
+            ? OcrModelDiscovery.ExecutableOcrRoot
+            : OcrModelDiscovery.UserDataOcrRoot;
+        _ocrService?.RefreshOnnxModels();
+        var inv = _ocrService?.OnnxEngine.GetInventory() ?? OcrModelDiscovery.DiscoverModels();
+        HasOcrModels = inv.IsReady;
+        OcrModelsCountText = _loc.Translate("plugins.ocrModelsCount",
+            ("det", string.IsNullOrEmpty(inv.DetModelPath) ? 0 : 1),
+            ("rec", inv.RecModels.Count));
+
+        bool prev = _suppressSave;
+        _suppressSave = true;
+        try
+        {
+            OcrEngines.Clear();
+            if (_ocrService is not null)
+            {
+                _ocrService.ActiveEngine = _settings.OcrEngine;
+                foreach (var eng in _ocrService.GetAvailableEngines(_loc["ocr.engineWindows"], _loc["ocr.engineOnnx"]))
+                    OcrEngines.Add(eng);
+                int idx = OcrEngines.ToList().FindIndex(e =>
+                    string.Equals(e.Id, _ocrService.ActiveEngine, StringComparison.OrdinalIgnoreCase));
+                OcrEngineIndex = idx >= 0 ? idx : 0;
+            }
+            OnPropertyChanged(nameof(HasOcrEngineChoice));
+        }
+        finally
+        {
+            _suppressSave = prev;
+        }
+    }
+
+    [RelayCommand]
+    private void RefreshExternalFonts()
+    {
+        EpubFonts.Clear();
+        foreach (var f in EpubFontService.LoadFonts())
+            EpubFonts.Add(f);
+        RefreshPluginsInfo();
+        PluginsChanged?.Invoke();
+    }
+
+    [RelayCommand]
+    private void OpenExternalFontsFolder() => PlatformService.OpenFolder(ExternalFontsPath);
+
+    [RelayCommand]
+    private async Task DownloadFfmpegAsync()
+    {
+        if (IsDownloadingFfmpeg || !OperatingSystem.IsWindows()) return;
+        IsDownloadingFfmpeg = true;
+        FfmpegDownloadStatus = _loc["plugins.downloading"];
+        try
+        {
+            var progress = new Progress<string>(msg => FfmpegDownloadStatus = msg);
+            var path = await PluginDownloadService.DownloadFfmpegAsync(progress, CancellationToken.None);
+            FfmpegDownloadStatus = !string.IsNullOrEmpty(path)
+                ? _loc["plugins.downloadDone"]
+                : _loc["plugins.downloadFailed"];
+            RefreshPluginsInfo();
+        }
+        catch (Exception ex)
+        {
+            FfmpegDownloadStatus = ex.Message;
+        }
+        finally
+        {
+            IsDownloadingFfmpeg = false;
+        }
+    }
+
+    [RelayCommand]
+    private void OpenFfmpegFolder() => PlatformService.OpenFolder(FfmpegHelper.ToolsDirectory);
+
+    [RelayCommand]
+    private void OpenFfmpegDownloadUrl() => PlatformService.OpenUrl("https://www.gyan.dev/ffmpeg/builds/");
+
+    [RelayCommand]
+    private async Task DownloadAllDictionariesAsync()
+        => await DownloadDictionariesCoreAsync(PluginDownloadService.AllDictionaryIds);
+
+    [RelayCommand]
+    private async Task DownloadFreeDictAsync()
+        => await DownloadDictionariesCoreAsync(["eng-spa", "spa-eng"]);
+
+    [RelayCommand]
+    private async Task DownloadWikDictAsync()
+        => await DownloadDictionariesCoreAsync(["wikdict-en-es", "wikdict-es-en"]);
+
+    private async Task DownloadDictionariesCoreAsync(IEnumerable<string> ids)
+    {
+        if (IsDownloadingDictionaries) return;
+        IsDownloadingDictionaries = true;
+        DictionariesDownloadStatus = _loc["plugins.downloading"];
+        try
+        {
+            var progress = new Progress<string>(msg => DictionariesDownloadStatus = msg);
+            int count = await PluginDownloadService.DownloadDictionariesAsync(ids, DictionariesPath, progress, CancellationToken.None);
+            DictionariesDownloadStatus = _loc.Translate("plugins.dictsDownloaded", ("count", count));
+            RefreshPluginsInfo();
+            PluginsChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            DictionariesDownloadStatus = ex.Message;
+        }
+        finally
+        {
+            IsDownloadingDictionaries = false;
+        }
+    }
+
+    [RelayCommand]
+    private void OpenDictionariesFolder() => PlatformService.OpenFolder(DictionariesPath);
+
+    [RelayCommand]
+    private void OpenFreeDictUrl() => PlatformService.OpenUrl("https://freedict.org/downloads/");
+
+    [RelayCommand]
+    private void OpenWikDictUrl() => PlatformService.OpenUrl("https://download.wikdict.com/dictionaries/stardict/");
+
+    [RelayCommand]
+    private void OpenWiktionaryUrl() => PlatformService.OpenUrl("https://github.com/xxyzz/wiktionary_stardict/releases");
+
+    [RelayCommand]
+    private async Task DownloadSpanishVoiceAsync() => await DownloadVoiceCoreAsync("es_ES-davefx-medium");
+
+    [RelayCommand]
+    private async Task DownloadEnglishVoiceAsync() => await DownloadVoiceCoreAsync("en_US-ljspeech-medium");
+
+    private async Task DownloadVoiceCoreAsync(string voiceId)
+    {
+        if (IsDownloadingVoices) return;
+        IsDownloadingVoices = true;
+        VoicesDownloadStatus = _loc["plugins.downloading"];
+        try
+        {
+            var progress = new Progress<string>(msg => VoicesDownloadStatus = msg);
+            await PluginDownloadService.DownloadPiperVoiceAsync(voiceId, VoicesPath, ensureEspeak: true, progress, CancellationToken.None);
+            VoicesDownloadStatus = _loc["plugins.downloadDone"];
+            RefreshPluginsInfo();
+            PluginsChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            VoicesDownloadStatus = ex.Message;
+        }
+        finally
+        {
+            IsDownloadingVoices = false;
+        }
+    }
+
+    [RelayCommand]
+    private void OpenVoicesFolder() => PlatformService.OpenFolder(VoicesPath);
+
+    [RelayCommand]
+    private void OpenVoicesCatalogUrl() => PlatformService.OpenUrl("https://huggingface.co/rhasspy/piper-voices/tree/main");
+
+    [RelayCommand]
+    private async Task DownloadOcrModelsAsync()
+    {
+        if (IsDownloadingOcrModels) return;
+        IsDownloadingOcrModels = true;
+        OcrDownloadStatus = _loc["plugins.downloading"];
+        try
+        {
+            var progress = new Progress<string>(msg => OcrDownloadStatus = msg);
+            await PluginDownloadService.DownloadOcrModelsAsync(OcrModelsPath, progress, CancellationToken.None);
+            OcrDownloadStatus = _loc["plugins.downloadDone"];
+            RefreshPluginsInfo();
+            PluginsChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            OcrDownloadStatus = ex.Message;
+        }
+        finally
+        {
+            IsDownloadingOcrModels = false;
+        }
+    }
+
+    [RelayCommand]
+    private void OpenOcrModelsFolder() => PlatformService.OpenFolder(OcrModelsPath);
+
+    [RelayCommand]
+    private void OpenOcrRapidUrl() => PlatformService.OpenUrl("https://huggingface.co/SWHL/RapidOCR/tree/main");
+
+    [RelayCommand]
+    private void OpenOcrSpanishUrl() => PlatformService.OpenUrl("https://huggingface.co/alfonsodlg/rapidocr-spanish/tree/main");
 }

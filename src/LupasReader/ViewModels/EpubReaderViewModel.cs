@@ -32,6 +32,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     private readonly ITtsService? _tts;
     private readonly DictionaryService? _dictionary;
     private readonly AppSettings _settings;
+    private readonly EbookReaderSettings _ebookSettings;
     private readonly LocalizationService _loc;
     private readonly Action _onSessionChanged;
 
@@ -41,8 +42,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     private IReadOnlyList<IReadOnlyList<EpubContentBlock>> _paginatedPages = [[]];
     private double _viewportWidth = 820;
     private double _viewportHeight = 680;
+    private bool _hasMeasuredViewport;
     private bool _disposed;
     private bool _suppressOptionSave;
+    private bool _isUpdatingColumnLimit;
 
     public EpubBook Book => _book;
     public LocalizationService Loc => _loc;
@@ -175,7 +178,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public bool IsScrollMode => ReadingMode == EpubReadingMode.Scroll;
     public bool IsPaginatedMode => ReadingMode == EpubReadingMode.Paginated;
     public bool IsCustomTheme => ThemeIndex == 3;
-    public bool ShowBars => !IsFullscreen && !BarsHidden;
+    public bool ShowBars => !IsFullscreen;
 
     public IReadOnlyList<EpubContentBlock> VisibleBlocks { get; private set; } = [];
     public Func<IReadOnlyList<EpubContentBlock>, double>? PageHeightMeasurer { get; set; }
@@ -196,7 +199,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         Action onSessionChanged,
         EbookAnnotationRepository? annotationRepo = null,
         ITtsService? ttsService = null,
-        DictionaryService? dictionaryService = null)
+        DictionaryService? dictionaryService = null,
+        EbookReaderSettings? ebookSettings = null)
     {
         _book = book;
         _libraryRepo = libraryRepo;
@@ -205,6 +209,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         _tts = ttsService;
         _dictionary = dictionaryService;
         _settings = settings;
+        _ebookSettings = ebookSettings ?? EbookReaderSettings.FromDefaults(settings);
         _loc = loc;
         _onSessionChanged = onSessionChanged;
 
@@ -246,23 +251,28 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             int aIdx = TtsAudioOutputs.ToList().FindIndex(a => string.Equals(a.Id, _settings.TtsAudioOutputId, StringComparison.OrdinalIgnoreCase));
             TtsAudioOutputIndex = aIdx >= 0 ? aIdx : 0;
         }
-        ReadingMode = _settings.EpubReadingMode;
+        ReadingMode = _ebookSettings.ReadingMode;
         ReadingModeIndex = (int)ReadingMode;
-        ThemeIndex = (int)_settings.EpubTheme;
-        FontChoiceIndex = EpubFontService.FindFontIndex(_settings.EpubFontKey, AvailableFonts, _settings.EpubFontFamily);
-        JustifyText = _settings.EpubJustify;
-        CustomBgColor = Color.TryParse(_settings.EpubCustomBg, out var cbg) ? cbg : Color.Parse("#FAF9F5");
-        CustomFgColor = Color.TryParse(_settings.EpubCustomFg, out var cfg) ? cfg : Color.Parse("#1F1F24");
-        FontSize = Math.Clamp(_settings.EpubFontSize, 12, 36);
-        LineHeight = Math.Clamp(_settings.EpubLineHeight, 1.2, 2.4);
-        MaxReadingWidth = Math.Clamp(_settings.EpubMaxWidth, 480, 4000);
-        MarginTop = Math.Clamp(_settings.EpubMarginTop, 0, 140);
-        MarginBottom = Math.Clamp(_settings.EpubMarginBottom, 0, 140);
-        MarginLeft = Math.Clamp(_settings.EpubMarginLeft, 0, 180);
-        MarginRight = Math.Clamp(_settings.EpubMarginRight, 0, 180);
-        TocWidth = Math.Clamp(_settings.EpubTocWidth, 160, 1600);
-        ClickToTurnPage = _settings.EpubClickToTurnPage;
-        ShowHighlights = _settings.EpubShowHighlights;
+        ThemeIndex = (int)_ebookSettings.Theme;
+        FontChoiceIndex = EpubFontService.FindFontIndex(_ebookSettings.FontKey, AvailableFonts, _ebookSettings.FontFamily);
+        JustifyText = _ebookSettings.Justify;
+        CustomBgColor = Color.TryParse(_ebookSettings.CustomBg, out var cbg) ? cbg : Color.Parse("#FAF9F5");
+        CustomFgColor = Color.TryParse(_ebookSettings.CustomFg, out var cfg) ? cfg : Color.Parse("#1F1F24");
+        FontSize = Math.Clamp(_ebookSettings.FontSize, 12, 36);
+        LineHeight = Math.Clamp(_ebookSettings.LineHeight, 1.2, 2.4);
+        MaxAvailableColumnWidth = Math.Max(1200, Math.Ceiling(_ebookSettings.MaxWidth));
+        MaxReadingWidth = Math.Clamp(_ebookSettings.MaxWidth, 480, 4000);
+        MarginTop = Math.Clamp(_ebookSettings.MarginTop, 0, 140);
+        MarginBottom = Math.Clamp(_ebookSettings.MarginBottom, 0, 140);
+        MarginLeft = Math.Clamp(_ebookSettings.MarginLeft, 0, 180);
+        MarginRight = Math.Clamp(_ebookSettings.MarginRight, 0, 180);
+        TocWidth = Math.Clamp(_ebookSettings.TocWidth, 160, 1600);
+        IsTocVisible = _ebookSettings.TocVisible;
+        SidePanelTabIndex = Math.Clamp(_ebookSettings.SidePanelTabIndex, 0, 1);
+        OnPropertyChanged(nameof(IsSideTocTab));
+        OnPropertyChanged(nameof(IsSideAnnotationsTab));
+        ClickToTurnPage = _ebookSettings.ClickToTurnPage;
+        ShowHighlights = _ebookSettings.ShowHighlights;
         _suppressOptionSave = false;
 
         ApplyThemeBrushes();
@@ -285,14 +295,15 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public void SetWindowVisualState(bool isFullscreen, bool barsHidden)
     {
         IsFullscreen = isFullscreen;
-        BarsHidden = barsHidden;
+        BarsHidden = false;
         OnPropertyChanged(nameof(ShowBars));
     }
 
     public void UpdateViewportSize(double width, double height)
     {
         if (width <= 0 || height <= 0) return;
-        bool changed = Math.Abs(_viewportWidth - width) > 4 || Math.Abs(_viewportHeight - height) > 4;
+        bool changed = !_hasMeasuredViewport || Math.Abs(_viewportWidth - width) > 4 || Math.Abs(_viewportHeight - height) > 4;
+        _hasMeasuredViewport = true;
         _viewportWidth = width;
         _viewportHeight = height;
         UpdateAvailableColumnWidth();
@@ -312,10 +323,32 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     private void UpdateAvailableColumnWidth()
     {
+        if (!_hasMeasuredViewport)
+        {
+            double initialMax = Math.Max(1200, Math.Ceiling(_ebookSettings.MaxWidth));
+            if (Math.Abs(MaxAvailableColumnWidth - initialMax) > 1)
+                MaxAvailableColumnWidth = initialMax;
+            OnPropertyChanged(nameof(EffectiveColumnWidth));
+            OnPropertyChanged(nameof(ActivePanelWidth));
+            return;
+        }
+
         double scrollbarReserve = IsScrollMode ? 18 : 0;
         double nextMax = Math.Max(480, Math.Floor(_viewportWidth - MarginLeft - MarginRight - scrollbarReserve));
-        if (Math.Abs(MaxAvailableColumnWidth - nextMax) > 1)
-            MaxAvailableColumnWidth = nextMax;
+        _isUpdatingColumnLimit = true;
+        try
+        {
+            if (Math.Abs(MaxAvailableColumnWidth - nextMax) > 1)
+                MaxAvailableColumnWidth = nextMax;
+
+            double desiredWidth = Math.Clamp(_ebookSettings.MaxWidth, 480, Math.Max(480, nextMax));
+            if (Math.Abs(MaxReadingWidth - desiredWidth) > 0.5)
+                MaxReadingWidth = desiredWidth;
+        }
+        finally
+        {
+            _isUpdatingColumnLimit = false;
+        }
         OnPropertyChanged(nameof(EffectiveColumnWidth));
         OnPropertyChanged(nameof(ActivePanelWidth));
     }
@@ -647,11 +680,17 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void ToggleClickToTurnPage() => ClickToTurnPage = !ClickToTurnPage;
 
+    private void SaveBookOptions()
+    {
+        if (_disposed || _suppressOptionSave) return;
+        _libraryRepo.SaveEbookSettings(BookPath, _ebookSettings);
+    }
+
     partial void OnClickToTurnPageChanged(bool value)
     {
         if (_suppressOptionSave) return;
-        _settings.EpubClickToTurnPage = value;
-        _settingsRepo.Set(nameof(AppSettings.EpubClickToTurnPage), value);
+        _ebookSettings.ClickToTurnPage = value;
+        SaveBookOptions();
     }
 
     [RelayCommand]
@@ -661,8 +700,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     {
         if (!_suppressOptionSave)
         {
-            _settings.EpubShowHighlights = value;
-            _settingsRepo.Set(nameof(AppSettings.EpubShowHighlights), value);
+            _ebookSettings.ShowHighlights = value;
+            SaveBookOptions();
         }
         ContentUpdated?.Invoke();
     }
@@ -701,13 +740,14 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         double maxW = _viewportWidth > 0 ? Math.Max(400, _viewportWidth + TocWidth - 200) : 1600;
         double clamped = Math.Clamp(width, 160, maxW);
         TocWidth = clamped;
-        _settings.EpubTocWidth = clamped;
+        _ebookSettings.TocWidth = clamped;
         if (persist)
-            _settingsRepo.Set(nameof(AppSettings.EpubTocWidth), clamped);
+            SaveBookOptions();
     }
 
     partial void OnReadingModeIndexChanged(int value)
     {
+        if (value < 0 || value > 1) return;
         var mode = value == 1 ? EpubReadingMode.Paginated : EpubReadingMode.Scroll;
         ReadingMode = mode;
         OnPropertyChanged(nameof(IsScrollMode));
@@ -716,8 +756,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
         if (!_suppressOptionSave)
         {
-            _settings.EpubReadingMode = mode;
-            _settingsRepo.Set(nameof(AppSettings.EpubReadingMode), mode);
+            _ebookSettings.ReadingMode = mode;
+            SaveBookOptions();
         }
 
         if (IsPaginatedMode)
@@ -733,12 +773,13 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     partial void OnThemeIndexChanged(int value)
     {
+        if (value < 0 || value > 3) return;
         var theme = (EpubTheme)Math.Clamp(value, 0, 3);
         OnPropertyChanged(nameof(IsCustomTheme));
         if (!_suppressOptionSave)
         {
-            _settings.EpubTheme = theme;
-            _settingsRepo.Set(nameof(AppSettings.EpubTheme), theme);
+            _ebookSettings.Theme = theme;
+            SaveBookOptions();
         }
         ApplyThemeBrushes();
         ContentUpdated?.Invoke();
@@ -750,8 +791,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         var choice = AvailableFonts[value];
         if (!_suppressOptionSave)
         {
-            _settings.EpubFontKey = choice.Key;
-            _settingsRepo.Set(nameof(AppSettings.EpubFontKey), choice.Key);
+            _ebookSettings.FontKey = choice.Key;
+            SaveBookOptions();
         }
         ApplyFontFamily();
         if (IsPaginatedMode) RebuildPagination(keepRatio: true);
@@ -762,8 +803,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     {
         if (!_suppressOptionSave)
         {
-            _settings.EpubJustify = value;
-            _settingsRepo.Set(nameof(AppSettings.EpubJustify), value);
+            _ebookSettings.Justify = value;
+            SaveBookOptions();
         }
         if (IsPaginatedMode) RebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
@@ -774,8 +815,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         string hex = $"#{value.R:X2}{value.G:X2}{value.B:X2}";
         if (!_suppressOptionSave)
         {
-            _settings.EpubCustomBg = hex;
-            _settingsRepo.Set(nameof(AppSettings.EpubCustomBg), hex);
+            _ebookSettings.CustomBg = hex;
+            SaveBookOptions();
         }
         if (ThemeIndex == 3)
         {
@@ -789,8 +830,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         string hex = $"#{value.R:X2}{value.G:X2}{value.B:X2}";
         if (!_suppressOptionSave)
         {
-            _settings.EpubCustomFg = hex;
-            _settingsRepo.Set(nameof(AppSettings.EpubCustomFg), hex);
+            _ebookSettings.CustomFg = hex;
+            SaveBookOptions();
         }
         if (ThemeIndex == 3)
         {
@@ -804,8 +845,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         double clamped = Math.Round(Math.Clamp(value, 12, 36), 0);
         if (!_suppressOptionSave)
         {
-            _settings.EpubFontSize = clamped;
-            _settingsRepo.Set(nameof(AppSettings.EpubFontSize), clamped);
+            _ebookSettings.FontSize = clamped;
+            SaveBookOptions();
         }
         if (IsPaginatedMode) RebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
@@ -816,21 +857,43 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         double clamped = Math.Round(Math.Clamp(value, 1.2, 2.4), 2);
         if (!_suppressOptionSave)
         {
-            _settings.EpubLineHeight = clamped;
-            _settingsRepo.Set(nameof(AppSettings.EpubLineHeight), clamped);
+            _ebookSettings.LineHeight = clamped;
+            SaveBookOptions();
         }
         if (IsPaginatedMode) RebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
+    }
+
+    partial void OnIsTocVisibleChanged(bool value)
+    {
+        if (!_suppressOptionSave)
+        {
+            _ebookSettings.TocVisible = value;
+            SaveBookOptions();
+        }
+    }
+
+    partial void OnSidePanelTabIndexChanged(int value)
+    {
+        int clamped = Math.Clamp(value, 0, 1);
+        OnPropertyChanged(nameof(IsSideTocTab));
+        OnPropertyChanged(nameof(IsSideAnnotationsTab));
+        if (!_suppressOptionSave)
+        {
+            _ebookSettings.SidePanelTabIndex = clamped;
+            SaveBookOptions();
+        }
     }
 
     partial void OnMaxReadingWidthChanged(double value)
     {
         double clamped = Math.Round(Math.Clamp(value, 480, 4000), 0);
         OnPropertyChanged(nameof(EffectiveColumnWidth));
-        if (!_suppressOptionSave)
+        OnPropertyChanged(nameof(ActivePanelWidth));
+        if (!_suppressOptionSave && !_isUpdatingColumnLimit)
         {
-            _settings.EpubMaxWidth = clamped;
-            _settingsRepo.Set(nameof(AppSettings.EpubMaxWidth), clamped);
+            _ebookSettings.MaxWidth = clamped;
+            SaveBookOptions();
         }
         if (IsPaginatedMode) RebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
@@ -843,8 +906,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         NotifyLayoutMetricsChanged();
         if (!_suppressOptionSave)
         {
-            _settings.EpubMarginTop = clamped;
-            _settingsRepo.Set(nameof(AppSettings.EpubMarginTop), clamped);
+            _ebookSettings.MarginTop = clamped;
+            SaveBookOptions();
         }
         if (IsPaginatedMode) RebuildPagination(keepRatio: true);
     }
@@ -856,8 +919,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         NotifyLayoutMetricsChanged();
         if (!_suppressOptionSave)
         {
-            _settings.EpubMarginBottom = clamped;
-            _settingsRepo.Set(nameof(AppSettings.EpubMarginBottom), clamped);
+            _ebookSettings.MarginBottom = clamped;
+            SaveBookOptions();
         }
         if (IsPaginatedMode) RebuildPagination(keepRatio: true);
     }
@@ -870,8 +933,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         NotifyLayoutMetricsChanged();
         if (!_suppressOptionSave)
         {
-            _settings.EpubMarginLeft = clamped;
-            _settingsRepo.Set(nameof(AppSettings.EpubMarginLeft), clamped);
+            _ebookSettings.MarginLeft = clamped;
+            SaveBookOptions();
         }
         if (IsPaginatedMode) RebuildPagination(keepRatio: true);
     }
@@ -884,8 +947,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         NotifyLayoutMetricsChanged();
         if (!_suppressOptionSave)
         {
-            _settings.EpubMarginRight = clamped;
-            _settingsRepo.Set(nameof(AppSettings.EpubMarginRight), clamped);
+            _ebookSettings.MarginRight = clamped;
+            SaveBookOptions();
         }
         if (IsPaginatedMode) RebuildPagination(keepRatio: true);
     }
@@ -932,7 +995,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         if (FontChoiceIndex >= 0 && FontChoiceIndex < AvailableFonts.Count)
             ReaderFontFamily = AvailableFonts[FontChoiceIndex].FontFamily;
         else
-            ReaderFontFamily = EpubFontService.ResolveFontFamily(_settings.EpubFontKey, AvailableFonts, _settings.EpubFontFamily);
+            ReaderFontFamily = EpubFontService.ResolveFontFamily(_ebookSettings.FontKey, AvailableFonts, _ebookSettings.FontFamily);
     }
 
     public void ShowHud(string message, bool force = false)

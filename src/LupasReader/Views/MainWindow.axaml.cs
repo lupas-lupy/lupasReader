@@ -496,6 +496,21 @@ public partial class MainWindow : Window
             RootPanel.Margin = OffScreenMargin;
     }
 
+    protected override void OnTextInput(TextInputEventArgs e)
+    {
+        base.OnTextInput(e);
+        if (e.Handled || _vm is null) return;
+        if (FocusManager?.GetFocusedElement() is TextBox) return;
+
+        if (_vm.IsExplorerActive &&
+            !_vm.SettingsVm.IsOpen && !_vm.HelpVm.IsOpen &&
+            this.FindDescendantOfType<ExplorerView>() is { } explorerView &&
+            explorerView.HandleExplorerTextInput(e))
+        {
+            e.Handled = true;
+        }
+    }
+
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
@@ -712,6 +727,20 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_vm.IsReaderActive && _vm.ActiveTab?.Reader is { IsOcrResultOpen: true } rOcr)
+        {
+            if (e.Key == Key.Escape)
+            {
+                rOcr.CloseOcrResult();
+                e.Handled = true;
+                return;
+            }
+            if (FocusManager?.GetFocusedElement() is TextBox)
+                return;
+            e.Handled = true;
+            return;
+        }
+
         if (_vm.IsReaderActive && _vm.ActiveTab?.Reader is { IsBookmarkDialogOpen: true } rBm)
         {
             if (e.Key == Key.Escape)
@@ -784,12 +813,12 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 break;
 
-            case Key.S:
+            case Key.S when !_vm.IsExplorerActive || _vm.SettingsVm.IsOpen || _vm.HelpVm.IsOpen:
                 _vm.SettingsVm.Toggle();
                 e.Handled = true;
                 break;
 
-            case Key.L when !e.KeyModifiers.HasFlag(KeyModifiers.Control) && !e.KeyModifiers.HasFlag(KeyModifiers.Alt):
+            case Key.L when !_vm.IsExplorerActive && !e.KeyModifiers.HasFlag(KeyModifiers.Control) && !e.KeyModifiers.HasFlag(KeyModifiers.Alt):
                 _vm.OpenExplorerTab();
                 e.Handled = true;
                 break;
@@ -808,6 +837,15 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (!e.Handled && !_vm.IsAnyReaderActive &&
+            !_vm.SettingsVm.IsOpen && !_vm.HelpVm.IsOpen &&
+            this.FindDescendantOfType<LibraryView>() is { } libraryView &&
+            libraryView.HandleLibraryKeyDown(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (e.Handled) return;
 
         switch (e.Key)
@@ -817,6 +855,10 @@ public partial class MainWindow : Window
                 if (this.FindDescendantOfType<ReaderView>() is { } rv && rv.TryCancelProgressScrub())
                 {
                 }
+                else if (reader is not null && reader.IsOcrSelectionActive)
+                {
+                    reader.CancelOcrSelection();
+                }
                 else if (reader is not null && reader.MagnifierActive)
                 {
                     reader.MagnifierActive = false;
@@ -824,6 +866,7 @@ public partial class MainWindow : Window
                 else if (_vm.HelpVm.IsOpen) _vm.HelpVm.Close();
                 else if (_vm.SettingsVm.IsOpen) _vm.SettingsVm.Close();
                 else if (reader is not null && reader.IsMetadataOpen) reader.CloseMetadata();
+                else if (reader is not null && reader.IsGuidedViewOptionsOpen) reader.IsGuidedViewOptionsOpen = false;
                 else if (reader is not null && reader.IsEffectsOpen) reader.CloseEffects();
                 else if (reader is not null && reader.ThumbsVisible) reader.ToggleThumbs();
                 else if (epub is not null && epub.IsSearchOpen) epub.CloseSearch();
@@ -1056,6 +1099,22 @@ public partial class MainWindow : Window
                 if (reader is not null && !reader.MagnifierActive)
                 {
                     reader.MagnifierActive = true;
+                    e.Handled = true;
+                }
+                break;
+
+            case Key.C when !e.KeyModifiers.HasFlag(KeyModifiers.Control) && !e.KeyModifiers.HasFlag(KeyModifiers.Alt):
+                if (reader is not null)
+                {
+                    reader.ToggleOcrSelection();
+                    e.Handled = true;
+                }
+                break;
+
+            case Key.G when !e.KeyModifiers.HasFlag(KeyModifiers.Control) && !e.KeyModifiers.HasFlag(KeyModifiers.Alt):
+                if (reader is not null)
+                {
+                    reader.ToggleGuidedView();
                     e.Handled = true;
                 }
                 break;

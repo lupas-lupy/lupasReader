@@ -284,6 +284,15 @@ public sealed partial class EpubBook : IDisposable
         return EpubHtmlParser.Parse(ReadChapterHtml(chapterIndex), Chapters[chapterIndex].Href);
     }
 
+    public byte[]? GetOrRenderCoverBytes()
+    {
+        if (CoverBytes is { Length: > 0 })
+            return CoverBytes;
+        if (IsComicLike)
+            return null;
+        return EpubCoverRenderer.RenderFirstPageCover(this);
+    }
+
     public string ReadChapterHtml(int chapterIndex)
     {
         if (chapterIndex < 0 || chapterIndex >= Chapters.Count)

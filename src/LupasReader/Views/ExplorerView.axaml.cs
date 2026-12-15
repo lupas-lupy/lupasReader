@@ -100,6 +100,14 @@ public partial class ExplorerView : UserControl
                 BookmarkCommentBox.SelectAll();
             }, DispatcherPriority.Input);
         }
+        else if (e.PropertyName == nameof(ExplorerViewModel.IsNewCollectionDialogOpen) && _vm is { IsNewCollectionDialogOpen: true })
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                NewCollectionNameBox.Focus();
+                NewCollectionNameBox.SelectAll();
+            }, DispatcherPriority.Input);
+        }
         else if (e.PropertyName == nameof(ExplorerViewModel.IsSidebarOpen))
         {
             ApplySidebarLayout();
@@ -209,6 +217,173 @@ public partial class ExplorerView : UserControl
         }
     }
 
+    private void FolderItem_ContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (sender is Control { DataContext: ExplorerFolderItemViewModel folder } ctrl)
+        {
+            if (folder.IsParentEntry)
+            {
+                e.Handled = true;
+                return;
+            }
+            _vm.SelectFolder(folder);
+            BuildFolderContextMenu(_vm, folder).Open(ctrl);
+            e.Handled = true;
+        }
+    }
+
+    private static ContextMenu BuildFolderContextMenu(ExplorerViewModel vm, ExplorerFolderItemViewModel folder)
+    {
+        var loc = vm.Loc;
+        var items = new List<object>();
+
+        var openItem = new MenuItem { Header = loc["explorer.ctxOpen"] };
+        openItem.Click += (_, _) => vm.OpenFolderCommand.Execute(folder);
+        items.Add(openItem);
+
+        items.Add(new Separator());
+
+        var bookmarkItem = new MenuItem { Header = loc["explorer.ctxBookmarkFolder"] };
+        bookmarkItem.Click += (_, _) => vm.BookmarkFolderCommand.Execute(folder);
+        items.Add(bookmarkItem);
+
+        items.Add(new Separator());
+
+        var addToLibraryItem = new MenuItem { Header = loc["explorer.ctxAddToLibrary"] };
+        addToLibraryItem.Click += (_, _) => _ = vm.AddFolderToLibraryAsync(folder, null);
+        items.Add(addToLibraryItem);
+
+        items.Add(new MenuItem
+        {
+            Header = loc["explorer.ctxAddFolderToCollection"],
+            ItemsSource = BuildCollectionSubItems(vm, cid =>
+            {
+                if (cid is null) vm.BeginAddFolderToNewCollection(folder);
+                else _ = vm.AddFolderToLibraryAsync(folder, cid.Value);
+            })
+        });
+
+        var batchItem = new MenuItem
+        {
+            Header = loc["explorer.ctxBatchExport"],
+            IsEnabled = !vm.IsBatchExportBusy
+        };
+        batchItem.Click += (_, _) => vm.SendFolderToBatchExportCommand.Execute(folder);
+        items.Add(batchItem);
+
+        items.Add(new Separator());
+
+        var showOsItem = new MenuItem { Header = loc["library.showInFolder"] };
+        showOsItem.Click += (_, _) => vm.ShowFolderInOsCommand.Execute(folder);
+        items.Add(showOsItem);
+
+        var copyPathItem = new MenuItem { Header = loc["explorer.ctxCopyPath"] };
+        copyPathItem.Click += (_, _) => vm.CopyFolderPathCommand.Execute(folder);
+        items.Add(copyPathItem);
+
+        return new ContextMenu { ItemsSource = items };
+    }
+
+    private void FileItem_ContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (sender is Control { DataContext: ExplorerFileItemViewModel file } ctrl)
+        {
+            if (!file.IsSelected)
+                _vm.SelectFile(file, ctrl: false, shift: false, isRightClick: true);
+            BuildFileContextMenu(_vm).Open(ctrl);
+            e.Handled = true;
+        }
+    }
+
+    private static ContextMenu BuildFileContextMenu(ExplorerViewModel vm)
+    {
+        var loc = vm.Loc;
+        var items = new List<object>();
+
+        var openItem = new MenuItem { Header = loc["explorer.ctxOpen"] };
+        openItem.Click += (_, _) => vm.OpenSelectedFilesCommand.Execute(null);
+        items.Add(openItem);
+
+        var addToLibraryItem = new MenuItem { Header = loc["explorer.ctxAddToLibrary"] };
+        addToLibraryItem.Click += (_, _) => vm.AddSelectedToLibraryCommand.Execute(null);
+        items.Add(addToLibraryItem);
+
+        items.Add(new MenuItem
+        {
+            Header = loc["explorer.ctxAddFolderToCollection"],
+            ItemsSource = BuildCollectionSubItems(vm, cid =>
+            {
+                if (cid is null) vm.BeginAddSelectedFilesToNewCollection();
+                else _ = vm.AddSelectedToLibraryInCollectionAsync(cid.Value);
+            })
+        });
+
+        var batchItem = new MenuItem
+        {
+            Header = loc["explorer.ctxBatchExport"],
+            IsEnabled = !vm.IsBatchExportBusy
+        };
+        batchItem.Click += (_, _) => vm.SendSelectedToBatchExportCommand.Execute(null);
+        items.Add(batchItem);
+
+        items.Add(new Separator());
+
+        var showOsItem = new MenuItem { Header = loc["library.showInFolder"] };
+        showOsItem.Click += (_, _) => vm.ShowSelectedInFolderCommand.Execute(null);
+        items.Add(showOsItem);
+
+        var copyPathItem = new MenuItem { Header = loc["explorer.ctxCopyPath"] };
+        copyPathItem.Click += (_, _) => vm.CopySelectedPathsCommand.Execute(null);
+        items.Add(copyPathItem);
+
+        items.Add(new Separator());
+
+        var propsItem = new MenuItem { Header = loc["explorer.ctxProperties"] };
+        propsItem.Click += (_, _) => vm.ShowSelectedPropertiesCommand.Execute(null);
+        items.Add(propsItem);
+
+        return new ContextMenu { ItemsSource = items };
+    }
+
+    private static List<object> BuildCollectionSubItems(ExplorerViewModel vm, Action<long?> onPickCollection)
+    {
+        var subItems = new List<object>();
+        var newColItem = new MenuItem { Header = vm.Loc["library.newCollectionMenu"] };
+        newColItem.Click += (_, _) => onPickCollection(null);
+        subItems.Add(newColItem);
+
+        var collections = vm.GetLibraryCollections();
+        if (collections.Count > 0)
+        {
+            subItems.Add(new Separator());
+            foreach (var opt in LibraryViewModel.BuildHierarchicalCollections(collections))
+            {
+                long cid = opt.Collection.Id;
+                var mi = new MenuItem { Header = opt.DisplayLabel };
+                mi.Click += (_, _) => onPickCollection(cid);
+                subItems.Add(mi);
+            }
+        }
+        return subItems;
+    }
+
+    private void NewCollectionNameBox_KeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_vm is null) return;
+        if (e.Key == Key.Enter)
+        {
+            _vm.ConfirmNewCollectionDialogCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            _vm.CancelNewCollectionDialogCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
     private void FileCard_ViewportChanged(object? sender, EffectiveViewportChangedEventArgs e)
     {
         if (_vm is null) return;
@@ -303,12 +478,30 @@ public partial class ExplorerView : UserControl
     public bool HandleExplorerKeyDown(KeyEventArgs e)
     {
         if (_vm is null) return false;
+        if (_vm.IsNewCollectionDialogOpen)
+        {
+            if (e.Key == Key.Escape)
+            {
+                _vm.CancelNewCollectionDialogCommand.Execute(null);
+                e.Handled = true;
+                return true;
+            }
+            return false;
+        }
         if (_vm.IsBookmarkDialogOpen || _vm.IsMissingBookmarkDialogOpen || _vm.IsPropertiesDialogOpen) return false;
         if (_vm.IsEditingPath || e.Source is TextBox) return false;
         if (e.KeyModifiers.HasFlag(KeyModifiers.Alt)) return false;
 
+        if (e.Key == Key.Escape && _vm.HasActiveTypeAhead)
+        {
+            _vm.ResetTypeAhead();
+            e.Handled = true;
+            return true;
+        }
+
         if (e.Key == Key.Back && !e.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
+            _vm.ResetTypeAhead();
             _vm.GoUpCommand.Execute(null);
             e.Handled = true;
             return true;
@@ -353,6 +546,7 @@ public partial class ExplorerView : UserControl
 
         if (target.HasValue)
         {
+            _vm.ResetTypeAhead();
             int newIdx = _vm.MoveDisplaySelection(target.Value, extendSelection: shift);
             if (newIdx >= 0)
                 ScrollDisplayCardIntoView(newIdx);
@@ -362,6 +556,7 @@ public partial class ExplorerView : UserControl
 
         if (e.Key == Key.Enter)
         {
+            _vm.ResetTypeAhead();
             if (current >= 0 && current < _vm.DisplayItems.Count && _vm.DisplayItems[current] is ExplorerFolderItemViewModel)
                 _vm.OpenSelectedFolder();
             else if (_vm.SelectedFilesCount > 0)
@@ -378,6 +573,32 @@ public partial class ExplorerView : UserControl
         }
 
         return false;
+    }
+
+    public bool HandleExplorerTextInput(TextInputEventArgs e)
+    {
+        if (_vm is null) return false;
+        if (_vm.IsNewCollectionDialogOpen || _vm.IsBookmarkDialogOpen ||
+            _vm.IsMissingBookmarkDialogOpen || _vm.IsPropertiesDialogOpen)
+            return false;
+        if (_vm.IsEditingPath || e.Source is TextBox)
+            return false;
+        if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox)
+            return false;
+        if (!_vm.HasDisplayItems || string.IsNullOrEmpty(e.Text))
+            return false;
+
+        foreach (char ch in e.Text)
+        {
+            if (char.IsControl(ch))
+                return false;
+        }
+
+        int idx = _vm.TypeAheadSelect(e.Text);
+        if (idx >= 0)
+            ScrollDisplayCardIntoView(idx);
+
+        return true;
     }
 
     private int GetWrapColumns()
@@ -419,10 +640,23 @@ public partial class ExplorerView : UserControl
             idx = _vm.MoveDisplaySelection(0, extendSelection: false);
 
         if (idx < 0 || idx >= _vm.DisplayItems.Count) return;
-        var card = FindDisplayCardBorder(_vm.DisplayItems[idx]);
+        var item = _vm.DisplayItems[idx];
+        var card = FindDisplayCardBorder(item);
         if (card is null) return;
         card.BringIntoView();
-        card.ContextMenu?.Open(card);
+        if (item is ExplorerFolderItemViewModel folder)
+        {
+            if (!folder.IsParentEntry)
+                BuildFolderContextMenu(_vm, folder).Open(card);
+        }
+        else if (item is ExplorerFileItemViewModel)
+        {
+            BuildFileContextMenu(_vm).Open(card);
+        }
+        else
+        {
+            card.ContextMenu?.Open(card);
+        }
     }
 
     private Border? FindDisplayCardBorder(object item)

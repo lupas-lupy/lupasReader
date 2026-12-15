@@ -5,8 +5,10 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using LupasReader.Services;
 using LupasReader.ViewModels;
 
 namespace LupasReader.Views;
@@ -90,8 +92,11 @@ public partial class ReaderView : UserControl
         PointerExited += OnRootPointerExited;
         CanvasControl.AddHandler(PointerPressedEvent, (_, _) => CanvasControl.Focus(), RoutingStrategies.Tunnel);
         CanvasControl.DoubleTapped += CanvasControl_DoubleTapped;
+        CanvasControl.ContextRequested += CanvasControl_ContextRequested;
         WebtoonScroll.AddHandler(PointerWheelChangedEvent, WebtoonScroll_PointerWheelChanged, RoutingStrategies.Tunnel);
         WebtoonScroll.SizeChanged += (_, _) => UpdateWebtoonBaseWidth();
+        GuidedOptionsPanel.RenderTransform = _guidedOptionsTransform;
+        OcrDialogPanel.RenderTransform = _ocrDialogTransform;
     }
 
     protected override void OnDataContextChanged(EventArgs e)
@@ -711,6 +716,9 @@ public partial class ReaderView : UserControl
         }
     }
 
+    private bool _isDraggingOcr;
+    private Point _ocrDragStart;
+
     private void PageInputBox_KeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter && _vm is not null)
@@ -719,5 +727,373 @@ public partial class ReaderView : UserControl
             CanvasControl.Focus();
             e.Handled = true;
         }
+    }
+
+    private void OcrOverlay_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_vm is null) return;
+        var props = e.GetCurrentPoint(OcrSelectionOverlay).Properties;
+        if (props.IsRightButtonPressed)
+        {
+            _isDraggingOcr = false;
+            OcrSelectionRect.IsVisible = false;
+            _vm.CancelOcrSelection();
+            e.Handled = true;
+            return;
+        }
+
+        if (!props.IsLeftButtonPressed) return;
+        _isDraggingOcr = true;
+        _ocrDragStart = e.GetPosition(OcrSelectionOverlay);
+        e.Pointer.Capture(OcrSelectionOverlay);
+        UpdateOcrSelectionRect(_ocrDragStart, _ocrDragStart);
+        OcrSelectionRect.IsVisible = true;
+        e.Handled = true;
+    }
+
+    private void OcrOverlay_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isDraggingOcr) return;
+        UpdateOcrSelectionRect(_ocrDragStart, e.GetPosition(OcrSelectionOverlay));
+    }
+
+    private async void OcrOverlay_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isDraggingOcr) return;
+        _isDraggingOcr = false;
+        e.Pointer.Capture(null);
+        OcrSelectionRect.IsVisible = false;
+
+        var endPt = e.GetPosition(OcrSelectionOverlay);
+        var screenRect = MakeNormalizedRect(_ocrDragStart, endPt);
+        if (_vm is null || screenRect.Width < 6 || screenRect.Height < 6)
+            return;
+
+        SkiaSharp.SKBitmap? crop = null;
+        if (!_vm.IsWebtoonMode)
+        {
+            var topLeftInCanvas = OcrSelectionOverlay.TranslatePoint(screenRect.TopLeft, CanvasControl);
+            if (topLeftInCanvas.HasValue)
+            {
+                var canvasRect = new Rect(topLeftInCanvas.Value, screenRect.Size);
+                crop = CanvasControl.CaptureRegionAtOriginalResolution(canvasRect);
+            }
+        }
+        else
+        {
+            crop = await CaptureWebtoonRegionAsync(screenRect);
+        }
+
+        if (crop is not null)
+            await _vm.ProcessOcrCropAsync(crop);
+    }
+
+    private void UpdateOcrSelectionRect(Point a, Point b)
+    {
+        var r = MakeNormalizedRect(a, b);
+        Canvas.SetLeft(OcrSelectionRect, r.X);
+        Canvas.SetTop(OcrSelectionRect, r.Y);
+        OcrSelectionRect.Width = r.Width;
+        OcrSelectionRect.Height = r.Height;
+    }
+
+    private static Rect MakeNormalizedRect(Point a, Point b)
+    {
+        double x = Math.Min(a.X, b.X);
+        double y = Math.Min(a.Y, b.Y);
+        double w = Math.Abs(b.X - a.X);
+        double h = Math.Abs(b.Y - a.Y);
+        return new Rect(x, y, w, h);
+    }
+
+    private async Task<SkiaSharp.SKBitmap?> CaptureWebtoonRegionAsync(Rect overlayRect)
+    {
+        if (_vm is null) return null;
+
+        var hits = new List<(int PageIndex, Rect OverlayIntersection, Rect ImageBounds)>();
+        foreach (var b in WebtoonItems.GetVisualDescendants().OfType<Border>())
+        {
+            if (b.DataContext is not WebtoonPageViewModel page) continue;
+            var img = b.GetVisualDescendants().OfType<Image>().FirstOrDefault();
+            if (img is null || img.Bounds.Width <= 0 || img.Bounds.Height <= 0) continue;
+
+            var topLeft = img.TranslatePoint(new Point(0, 0), OcrSelectionOverlay);
+            if (!topLeft.HasValue) continue;
+
+            var imgRectInOverlay = new Rect(topLeft.Value, img.Bounds.Size);
+            var inter = imgRectInOverlay.Intersect(overlayRect);
+            if (inter.Width >= 2 && inter.Height >= 2)
+                hits.Add((page.Index, inter, imgRectInOverlay));
+        }
+
+        if (hits.Count == 0) return null;
+
+        // Compute scale from first hit to output native 1:1 resolution
+        var first = hits[0];
+        var firstShared = await _vm.GetWebtoonPageBitmapAsync(first.PageIndex);
+        try
+        {
+            if (firstShared?.Bitmap is null) return null;
+            double scale = first.ImageBounds.Width / firstShared.Bitmap.Width;
+            if (scale <= 0) return null;
+
+            int destW = Math.Clamp((int)Math.Ceiling(overlayRect.Width / scale), 1, 8192);
+            int destH = Math.Clamp((int)Math.Ceiling(overlayRect.Height / scale), 1, 8192);
+            var result = new SkiaSharp.SKBitmap(new SkiaSharp.SKImageInfo(destW, destH, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul));
+            using var canvas = new SkiaSharp.SKCanvas(result);
+            canvas.Clear(SkiaSharp.SKColors.White);
+
+            var ownedFilters = new List<SkiaSharp.SKColorFilter>();
+            using var paint = Controls.ComicCanvasControl.CreateFilteredPaintStatic(
+                CanvasControl.PreviewOriginal, _vm.Brightness, _vm.Contrast, _vm.Sharp, _vm.Gamma,
+                _vm.BlackLevel, _vm.Exposure, _vm.TempOriginal, _vm.TempIntended, _vm.Saturation,
+                _vm.GrayscaleCleanFilter, _vm.WarmPaperFilter, _vm.InvertColorsFilter, ownedFilters);
+            try
+            {
+                var sampling = new SkiaSharp.SKSamplingOptions(SkiaSharp.SKFilterMode.Linear, SkiaSharp.SKMipmapMode.Linear);
+                foreach (var hit in hits)
+                {
+                    var shared = hit.PageIndex == first.PageIndex && firstShared.TryAddRef()
+                        ? firstShared
+                        : await _vm.GetWebtoonPageBitmapAsync(hit.PageIndex);
+                    try
+                    {
+                        var bmp = shared?.Bitmap;
+                        if (bmp is null || bmp.IsNull) continue;
+
+                        double pageScaleX = bmp.Width / hit.ImageBounds.Width;
+                        double pageScaleY = bmp.Height / hit.ImageBounds.Height;
+
+                        var srcRect = new SkiaSharp.SKRect(
+                            (float)((hit.OverlayIntersection.X - hit.ImageBounds.X) * pageScaleX),
+                            (float)((hit.OverlayIntersection.Y - hit.ImageBounds.Y) * pageScaleY),
+                            (float)((hit.OverlayIntersection.Right - hit.ImageBounds.X) * pageScaleX),
+                            (float)((hit.OverlayIntersection.Bottom - hit.ImageBounds.Y) * pageScaleY));
+
+                        var dstRect = new SkiaSharp.SKRect(
+                            (float)((hit.OverlayIntersection.X - overlayRect.X) / scale),
+                            (float)((hit.OverlayIntersection.Y - overlayRect.Y) / scale),
+                            (float)((hit.OverlayIntersection.Right - overlayRect.X) / scale),
+                            (float)((hit.OverlayIntersection.Bottom - overlayRect.Y) / scale));
+
+                        using var skImg = SkiaSharp.SKImage.FromBitmap(bmp);
+                        if (skImg is not null)
+                            canvas.DrawImage(skImg, srcRect, dstRect, sampling, paint);
+                    }
+                    finally
+                    {
+                        shared?.Release();
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var f in ownedFilters)
+                    f.Dispose();
+            }
+
+            canvas.Flush();
+            return result;
+        }
+        finally
+        {
+            firstShared?.Release();
+        }
+    }
+
+    private void OcrBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        _vm?.CloseOcrResult();
+    }
+
+    private void OcrDialog_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+    }
+
+    private async void OcrCopyBtn_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || string.IsNullOrWhiteSpace(_vm.OcrResultText)) return;
+        if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+        {
+            await cb.SetTextAsync(_vm.OcrResultText);
+            _vm.ShowHud(_vm.Loc["ocr.copied"], force: true);
+        }
+    }
+
+    private void OcrTranslateBtn_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || string.IsNullOrWhiteSpace(_vm.OcrResultText)) return;
+
+        var googleItem = new MenuItem { Header = _vm.Loc["epub.translateGoogle"] };
+        googleItem.Click += (_, _) => _vm.OpenOcrTranslation("google");
+
+        var deeplItem = new MenuItem { Header = _vm.Loc["epub.translateDeepL"] };
+        deeplItem.Click += (_, _) => _vm.OpenOcrTranslation("deepl");
+
+        var bingItem = new MenuItem { Header = _vm.Loc["epub.translateBing"] };
+        bingItem.Click += (_, _) => _vm.OpenOcrTranslation("bing");
+
+        var menu = new ContextMenu
+        {
+            Items = { googleItem, deeplItem, bingItem }
+        };
+        menu.Open(OcrTranslateBtn);
+    }
+
+    private readonly TranslateTransform _guidedOptionsTransform = new();
+    private bool _isDraggingGuidedOptions;
+    private Point _guidedDragStartPointer;
+    private Point _guidedDragStartOffset;
+
+    private void GuidedOptionsHeader_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        _isDraggingGuidedOptions = true;
+        _guidedDragStartPointer = e.GetPosition(this);
+        _guidedDragStartOffset = new Point(_guidedOptionsTransform.X, _guidedOptionsTransform.Y);
+        e.Pointer.Capture(GuidedOptionsHeader);
+        e.Handled = true;
+    }
+
+    private void GuidedOptionsHeader_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isDraggingGuidedOptions) return;
+        var pos = e.GetPosition(this);
+        _guidedOptionsTransform.X = _guidedDragStartOffset.X + (pos.X - _guidedDragStartPointer.X);
+        _guidedOptionsTransform.Y = _guidedDragStartOffset.Y + (pos.Y - _guidedDragStartPointer.Y);
+    }
+
+    private void GuidedOptionsHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isDraggingGuidedOptions) return;
+        _isDraggingGuidedOptions = false;
+        e.Pointer.Capture(null);
+    }
+
+    private readonly TranslateTransform _ocrDialogTransform = new();
+    private bool _isDraggingOcrDialog;
+    private Point _ocrDialogDragStartPointer;
+    private Point _ocrDialogDragStartOffset;
+
+    private void OcrDialogHeader_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        _isDraggingOcrDialog = true;
+        _ocrDialogDragStartPointer = e.GetPosition(this);
+        _ocrDialogDragStartOffset = new Point(_ocrDialogTransform.X, _ocrDialogTransform.Y);
+        e.Pointer.Capture(OcrDialogHeader);
+        e.Handled = true;
+    }
+
+    private void OcrDialogHeader_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isDraggingOcrDialog) return;
+        var pos = e.GetPosition(this);
+        _ocrDialogTransform.X = _ocrDialogDragStartOffset.X + (pos.X - _ocrDialogDragStartPointer.X);
+        _ocrDialogTransform.Y = _ocrDialogDragStartOffset.Y + (pos.Y - _ocrDialogDragStartPointer.Y);
+    }
+
+    private void OcrDialogHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isDraggingOcrDialog) return;
+        _isDraggingOcrDialog = false;
+        e.Pointer.Capture(null);
+    }
+
+    private void CanvasControl_ContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (_vm is not { IsSingleMode: true, IsGuidedViewActive: false, IsOcrSelectionActive: false, LeftBitmap: not null })
+            return;
+
+        var loc = _vm.Loc;
+
+        var exportFiltered = new MenuItem { Header = loc["ctx.withFilters"] };
+        exportFiltered.Click += (_, _) => _ = ExportCurrentPageAsync(withFilters: true);
+
+        var exportOriginal = new MenuItem { Header = loc["ctx.original"] };
+        exportOriginal.Click += (_, _) => _ = ExportCurrentPageAsync(withFilters: false);
+
+        var exportSubmenu = new MenuItem
+        {
+            Header = loc["ctx.exportGroup"],
+            Items = { exportFiltered, exportOriginal }
+        };
+
+        var copyFiltered = new MenuItem { Header = loc["ctx.withFilters"] };
+        copyFiltered.Click += (_, _) => _ = CopyCurrentPageToClipboardAsync(withFilters: true);
+
+        var copyOriginal = new MenuItem { Header = loc["ctx.original"] };
+        copyOriginal.Click += (_, _) => _ = CopyCurrentPageToClipboardAsync(withFilters: false);
+
+        var copySubmenu = new MenuItem
+        {
+            Header = loc["ctx.copyGroup"],
+            Items = { copyFiltered, copyOriginal }
+        };
+
+        var menu = new ContextMenu
+        {
+            Items = { exportSubmenu, copySubmenu }
+        };
+        menu.Open(CanvasControl);
+        e.Handled = true;
+    }
+
+    private async Task ExportCurrentPageAsync(bool withFilters)
+    {
+        if (_vm is null) return;
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (topLevel?.StorageProvider is null) return;
+
+        using var bmp = await _vm.GetCurrentPageBitmapForActionAsync(withFilters);
+        if (bmp is null) return;
+
+        string safeTitle = string.Concat(_vm.ComicTitle.Split(Path.GetInvalidFileNameChars()));
+        if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = "page";
+        string suffix = withFilters ? "filtered" : "original";
+        string suggestedName = $"{safeTitle}_p{_vm.CurrentIndex + 1:D3}_{suffix}.png";
+
+        var file = await topLevel.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = _vm.Loc["ctx.exportGroup"],
+            SuggestedFileName = suggestedName,
+            DefaultExtension = "png",
+            FileTypeChoices =
+            [
+                new FilePickerFileType("PNG") { Patterns = ["*.png"] },
+                new FilePickerFileType("JPEG") { Patterns = ["*.jpg", "*.jpeg"] },
+                new FilePickerFileType("WebP") { Patterns = ["*.webp"] }
+            ]
+        });
+
+        if (file is null) return;
+
+        string ext = Path.GetExtension(file.Name).ToLowerInvariant();
+        var fmt = ext switch
+        {
+            ".jpg" or ".jpeg" => SkiaSharp.SKEncodedImageFormat.Jpeg,
+            ".webp" => SkiaSharp.SKEncodedImageFormat.Webp,
+            _ => SkiaSharp.SKEncodedImageFormat.Png
+        };
+        int quality = fmt == SkiaSharp.SKEncodedImageFormat.Png ? 100 : 92;
+
+        using var img = SkiaSharp.SKImage.FromBitmap(bmp);
+        using var data = img?.Encode(fmt, quality);
+        if (data is null) return;
+
+        await using var stream = await file.OpenWriteAsync();
+        data.SaveTo(stream);
+        _vm.ShowHud(_vm.Loc["ctx.imageExported"], force: true);
+    }
+
+    private async Task CopyCurrentPageToClipboardAsync(bool withFilters)
+    {
+        if (_vm is null) return;
+        using var bmp = await _vm.GetCurrentPageBitmapForActionAsync(withFilters);
+        if (bmp is null) return;
+
+        if (await PlatformService.CopyImageToClipboardAsync(bmp, TopLevel.GetTopLevel(this)))
+            _vm.ShowHud(_vm.Loc["ctx.imageCopied"], force: true);
     }
 }

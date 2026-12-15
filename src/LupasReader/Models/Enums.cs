@@ -42,6 +42,13 @@ public enum LibrarySortMode
     Progress
 }
 
+public enum LibraryReadingState
+{
+    Unread = 0,
+    Reading = 1,
+    Read = 2
+}
+
 public enum EpubReadingMode
 {
     Scroll,

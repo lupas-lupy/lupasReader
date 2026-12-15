@@ -4,6 +4,23 @@ Registro cronológico de funcionalidades, mejoras y correcciones realizadas en e
 
 ---
 
+## 2026-12-15 — Motor OCR neuronal multiplataforma (ONNX), mejoras de OCR en cómics y pestaña Plugins
+
+- **Motor OCR neuronal multiplataforma (`ONNX Runtime`) y selector híbrido**:
+  - Integrado `Microsoft.ML.OnnxRuntime.Managed` (`1.17.1`) reutilizando las librerías nativas de `onnxruntime` ya incluidas para Windows, macOS y Linux.
+  - Implementado `OcrModelDiscovery` para detectar modelos PaddleOCR / RapidOCR en `ocr\` junto al ejecutable o en `%AppData%\LupasReader\ocr\`.
+  - Implementado `OnnxOcrService` con detección de regiones de texto (DBNet por componentes conectados y *unclipping*), recorte normalizado a 48 px de altura, inferencia de reconocimiento y decodificación CTC *greedy* (`DecodeCtcGreedy`) compatible con diccionarios embebidos o archivos `.txt`.
+  - Implementado `HybridOcrService`: si no hay modelos ONNX en `ocr\`, mantiene el comportamiento nativo de Windows OCR; si hay modelos disponibles, permite elegir entre **Windows (Sistema)** y **ONNX (Neuronal)** en el diálogo de OCR, en las opciones de Lectura guiada y en *Ajustes → Plugins*, persistiendo `OcrEngine` en SQLite.
+  - Añadido `downloadOcrModels.bat` para descargar en `ocr\` (o `%APPDATA%\LupasReader\ocr\` con `-appdata`) el detector `ch_PP-OCRv4_det_infer.onnx` y los modelos de reconocimiento en inglés (`en_PP-OCRv3_rec_infer.onnx`), español (`spanish_rec_v19.onnx`) y multilingüe (`ch_PP-OCRv4_rec_infer.onnx`) junto con sus diccionarios.
+  - Corregida la dependencia circular de `HybridOcrService` / `IOcrService` en el contenedor DI de `App.axaml.cs`.
+- **Mejoras de reconocimiento OCR en globos de diálogo**:
+  - Añadido aislamiento limpio del interior del globo mediante doble *Flood Fill* (`OcrTextPostProcessor.ExtractCleanBubbleBitmap`) y recuperación de líneas superior/inferior omitidas (`ExtractMissedInkStrip` acotado al rango de búsqueda).
+  - Añadidos reintentos automáticos en `WindowsOcrService` para tiras cortas mediante ajuste de relación de aspecto vertical, reducción ligera de escala y engrosamiento morfológico de tinta oscura (`ApplyInkThickening`).
+- **Nueva pestaña *Plugins* en Ajustes generales**:
+  - Ubicada justo antes de *Otros*, con estado, rutas externas, apertura de carpeta, enlaces de descarga y descargas integradas (`PluginDownloadService`) para **Fuentes Externas**, **Exportar MP3 (FFmpeg)**, **Diccionarios (StarDict)**, **Voces (Piper TTS)** y **OCR Neuronal (ONNX)**.
+
+---
+
 ## 2026-12-14 — Diccionario StarDict integrado, barra de selección flotante y utilidades
 
 - **Diccionario offline integrado (StarDict)**:
