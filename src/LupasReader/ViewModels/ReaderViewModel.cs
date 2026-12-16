@@ -134,17 +134,19 @@ public sealed partial class WebtoonPageViewModel : ViewModelBase
 {
     private readonly PageCacheManager _cache;
     private readonly ComicImageSettings _filters;
+    private readonly Func<bool>? _isPreviewOriginal;
     private bool _loading;
 
     public int Index { get; }
 
     [ObservableProperty] private Bitmap? _pageBitmap;
 
-    public WebtoonPageViewModel(int index, PageCacheManager cache, ComicImageSettings filters)
+    public WebtoonPageViewModel(int index, PageCacheManager cache, ComicImageSettings filters, Func<bool>? isPreviewOriginal = null)
     {
         Index = index;
         _cache = cache;
         _filters = filters;
+        _isPreviewOriginal = isPreviewOriginal;
     }
 
     public void EnsureLoaded()
@@ -157,7 +159,8 @@ public sealed partial class WebtoonPageViewModel : ViewModelBase
             SharedBitmap? shared = null;
             try
             {
-                shared = await _cache.GetPageBitmapAsync(Index, _filters.AutoLevels, _filters.AutoCrop).ConfigureAwait(false);
+                bool previewOrig = _isPreviewOriginal?.Invoke() == true;
+                shared = await _cache.GetPageBitmapAsync(Index, _filters.AutoLevels && !previewOrig, _filters.AutoCrop && !previewOrig).ConfigureAwait(false);
                 var skBmp = shared?.Bitmap;
                 if (skBmp is null) return;
                 var avBmp = CreateWriteableBitmap(skBmp);
@@ -819,7 +822,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         if (WebtoonPages.Count == TotalPages) return;
         WebtoonPages.Clear();
         for (int i = 0; i < TotalPages; i++)
-            WebtoonPages.Add(new WebtoonPageViewModel(i, _cache, ComicImage));
+            WebtoonPages.Add(new WebtoonPageViewModel(i, _cache, ComicImage, () => IsPreviewOriginal));
     }
 
     public void EnsureWebtoonRangeLoaded(int startIndex, int ahead = 4)
@@ -932,11 +935,13 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         HasCorruptPage = false;
         CorruptPageMessage = "";
         var corruptDetails = new List<string>();
+        bool effectiveAutoLevels = AutoLevels && !IsPreviewOriginal;
+        bool effectiveAutoCrop = AutoCrop && !IsPreviewOriginal;
         try
         {
             try
             {
-                bmpL = await _cache.GetPageBitmapAsync(leftIdx, AutoLevels, AutoCrop, ct);
+                bmpL = await _cache.GetPageBitmapAsync(leftIdx, effectiveAutoLevels, effectiveAutoCrop, ct);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
@@ -955,7 +960,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             {
                 try
                 {
-                    bmpR = await _cache.GetPageBitmapAsync(rightIdx, AutoLevels, AutoCrop, ct);
+                    bmpR = await _cache.GetPageBitmapAsync(rightIdx, effectiveAutoLevels, effectiveAutoCrop, ct);
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
@@ -1478,6 +1483,25 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         IsPreviewOriginal = active;
         if (active)
             ShowHud(_loc["image.previewOriginal"]);
+
+        if (AutoLevels || AutoCrop)
+        {
+            if (IsWebtoonMode)
+            {
+                foreach (var page in WebtoonPages)
+                {
+                    if (page.PageBitmap is not null)
+                    {
+                        page.PageBitmap = null;
+                        page.EnsureLoaded();
+                    }
+                }
+            }
+            else
+            {
+                _ = RenderCurrentPageAsync();
+            }
+        }
     }
 
     public void SetZoomFromDoubleClick(double zoom)
@@ -3592,7 +3616,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     }
 
     public Task<SharedBitmap?> GetWebtoonPageBitmapAsync(int pageIndex)
-        => _cache.GetPageBitmapAsync(pageIndex, AutoLevels, AutoCrop);
+        => _cache.GetPageBitmapAsync(pageIndex, AutoLevels && !IsPreviewOriginal, AutoCrop && !IsPreviewOriginal);
 
     public async Task<SKBitmap?> GetCurrentPageBitmapForActionAsync(bool withFilters)
     {

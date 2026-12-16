@@ -290,6 +290,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                              !string.Equals(CurrentPath, Path.GetPathRoot(CurrentPath), StringComparison.OrdinalIgnoreCase);
 
     public event Action<string>? FileOpenRequested;
+    public event Action? DisplayItemsRebuilt;
     public event Action<IReadOnlyList<string>>? SendToBatchExportRequested;
     public event Action<IReadOnlyList<string>>? SendFoldersToBatchExportRequested;
     public event Action? LibraryChanged;
@@ -463,7 +464,11 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         _settings.ExplorerFilterIndex = clamped;
         _settingsRepo.Set(nameof(AppSettings.ExplorerFilterIndex), clamped);
         if (!string.IsNullOrEmpty(CurrentPath))
+        {
             ReloadCurrentDirectoryFilesOnly();
+            if (ShowFoldersInGrid && HasFilteredFolders)
+                StartFolderPreviewsLoading();
+        }
     }
 
     partial void OnSortIndexChanged(int value)
@@ -702,6 +707,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         }
 
         CancelCoverLoading();
+        CancelFolderPreviewsLoading();
 
         if (recordHistory && !string.IsNullOrEmpty(CurrentPath) &&
             !string.Equals(CurrentPath, fullPath, StringComparison.OrdinalIgnoreCase))
@@ -826,6 +832,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         HasDisplayItems = DisplayItems.Count > 0;
         FocusedDisplayIndex = -1;
         ResetTypeAhead();
+        DisplayItemsRebuilt?.Invoke();
     }
 
     private void LoadDirectoryFiles(string fullPath)
@@ -867,10 +874,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
         ApplyFileFilterAndSort();
         StartBackgroundCoverLoading();
-        if (ShowFoldersInGrid && HasFilteredFolders)
-            StartFolderPreviewsLoading();
-        else
-            CancelFolderPreviewsLoading();
     }
 
     private void ApplyFileFilterAndSort()
@@ -1082,6 +1085,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
         Dispatcher.UIThread.Post(() =>
         {
+            if (ct.IsCancellationRequested) return;
             foreach (var f in folders)
                 f.PreviewCovers.Clear();
         });
@@ -1162,7 +1166,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     private void CancelCoverLoading()
     {
-        CancelFolderPreviewsLoading();
         if (_coverCts is not null)
         {
             try { _coverCts.Cancel(); } catch { }
@@ -2029,6 +2032,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     public void Dispose()
     {
         CancelCoverLoading();
+        CancelFolderPreviewsLoading();
         _watcher?.Dispose();
         _watcherDebounce?.Stop();
     }

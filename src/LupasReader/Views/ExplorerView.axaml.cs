@@ -66,21 +66,55 @@ public partial class ExplorerView : UserControl
         ColSplitterDate.DragCompleted += (_, _) => _vm?.SaveDetailColumnWidths();
     }
 
+    private bool _gridRefreshPending;
+    private bool _resetScrollPending;
+
     protected override void OnDataContextChanged(EventArgs e)
     {
         if (_vm is not null)
+        {
             _vm.PropertyChanged -= OnVmPropertyChanged;
+            _vm.DisplayItemsRebuilt -= OnDisplayItemsRebuilt;
+        }
 
         base.OnDataContextChanged(e);
         _vm = DataContext as ExplorerViewModel;
 
         if (_vm is not null)
+        {
             _vm.PropertyChanged += OnVmPropertyChanged;
+            _vm.DisplayItemsRebuilt += OnDisplayItemsRebuilt;
+        }
 
         ApplySidebarLayout();
         ApplyBookmarksRowLayout();
         ApplyDetailColumnLayout();
         RefreshExplorerGridLayout();
+    }
+
+    private void OnDisplayItemsRebuilt()
+        => ScheduleExplorerGridRefresh(resetScroll: false);
+
+    private void ScheduleExplorerGridRefresh(bool resetScroll)
+    {
+        if (resetScroll) _resetScrollPending = true;
+        if (_gridRefreshPending) return;
+        _gridRefreshPending = true;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            _gridRefreshPending = false;
+            bool doReset = _resetScrollPending;
+            _resetScrollPending = false;
+            if (_vm is null) return;
+
+            if (doReset)
+            {
+                FilesScroll.Offset = new Vector(0, 0);
+                DetailScroll.Offset = new Vector(0, 0);
+            }
+            RefreshExplorerGridLayout();
+        }, DispatcherPriority.Render);
     }
 
     private void RefreshExplorerGridLayout()
@@ -100,9 +134,14 @@ public partial class ExplorerView : UserControl
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(ExplorerViewModel.CurrentPath))
+        {
+            ScheduleExplorerGridRefresh(resetScroll: true);
+            return;
+        }
         if (e.PropertyName is nameof(ExplorerViewModel.CardWidth) or nameof(ExplorerViewModel.CoverHeight) or nameof(ExplorerViewModel.ShowFileSize))
         {
-            Dispatcher.UIThread.Post(RefreshExplorerGridLayout, DispatcherPriority.Render);
+            ScheduleExplorerGridRefresh(resetScroll: false);
             return;
         }
         if (e.PropertyName == nameof(ExplorerViewModel.IsEditingPath) && _vm is { IsEditingPath: true })

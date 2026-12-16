@@ -505,8 +505,7 @@
                                      HorizontalAlignment="Center" VerticalAlignment="Center"
                                      IsVisible="{Binding !HasCover}" />
                           <Image Source="{Binding CoverImage}"
-                                 Stretch="{Binding CoverStretch}"
-                                 IsVisible="{Binding HasCover}" />
+                                 Stretch="{Binding CoverStretch}" />
 
                           <Border IsVisible="{Binding IsInLibrary}"
                                   Background="#CC1B8A4B" CornerRadius="4"
@@ -815,8 +814,7 @@
                                            HorizontalAlignment="Center" VerticalAlignment="Center"
                                            IsVisible="{Binding !HasCover}" />
                                 <Image Source="{Binding CoverImage}"
-                                       Stretch="{Binding CoverStretch}"
-                                       IsVisible="{Binding HasCover}" />
+                                       Stretch="{Binding CoverStretch}" />
                                 <Grid VerticalAlignment="Bottom" Height="3"
                                       IsVisible="{Binding HasReadingProgress}"
                                       Background="#66000000">
