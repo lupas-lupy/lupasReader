@@ -97,7 +97,13 @@ public partial class ExplorerView : UserControl
 
     private void ScheduleExplorerGridRefresh(bool resetScroll)
     {
-        if (resetScroll) _resetScrollPending = true;
+        if (resetScroll)
+        {
+            _resetScrollPending = true;
+            FilesScroll.Offset = Vector.Zero;
+            DetailScroll.Offset = Vector.Zero;
+        }
+
         if (_gridRefreshPending) return;
         _gridRefreshPending = true;
 
@@ -110,26 +116,41 @@ public partial class ExplorerView : UserControl
 
             if (doReset)
             {
-                FilesScroll.Offset = new Vector(0, 0);
-                DetailScroll.Offset = new Vector(0, 0);
+                FilesScroll.Offset = Vector.Zero;
+                DetailScroll.Offset = Vector.Zero;
             }
             RefreshExplorerGridLayout();
-        }, DispatcherPriority.Render);
+
+            // Segunda pasada tras actualizar EffectiveViewport a Y=0 (cuando se viene de un scroll profundo)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_vm is null) return;
+                if (doReset)
+                {
+                    FilesScroll.Offset = Vector.Zero;
+                    DetailScroll.Offset = Vector.Zero;
+                }
+                RefreshExplorerGridLayout();
+            }, DispatcherPriority.Background);
+        }, DispatcherPriority.Loaded);
     }
 
     private void RefreshExplorerGridLayout()
     {
         if (_vm is null) return;
+        double estCardHeight = _vm.CoverHeight + (_vm.ShowFileSize ? 58.0 : 42.0);
         FilesItemsControl.Layout = new UniformGridLayout
         {
             Orientation = Orientation.Horizontal,
             MinColumnSpacing = 16,
             MinRowSpacing = 16,
             MinItemWidth = _vm.CardWidth,
+            MinItemHeight = estCardHeight,
             ItemsStretch = UniformGridLayoutItemsStretch.None,
             ItemsJustification = UniformGridLayoutItemsJustification.Start
         };
         FilesItemsControl.InvalidateMeasure();
+        FilesItemsControl.InvalidateArrange();
     }
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

@@ -191,6 +191,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     private FileSystemWatcher? _watcher;
     private DispatcherTimer? _watcherDebounce;
     private bool _suppressDriveChange;
+    private bool _suppressDisplayRebuild;
     private int _anchorIndex = -1;
     public int FocusedFileIndex { get; private set; } = -1;
     public int FocusedFolderIndex { get; private set; } = -1;
@@ -204,7 +205,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     public ObservableCollection<ExplorerFolderItemViewModel> Folders { get; } = [];
     public ObservableCollection<ExplorerFolderItemViewModel> FilteredFolders { get; } = [];
     public ObservableCollection<ExplorerFileItemViewModel> Files { get; } = [];
-    public ObservableCollection<object> DisplayItems { get; } = [];
+    [ObservableProperty] private ObservableCollection<object> _displayItems = [];
     public ObservableCollection<ExplorerBookmarkItemViewModel> Bookmarks { get; } = [];
 
     [ObservableProperty] private string _currentPath = "";
@@ -793,7 +794,15 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         catch { }
 
         HasFolders = Folders.Count > 0;
-        ApplyFolderFilter();
+        _suppressDisplayRebuild = true;
+        try
+        {
+            ApplyFolderFilter();
+        }
+        finally
+        {
+            _suppressDisplayRebuild = false;
+        }
         LoadDirectoryFiles(fullPath);
     }
 
@@ -820,16 +829,19 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     private void RebuildDisplayItems()
     {
-        DisplayItems.Clear();
+        if (_suppressDisplayRebuild) return;
+
+        var next = new ObservableCollection<object>();
         if (ShowFoldersInGrid)
         {
             foreach (var folder in FilteredFolders)
-                DisplayItems.Add(folder);
+                next.Add(folder);
         }
         foreach (var file in Files)
-            DisplayItems.Add(file);
+            next.Add(file);
 
-        HasDisplayItems = DisplayItems.Count > 0;
+        DisplayItems = next;
+        HasDisplayItems = next.Count > 0;
         FocusedDisplayIndex = -1;
         ResetTypeAhead();
         DisplayItemsRebuilt?.Invoke();

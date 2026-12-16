@@ -367,6 +367,7 @@
             <!-- VISTA DE PORTADAS (POR DEFECTO) -->
             <ScrollViewer x:Name="FilesScroll"
                           IsVisible="{Binding !IsDetailView}"
+                          HorizontalScrollBarVisibility="Disabled"
                           VerticalScrollBarVisibility="Auto">
               <ItemsRepeater x:Name="FilesItemsControl"
                              ItemsSource="{Binding DisplayItems}"
