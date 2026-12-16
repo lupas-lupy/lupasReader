@@ -4,6 +4,25 @@ Registro cronológico de funcionalidades, mejoras y correcciones realizadas en e
 
 ---
 
+## 2026-12-16 — Reorganización de Plugins, catálogo de voces/traducción, TTS neuronal y apertura sin biblioteca
+
+- **Reorganización y diseño de *Ajustes → Plugins***:
+  - Reestructurada la pestaña **Plugins** en `SettingsDrawerView` / `SettingsViewModel` con submenú vertical izquierdo (*Fuentes Externas*, *Exportar MP3 (FFmpeg)*, *Diccionarios*, *Voces (TTS)*, *OCR Neuronal (ONNX)* y *Traducción Neuronal (ONNX)*).
+  - Ajustados márgenes, envoltorio de texto (`TextWrapping="Wrap"`) en rutas/títulos/modelos y barras de desplazamiento (`AllowAutoHide="False"`, `HorizontalScrollBarVisibility="Disabled"`) para evitar desbordamientos horizontales y solapamientos.
+  - Adaptadas las vistas de **Voces (TTS)**, **OCR Neuronal (ONNX)** y **Traducción Neuronal (ONNX)** para que sus listados ocupen todo el alto disponible con margen inferior.
+  - Corregida la carpeta por defecto de **Fuentes Externas** en `EpubFontService.GetPreferredFontsFolder()` para usar `<exe>\fonts` si existe o `%AppData%\LupasReader\fonts` en caso contrario.
+- **Catálogos ampliados de Voces TTS y Traducción**:
+  - Añadido `PiperVoiceCatalog` con 23 voces Piper comunes agrupadas por idioma (*Español*, *Inglés*, *Catalán*, *Euskera*, *Francés*, *Italiano*, *Portugués* y *Alemán*) y descarga en lote (`PluginDownloadService.DownloadPiperVoicesAsync`) con progreso y cancelación desde *Ajustes → Plugins → Voces (TTS)*.
+  - Añadidos modelos de mayor calidad en `TranslationModelCatalog`: **Opus-MT ES → EN (FP32)**, **Opus-MT EN → ES (FP32)**, **NLLB-200 Distilled 600M (FP32)** y **NLLB-200 Distilled 1.3B (FP32)**, priorizando automáticamente el modelo NLLB de mayor calidad instalado en `TranslationModelDiscovery`.
+- **Corrección en reproducción TTS neuronal (`SherpaTtsService`)**:
+  - Serializado `RunSpeakPipeline` con `_pipelineGate` para evitar condiciones de carrera al cancelar y lanzar una nueva reproducción, y refresco automático de voces en pestañas abiertas al cambiar plugins (`PluginsChanged`).
+- **Apertura de cómics y libros sin añadir automáticamente a la Biblioteca**:
+  - Soporte de modo lectura sin biblioteca (`IsNotInLibrary`) con persistencia de pestaña entre sesiones (`SessionTabs.AddToLibrary`) sin registrar el elemento en `Library`.
+  - Nuevo botón `➕` (`AddToLibraryCommand`) en la toolbar de `ReaderView` y `EpubReaderView` (visible solo si no está en la biblioteca) para añadirlo manualmente y ocultarse tras añadirlo.
+  - Parametrización en **Ajustes → Explorador** (`AddToLibraryFromExplorer`, por defecto `false`) y **Ajustes → Otros → Biblioteca** (`AddToLibraryFromExternal`, por defecto `true`), con textos actualizados en los 6 idiomas.
+
+---
+
 ## 2026-12-15 — Motor OCR neuronal multiplataforma (ONNX), mejoras de OCR en cómics y pestaña Plugins
 
 - **Motor OCR neuronal multiplataforma (`ONNX Runtime`) y selector híbrido**:

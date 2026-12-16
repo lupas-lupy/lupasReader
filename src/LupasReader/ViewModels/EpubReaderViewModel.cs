@@ -174,6 +174,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isHudVisible;
     [ObservableProperty] private bool _isFullscreen;
     [ObservableProperty] private bool _barsHidden;
+    [ObservableProperty] private bool _isNotInLibrary;
 
     public bool IsScrollMode => ReadingMode == EpubReadingMode.Scroll;
     public bool IsPaginatedMode => ReadingMode == EpubReadingMode.Paginated;
@@ -188,6 +189,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public event Action? SettingsRequested;
     public event Action? HelpRequested;
     public event Action? FullscreenRequested;
+    public event Action? AddedToLibrary;
 
     public EpubReaderViewModel(
         EpubBook book,
@@ -200,7 +202,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         EbookAnnotationRepository? annotationRepo = null,
         ITtsService? ttsService = null,
         DictionaryService? dictionaryService = null,
-        EbookReaderSettings? ebookSettings = null)
+        EbookReaderSettings? ebookSettings = null,
+        bool isNotInLibrary = false)
     {
         _book = book;
         _libraryRepo = libraryRepo;
@@ -212,6 +215,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         _ebookSettings = ebookSettings ?? EbookReaderSettings.FromDefaults(settings);
         _loc = loc;
         _onSessionChanged = onSessionChanged;
+        _isNotInLibrary = isNotInLibrary;
 
         foreach (var item in book.Toc)
             TocItems.Add(item);
@@ -682,8 +686,24 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     private void SaveBookOptions()
     {
-        if (_disposed || _suppressOptionSave) return;
+        if (_disposed || _suppressOptionSave || IsNotInLibrary) return;
         _libraryRepo.SaveEbookSettings(BookPath, _ebookSettings);
+    }
+
+    [RelayCommand]
+    private void AddToLibrary()
+    {
+        if (!IsNotInLibrary) return;
+        var comicImg = ComicImageSettings.FromDefaults(_settings);
+        _libraryRepo.TouchOpened(BookPath, TotalChapters, comicImg, _book.Metadata);
+        _libraryRepo.SaveEbookSettings(BookPath, _ebookSettings);
+        _libraryRepo.UpdateProgress(BookPath, CurrentChapterIndex, TotalChapters);
+        var cover = _book.GetOrRenderCoverBytes();
+        if (cover is { Length: > 0 })
+            _libraryRepo.UpdateCoverIfMissing(BookPath, cover);
+        IsNotInLibrary = false;
+        AddedToLibrary?.Invoke();
+        ShowHud(_loc["library.addedToLibrary"], force: true);
     }
 
     partial void OnClickToTurnPageChanged(bool value)
@@ -1040,7 +1060,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public void SaveProgressNow()
     {
         if (_disposed || TotalChapters == 0) return;
-        _libraryRepo.UpdateProgress(BookPath, CurrentChapterIndex, TotalChapters);
+        if (!IsNotInLibrary)
+            _libraryRepo.UpdateProgress(BookPath, CurrentChapterIndex, TotalChapters);
         _onSessionChanged();
     }
 
@@ -1421,7 +1442,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     private void ToggleTtsSettings() => IsTtsSettingsOpen = !IsTtsSettingsOpen;
 
     [RelayCommand]
-    private void RefreshTtsVoices()
+    public void RefreshTtsVoices()
     {
         if (_tts is not { IsSupported: true }) return;
         string? preferredId = TtsVoiceIndex >= 0 && TtsVoiceIndex < TtsVoices.Count

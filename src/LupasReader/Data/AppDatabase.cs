@@ -134,11 +134,12 @@ public sealed class AppDatabase
                 );
 
                 CREATE TABLE IF NOT EXISTS SessionTabs (
-                    Id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                    OrderIndex  INTEGER NOT NULL,
-                    FilePath    TEXT NOT NULL,
-                    CurrentPage INTEGER NOT NULL DEFAULT 0,
-                    IsActive    INTEGER NOT NULL DEFAULT 0
+                    Id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    OrderIndex   INTEGER NOT NULL,
+                    FilePath     TEXT NOT NULL,
+                    CurrentPage  INTEGER NOT NULL DEFAULT 0,
+                    IsActive     INTEGER NOT NULL DEFAULT 0,
+                    AddToLibrary INTEGER NOT NULL DEFAULT 1
                 );
 
                 CREATE TABLE IF NOT EXISTS ThumbnailCache (
@@ -211,6 +212,7 @@ public sealed class AppDatabase
         EnsureColumnExists(conn, "Library", "IsFavorite", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(conn, "Library", "ReadingState", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(conn, "Library", "CollectionId", "INTEGER NULL");
+        EnsureColumnExists(conn, "SessionTabs", "AddToLibrary", "INTEGER NOT NULL DEFAULT 1");
         MigrateLibraryCollectionsIfNeeded(conn);
     }
 

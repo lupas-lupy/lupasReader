@@ -103,6 +103,9 @@
 
           <!-- Acciones generales -->
           <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+            <Button Classes="tb-icon" Command="{Binding AddToLibraryCommand}"
+                    IsVisible="{Binding IsNotInLibrary}"
+                    ToolTip.Tip="{Binding Loc[reader.addToLibrary]}" Content="➕" />
             <Button Classes="tb-icon" Click="NightBtn_Click"
                     ToolTip.Tip="{Binding Loc[toolbar.night]}" Content="🌙" />
             <Button Classes="tb-icon" Command="{Binding RequestSettingsCommand}"

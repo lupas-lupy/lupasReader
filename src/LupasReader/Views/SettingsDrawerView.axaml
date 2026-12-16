@@ -605,10 +605,19 @@
                 <ComboBoxItem Content="{Binding Loc[settings.explorerDriveRemember]}" />
               </ComboBox>
             </StackPanel>
+            <CheckBox IsChecked="{Binding AddToLibraryFromExplorer}" Margin="0,4,0,0">
+              <TextBlock Text="{Binding Loc[settings.addToLibraryFromExplorer]}" TextWrapping="Wrap" />
+            </CheckBox>
           </StackPanel>
 
           <!-- PESTAÑA 4: OTROS (BASE DE DATOS LOCAL) -->
           <StackPanel IsVisible="{Binding IsInterfaceTabSelected}" Spacing="8">
+            <TextBlock Text="{Binding Loc[settings.librarySection]}" FontWeight="Bold"
+                       Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,4" />
+            <CheckBox IsChecked="{Binding AddToLibraryFromExternal}" Margin="0,0,0,6">
+              <TextBlock Text="{Binding Loc[settings.addToLibraryFromExternal]}" TextWrapping="Wrap" />
+            </CheckBox>
+            <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,0,0,6" />
             <TextBlock Text="{Binding Loc[settings.databaseSection]}" FontWeight="Bold"
                        Foreground="{DynamicResource AccentLightBrush}" FontSize="14.5" Margin="0,0,0,6" />
 

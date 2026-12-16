@@ -21,7 +21,7 @@ public sealed class SessionRepository
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                SELECT OrderIndex, FilePath, CurrentPage, IsActive
+                SELECT OrderIndex, FilePath, CurrentPage, IsActive, AddToLibrary
                 FROM SessionTabs
                 ORDER BY OrderIndex ASC;
                 """;
@@ -33,7 +33,8 @@ public sealed class SessionRepository
                     OrderIndex = reader.GetInt32(0),
                     FilePath = reader.GetString(1),
                     CurrentPage = reader.GetInt32(2),
-                    IsActive = reader.GetInt32(3) != 0
+                    IsActive = reader.GetInt32(3) != 0,
+                    AddToLibrary = reader.IsDBNull(4) || reader.GetInt32(4) != 0
                 });
             }
         }
@@ -59,13 +60,14 @@ public sealed class SessionRepository
                 using var ins = conn.CreateCommand();
                 ins.Transaction = tx;
                 ins.CommandText = """
-                    INSERT INTO SessionTabs (OrderIndex, FilePath, CurrentPage, IsActive)
-                    VALUES ($idx, $fp, $page, $act);
+                    INSERT INTO SessionTabs (OrderIndex, FilePath, CurrentPage, IsActive, AddToLibrary)
+                    VALUES ($idx, $fp, $page, $act, $addLib);
                     """;
                 var pIdx = ins.Parameters.Add("$idx", SqliteType.Integer);
                 var pFp = ins.Parameters.Add("$fp", SqliteType.Text);
                 var pPage = ins.Parameters.Add("$page", SqliteType.Integer);
                 var pAct = ins.Parameters.Add("$act", SqliteType.Integer);
+                var pAddLib = ins.Parameters.Add("$addLib", SqliteType.Integer);
 
                 for (int i = 0; i < tabs.Count; i++)
                 {
@@ -73,6 +75,7 @@ public sealed class SessionRepository
                     pFp.Value = tabs[i].FilePath;
                     pPage.Value = tabs[i].CurrentPage;
                     pAct.Value = tabs[i].IsActive ? 1 : 0;
+                    pAddLib.Value = tabs[i].AddToLibrary ? 1 : 0;
                     ins.ExecuteNonQuery();
                 }
             }

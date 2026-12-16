@@ -598,5 +598,10 @@
     "ocr.toolbarButton": "OCR/Voix",
     "guided.ocrVoiceConfig": "Paramètres OCR/Voix",
     "guided.panelTextTitle": "Texte de la case",
-    "guided.copyTranslation": "Copier la traduction"
+    "guided.copyTranslation": "Copier la traduction",
+    "reader.addToLibrary": "Ajouter à la bibliothèque",
+    "library.addedToLibrary": "Ajouté à la bibliothèque",
+    "settings.addToLibraryFromExplorer": "Ajouter automatiquement les BD/livres à la bibliothèque à l'ouverture",
+    "settings.addToLibraryFromExternal": "Ajouter automatiquement les BD/livres à la bibliothèque à l'ouverture",
+    "settings.librarySection": "Bibliothèque"
 }

@@ -598,5 +598,10 @@
     "ocr.toolbarButton": "OCR/Veu",
     "guided.ocrVoiceConfig": "Configuració OCR/Veu",
     "guided.panelTextTitle": "Text de la vinyeta",
-    "guided.copyTranslation": "Copiar traducció"
+    "guided.copyTranslation": "Copiar traducció",
+    "reader.addToLibrary": "Afegir a la biblioteca",
+    "library.addedToLibrary": "Afegit a la biblioteca",
+    "settings.addToLibraryFromExplorer": "Afegir còmics/llibres automàticament a la biblioteca en obrir-los",
+    "settings.addToLibraryFromExternal": "Afegir còmics/llibres automàticament a la biblioteca en obrir-los",
+    "settings.librarySection": "Biblioteca"
 }

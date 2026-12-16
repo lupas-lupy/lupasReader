@@ -15,6 +15,7 @@ public sealed class SherpaTtsService : ITtsService
 {
     private readonly object _sync = new();
     private readonly object _genSync = new();
+    private readonly SemaphoreSlim _pipelineGate = new(1, 1);
     private readonly OpenAlAudioPlayer _player = new();
     private IReadOnlyList<DiscoveredPiperVoice> _discovered = Array.Empty<DiscoveredPiperVoice>();
     private string? _espeakDataDir;
@@ -235,6 +236,7 @@ public sealed class SherpaTtsService : ITtsService
             UnloadModelLocked();
         }
         _player.Dispose();
+        _pipelineGate.Dispose();
     }
 
     private void RunSpeakPipeline(
@@ -245,14 +247,24 @@ public sealed class SherpaTtsService : ITtsService
         int generation,
         CancellationToken ct)
     {
+        bool gateAcquired = false;
         try
         {
+            _pipelineGate.Wait(ct);
+            gateAcquired = true;
+
+            if (ct.IsCancellationRequested || generation != _speakGeneration)
+                return;
+
             OfflineTts? tts = EnsureModelLoaded(voice, ct);
             if (tts is null || ct.IsCancellationRequested)
                 return;
 
             if (!_player.EnsureOpen(audioOutputId))
+            {
+                LastError = "Failed to open OpenAL audio device.";
                 return;
+            }
 
             var channel = Channel.CreateBounded<(short[] Samples, int SampleRate)>(
                 new BoundedChannelOptions(2)
@@ -326,6 +338,11 @@ public sealed class SherpaTtsService : ITtsService
         catch (Exception ex)
         {
             LastError = ex.Message;
+        }
+        finally
+        {
+            if (gateAcquired)
+                _pipelineGate.Release();
         }
     }
 

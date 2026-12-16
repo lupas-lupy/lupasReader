@@ -484,7 +484,7 @@ public partial class MainWindow : Window
             if (!string.IsNullOrEmpty(localPath) &&
                 (ComicSourceHelpers.IsSupportedComicFile(localPath) || Directory.Exists(localPath)))
             {
-                await _vm.OpenComicAsync(localPath, openInNewTabIfReading: true);
+                await _vm.OpenComicAsync(localPath, openInNewTabIfReading: true, addToLibrary: _vm.AddToLibraryFromExternal);
             }
         }
     }

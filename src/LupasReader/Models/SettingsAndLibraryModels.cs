@@ -177,6 +177,8 @@ public sealed class AppSettings
     public bool WindowFullscreen { get; set; } = false;
 
     public bool ExplorerRememberDriveFolder { get; set; } = false;
+    public bool AddToLibraryFromExplorer { get; set; } = false;
+    public bool AddToLibraryFromExternal { get; set; } = true;
     public string ExplorerLastFolder { get; set; } = "";
     public int ExplorerFilterIndex { get; set; } = 2;
     public int ExplorerSortIndex { get; set; } = 0;
@@ -295,6 +297,7 @@ public sealed class SessionTabEntry
     public string FilePath { get; set; } = "";
     public int CurrentPage { get; set; }
     public bool IsActive { get; set; }
+    public bool AddToLibrary { get; set; } = true;
 }
 
 public sealed class ExportOptions

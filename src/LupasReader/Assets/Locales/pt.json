@@ -598,5 +598,10 @@
     "ocr.toolbarButton": "OCR/Voz",
     "guided.ocrVoiceConfig": "Configuração OCR/Voz",
     "guided.panelTextTitle": "Texto do quadro",
-    "guided.copyTranslation": "Copiar tradução"
+    "guided.copyTranslation": "Copiar tradução",
+    "reader.addToLibrary": "Adicionar à biblioteca",
+    "library.addedToLibrary": "Adicionado à biblioteca",
+    "settings.addToLibraryFromExplorer": "Adicionar automaticamente HQs/livros à biblioteca ao abri-los",
+    "settings.addToLibraryFromExternal": "Adicionar automaticamente HQs/livros à biblioteca ao abri-los",
+    "settings.librarySection": "Biblioteca"
 }

@@ -223,6 +223,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public bool IsSimpleTabSelected => IsAppearanceTabSelected || IsInterfaceTabSelected || IsSystemTabSelected || IsExplorerTabSelected;
 
     [ObservableProperty] private int _explorerDriveBehaviorIndex; // 0=Ir a raíz, 1=Recordar carpeta
+    [ObservableProperty] private bool _addToLibraryFromExplorer;
+    [ObservableProperty] private bool _addToLibraryFromExternal;
     public bool IsEpubCustomTheme => EpubThemeIndex == 3;
     public bool IsComicReaderBgCustom => ComicReaderBgIndex == 5;
     public bool IsGlobalReaderBgCustom => GlobalReaderBgIndex == 5;
@@ -356,6 +358,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
         ThemeIndex = _settings.Theme == "light" ? 1 : 0;
         LibraryCardScaleIndex = Math.Clamp(_settings.LibraryCardScaleIndex, 0, 3);
         ExplorerDriveBehaviorIndex = _settings.ExplorerRememberDriveFolder ? 1 : 0;
+        AddToLibraryFromExplorer = _settings.AddToLibraryFromExplorer;
+        AddToLibraryFromExternal = _settings.AddToLibraryFromExternal;
         GlobalReaderBgIndex = BgKeyToIndex(_settings.ReaderBg);
         GlobalReaderBgColor = BgKeyToColor(_settings.ReaderBg, _settings.Theme);
         NightFilter = _settings.NightFilter;
@@ -547,6 +551,20 @@ public sealed partial class SettingsViewModel : ViewModelBase
         bool remember = value == 1;
         _settings.ExplorerRememberDriveFolder = remember;
         _settingsRepo.Set(nameof(AppSettings.ExplorerRememberDriveFolder), remember);
+    }
+
+    partial void OnAddToLibraryFromExplorerChanged(bool value)
+    {
+        if (_suppressSave) return;
+        _settings.AddToLibraryFromExplorer = value;
+        _settingsRepo.Set(nameof(AppSettings.AddToLibraryFromExplorer), value);
+    }
+
+    partial void OnAddToLibraryFromExternalChanged(bool value)
+    {
+        if (_suppressSave) return;
+        _settings.AddToLibraryFromExternal = value;
+        _settingsRepo.Set(nameof(AppSettings.AddToLibraryFromExternal), value);
     }
 
     // ── Cambios de Cómic actual ──

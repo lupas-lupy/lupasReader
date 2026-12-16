@@ -663,5 +663,10 @@
     "ocr.toolbarButton": "OCR/Voice",
     "guided.ocrVoiceConfig": "OCR/Voice settings",
     "guided.panelTextTitle": "Panel text",
-    "guided.copyTranslation": "Copy translation"
+    "guided.copyTranslation": "Copy translation",
+    "reader.addToLibrary": "Add to library",
+    "library.addedToLibrary": "Added to library",
+    "settings.addToLibraryFromExplorer": "Automatically add comics/books to library when opening them",
+    "settings.addToLibraryFromExternal": "Automatically add comics/books to library when opening them",
+    "settings.librarySection": "Library"
 }

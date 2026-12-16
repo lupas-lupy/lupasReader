@@ -375,6 +375,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private Color _readerBgColor = Color.Parse("#0d0d16");
     [ObservableProperty] private bool _isEffectsOpen;
     [ObservableProperty] private bool _isMetadataOpen;
+    [ObservableProperty] private bool _isNotInLibrary;
     [ObservableProperty] private int _comicReaderBgIndex;
     [ObservableProperty] private Color _comicReaderBgColor = Color.Parse("#0d0d16");
     private bool _suppressEffectsSync;
@@ -535,6 +536,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public event Action<int>? BoundaryReached;
     public event Action<int>? WebtoonPageJumpRequested;
     public event Action? CoverUpdated;
+    public event Action? AddedToLibrary;
 
     public ReaderViewModel(
         IComicSource source,
@@ -552,7 +554,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         EffectPresetRepository? presetRepo = null,
         IOcrService? ocrService = null,
         ITtsService? ttsService = null,
-        ITranslationService? translationService = null)
+        ITranslationService? translationService = null,
+        bool isNotInLibrary = false)
     {
         _source = source;
         _imgProc = imgProc;
@@ -564,6 +567,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _logService = logService;
         _annotationRepo = annotationRepo;
         _settingsRepo = settingsRepo;
+        _isNotInLibrary = isNotInLibrary;
         _ocr = ocrService ?? OcrServiceFactory.Create();
         _ocrTts = ttsService ?? TtsServiceFactory.Create();
         _translationService = translationService;
@@ -572,7 +576,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         Effects = new ComicEffectsViewModel(presetRepo, settings, loc, showReaderBg: true);
         Effects.SettingsChanged += (s, reRender) =>
         {
-            _libraryRepo.SaveImageSettings(ComicPath, s);
+            SaveImageSettingsToLibrary(s);
             ApplyUpdatedComicImageSettings(s, reRender);
         };
         Effects.ResetToDefaultsRequested += ResetComicEffects;
@@ -743,7 +747,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         if (adaptFromCurrentWidth)
         {
             ComicImage.ThumbColumns = cols;
-            _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+            SaveImageSettingsToLibrary(ComicImage);
         }
     }
 
@@ -756,7 +760,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         if (persist)
         {
             ComicImage.ThumbColumns = clamped;
-            _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+            SaveImageSettingsToLibrary(ComicImage);
         }
     }
 
@@ -1041,6 +1045,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
     private void TrySaveCover(SharedBitmap shared)
     {
+        if (IsNotInLibrary) return;
         var existing = _libraryRepo.GetByPath(ComicPath);
         int existingWidth = existing?.CoverBytes is { Length: > 0 }
             ? (ComicSourceHelpers.IdentifyImage(existing.CoverBytes)?.Width ?? 0)
@@ -1073,7 +1078,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
     public async Task EnsureCoverIfMissingAsync()
     {
-        if (_disposed || _source.Pages.Count == 0) return;
+        if (_disposed || IsNotInLibrary || _source.Pages.Count == 0) return;
         var existing = _libraryRepo.GetByPath(ComicPath);
         if (existing?.CoverBytes is { Length: > 0 }) return;
 
@@ -1248,7 +1253,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                     double currentWebtoonZoom = Math.Clamp(ZoomFactor, 0.25, 4.0);
                     _savedWebtoonZoom = currentWebtoonZoom;
                     ComicImage.WebtoonZoom = currentWebtoonZoom;
-                    _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+                    SaveImageSettingsToLibrary(ComicImage);
 
                     if (_savedNonWebtoonFitMode.HasValue)
                     {
@@ -1296,7 +1301,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         double clamped = Math.Clamp(value, 0.25, 4.0);
         _savedWebtoonZoom = clamped;
         ComicImage.WebtoonZoom = clamped;
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     [RelayCommand]
@@ -1502,7 +1507,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private void ResetComicEffects()
     {
         var defs = ComicImageSettings.FromDefaults(_settings);
-        _libraryRepo.SaveImageSettings(ComicPath, null);
+        SaveImageSettingsToLibrary(null);
         ApplyUpdatedComicImageSettings(defs, reRenderPages: true);
     }
 
@@ -1510,91 +1515,91 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     {
         if (_suppressEffectsSync) return;
         ComicImage.Brightness = value;
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     partial void OnContrastChanged(int value)
     {
         if (_suppressEffectsSync) return;
         ComicImage.Contrast = value;
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     partial void OnSharpChanged(int value)
     {
         if (_suppressEffectsSync) return;
         ComicImage.Sharp = value;
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     partial void OnGammaChanged(int value)
     {
         if (_suppressEffectsSync) return;
         ComicImage.Gamma = Math.Clamp(value, 30, 250);
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     partial void OnBlackLevelChanged(int value)
     {
         if (_suppressEffectsSync) return;
         ComicImage.BlackLevel = Math.Clamp(value, -20, 25);
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     partial void OnExposureChanged(int value)
     {
         if (_suppressEffectsSync) return;
         ComicImage.Exposure = Math.Clamp(value, -30, 30);
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     partial void OnTempOriginalChanged(int value)
     {
         if (_suppressEffectsSync) return;
         ComicImage.TempOriginal = Math.Clamp(value, 2000, 12000);
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     partial void OnTempIntendedChanged(int value)
     {
         if (_suppressEffectsSync) return;
         ComicImage.TempIntended = Math.Clamp(value, 2000, 12000);
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     partial void OnSaturationChanged(int value)
     {
         if (_suppressEffectsSync) return;
         ComicImage.Saturation = Math.Clamp(value, 0, 200);
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     partial void OnWarmPaperFilterChanged(bool value)
     {
         if (_suppressEffectsSync) return;
         ComicImage.WarmPaperFilter = value;
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     partial void OnGrayscaleCleanFilterChanged(bool value)
     {
         if (_suppressEffectsSync) return;
         ComicImage.GrayscaleCleanFilter = value;
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     partial void OnInvertColorsFilterChanged(bool value)
     {
         if (_suppressEffectsSync) return;
         ComicImage.InvertColorsFilter = value;
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
     }
 
     partial void OnAutoLevelsChanged(bool value)
     {
         if (_suppressEffectsSync) return;
         ComicImage.AutoLevels = value;
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
         _cache.InvalidateProcessedCache();
         _ = RenderCurrentPageAsync();
     }
@@ -1603,7 +1608,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     {
         if (_suppressEffectsSync) return;
         ComicImage.AutoCrop = value;
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
         _cache.InvalidateProcessedCache();
         _ = RenderCurrentPageAsync();
     }
@@ -1616,7 +1621,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         {
             string hex = $"#{ComicReaderBgColor.R:X2}{ComicReaderBgColor.G:X2}{ComicReaderBgColor.B:X2}";
             ComicImage.ReaderBg = hex;
-            _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+            SaveImageSettingsToLibrary(ComicImage);
             ApplyReaderBackground();
             return;
         }
@@ -1629,7 +1634,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             _ => "default"
         };
         ComicImage.ReaderBg = key;
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
         ApplyReaderBackground();
         _suppressEffectsSync = true;
         SyncEffectsBackgroundFields();
@@ -1645,7 +1650,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _suppressEffectsSync = false;
         OnPropertyChanged(nameof(IsComicReaderBgCustom));
         ComicImage.ReaderBg = hex;
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
         ApplyReaderBackground();
     }
 
@@ -1702,7 +1707,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         Rotation = (Rotation + 90) % 360;
         ComicImage.Rotation = Rotation;
         ComicImage.PageRotations?.Remove(CurrentIndex);
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
         ShowHud(_loc.Translate("hud.rotation", ("deg", Rotation)));
     }
 
@@ -1713,7 +1718,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         Rotation = (Rotation + 90) % 360;
         ComicImage.PageRotations ??= new Dictionary<int, int>();
         ComicImage.PageRotations[CurrentIndex] = Rotation;
-        _libraryRepo.SaveImageSettings(ComicPath, ComicImage);
+        SaveImageSettingsToLibrary(ComicImage);
         ShowHud(_loc.Translate("hud.rotationPage", ("deg", Rotation)));
     }
 
@@ -3631,10 +3636,31 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }, ct);
     }
 
+    private void SaveImageSettingsToLibrary(ComicImageSettings? settings)
+    {
+        if (!IsNotInLibrary)
+            _libraryRepo.SaveImageSettings(ComicPath, settings);
+    }
+
+    [RelayCommand]
+    private void AddToLibrary()
+    {
+        if (!IsNotInLibrary) return;
+        _libraryRepo.TouchOpened(ComicPath, TotalPages, ComicImage, _source.Metadata);
+        _libraryRepo.UpdateProgress(ComicPath, CurrentIndex, TotalPages);
+        if (ComicImage is not null)
+            SaveImageSettingsToLibrary(ComicImage);
+        IsNotInLibrary = false;
+        AddedToLibrary?.Invoke();
+        _ = EnsureCoverIfMissingAsync();
+        ShowHud(_loc["library.addedToLibrary"], force: true);
+    }
+
     public void SaveProgressNow()
     {
         if (_disposed || TotalPages == 0) return;
-        _libraryRepo.UpdateProgress(ComicPath, CurrentIndex, TotalPages);
+        if (!IsNotInLibrary)
+            _libraryRepo.UpdateProgress(ComicPath, CurrentIndex, TotalPages);
         _onSessionChanged();
     }
 

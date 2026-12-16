@@ -108,6 +108,8 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.TtsAutoScroll), out v) && bool.TryParse(v, out b)) s.TtsAutoScroll = b;
 
         if (map.TryGetValue(nameof(AppSettings.ExplorerRememberDriveFolder), out v) && bool.TryParse(v, out b)) s.ExplorerRememberDriveFolder = b;
+        if (map.TryGetValue(nameof(AppSettings.AddToLibraryFromExplorer), out v) && bool.TryParse(v, out b)) s.AddToLibraryFromExplorer = b;
+        if (map.TryGetValue(nameof(AppSettings.AddToLibraryFromExternal), out v) && bool.TryParse(v, out b)) s.AddToLibraryFromExternal = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerLastFolder), out v)) s.ExplorerLastFolder = v;
         if (map.TryGetValue(nameof(AppSettings.ExplorerFilterIndex), out v) && int.TryParse(v, out i)) s.ExplorerFilterIndex = Math.Clamp(i, 0, 4);
         if (map.TryGetValue(nameof(AppSettings.ExplorerSortIndex), out v) && int.TryParse(v, out i)) s.ExplorerSortIndex = Math.Clamp(i, 0, 2);
@@ -260,6 +262,8 @@ public sealed class SettingsRepository
             (nameof(AppSettings.TtsHighlightParagraph), s.TtsHighlightParagraph),
             (nameof(AppSettings.TtsAutoScroll), s.TtsAutoScroll),
             (nameof(AppSettings.ExplorerRememberDriveFolder), s.ExplorerRememberDriveFolder),
+            (nameof(AppSettings.AddToLibraryFromExplorer), s.AddToLibraryFromExplorer),
+            (nameof(AppSettings.AddToLibraryFromExternal), s.AddToLibraryFromExternal),
             (nameof(AppSettings.ExplorerLastFolder), s.ExplorerLastFolder),
             (nameof(AppSettings.ExplorerFilterIndex), s.ExplorerFilterIndex),
             (nameof(AppSettings.ExplorerSortIndex), s.ExplorerSortIndex),

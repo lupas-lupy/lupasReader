@@ -187,7 +187,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             BatchExportVm.Open();
             BatchExportVm.AddFiles(paths);
         };
-        Explorer.FileOpenRequested += fp => _ = OpenComicAsync(fp, openInNewTabIfReading: true);
+        Explorer.FileOpenRequested += fp => _ = OpenComicAsync(fp, openInNewTabIfReading: true, addToLibrary: _settings.AddToLibraryFromExplorer);
         Explorer.SendToBatchExportRequested += paths =>
         {
             if (BatchExportVm.IsProgressModalOpen || BatchExportVm.IsConverting) return;
@@ -227,7 +227,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         SettingsVm.PluginsChanged += () =>
         {
             foreach (var t in Tabs)
+            {
                 t.Reader?.RefreshOcrEngineOptions();
+                t.Reader?.RefreshOcrTtsVoices();
+                t.EpubReader?.RefreshTtsVoices();
+            }
         };
         ExportVm.ShowNotification = ShowAlert;
 
@@ -279,7 +283,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
                     if (!File.Exists(st.FilePath) && !Directory.Exists(st.FilePath)) continue;
                     var tab = AcquireInitTab(ref firstUsed);
-                    tab.SetPending(st.FilePath, st.CurrentPage);
+                    tab.SetPending(st.FilePath, st.CurrentPage, st.AddToLibrary);
                     if (st.IsActive)
                         targetActive = tab;
                 }
@@ -312,7 +316,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         if (hasCliFile)
         {
-            await OpenComicAsync(initialCliFile!);
+            await OpenComicAsync(initialCliFile!, addToLibrary: _settings.AddToLibraryFromExternal);
         }
     }
 
@@ -350,7 +354,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
             string fp = tab.PendingPath!;
             int page = tab.PendingPage;
-            bool ok = await OpenComicInTabAsync(fp, tab, forcePage: page, silentErrors: silentErrors, activate: ReferenceEquals(ActiveTab, tab));
+            bool addToLibrary = tab.PendingAddToLibrary;
+            bool ok = await OpenComicInTabAsync(fp, tab, forcePage: page, silentErrors: silentErrors, activate: ReferenceEquals(ActiveTab, tab), addToLibrary: addToLibrary);
             if (!ok && Tabs.Count > 1 && Tabs.Contains(tab))
                 CloseTab(tab);
             PersistSession();
@@ -495,13 +500,15 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         ActivateTab(Tabs[nextIdx]);
     }
 
+    public bool AddToLibraryFromExternal => _settings.AddToLibraryFromExternal;
+
     [RelayCommand]
     public async Task OpenFileDialogAsync()
     {
         if (RequestOpenFilePathAsync is null) return;
         string? fp = await RequestOpenFilePathAsync();
         if (!string.IsNullOrWhiteSpace(fp))
-            await OpenComicAsync(fp);
+            await OpenComicAsync(fp, addToLibrary: _settings.AddToLibraryFromExternal);
     }
 
     [RelayCommand]
@@ -510,7 +517,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (RequestOpenFolderPathAsync is null) return;
         string? folder = await RequestOpenFolderPathAsync();
         if (!string.IsNullOrWhiteSpace(folder))
-            await OpenComicAsync(folder);
+            await OpenComicAsync(folder, addToLibrary: _settings.AddToLibraryFromExternal);
     }
 
     public async Task OpenAdjacentComicAsync(int delta)
@@ -535,8 +542,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         await OpenComicInTabAsync(nextPath, ActiveTab);
     }
 
-    public async Task<bool> OpenComicAsync(string filePath, bool openInNewTabIfReading = true)
+    public async Task<bool> OpenComicAsync(string filePath, bool openInNewTabIfReading = true, bool? addToLibrary = null)
     {
+        bool shouldAdd = addToLibrary ?? _settings.AddToLibraryFromExternal;
         var existing = Tabs.FirstOrDefault(t =>
             (t.IsReaderMode && string.Equals(t.Reader?.ComicPath, filePath, StringComparison.OrdinalIgnoreCase)) ||
             (t.IsEpubMode && string.Equals(t.EpubReader?.BookPath, filePath, StringComparison.OrdinalIgnoreCase)) ||
@@ -555,7 +563,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         }
 
         var tab = ActiveTab ?? Tabs[0];
-        bool ok = await OpenComicInTabAsync(filePath, tab);
+        bool ok = await OpenComicInTabAsync(filePath, tab, addToLibrary: shouldAdd);
         if (!ok && createdNewTab && Tabs.Count > 1 && Tabs.Contains(tab))
             CloseTab(tab);
         return ok;
@@ -566,7 +574,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         TabViewModel targetTab,
         int? forcePage = null,
         bool silentErrors = false,
-        bool activate = true)
+        bool activate = true,
+        bool addToLibrary = true)
     {
         if (!File.Exists(filePath) && !Directory.Exists(filePath))
         {
@@ -634,21 +643,25 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         }
 
         if (epubBook is not null)
-            return OpenEpubInTab(epubBook, filePath, targetTab, forcePage, activate);
+            return OpenEpubInTab(epubBook, filePath, targetTab, forcePage, activate, addToLibrary);
 
         var existingLib = _libraryRepo.GetByPath(filePath);
+        bool isNotInLibrary = !addToLibrary && existingLib is null;
         int savedPage = forcePage ?? existingLib?.CurrentPage ?? 0;
         var comicImg = existingLib?.ImageSettings?.Clone() ?? ComicImageSettings.FromDefaults(_settings);
 
-        _libraryRepo.TouchOpened(filePath, source!.Pages.Count, comicImg, source.Metadata);
-        if (_libraryLoadedOnce) Library.Refresh();
+        if (!isNotInLibrary)
+        {
+            _libraryRepo.TouchOpened(filePath, source!.Pages.Count, comicImg, source.Metadata);
+            if (_libraryLoadedOnce) Library.Refresh();
+        }
 
         int initialIdx = forcePage.HasValue
-            ? Math.Clamp(savedPage, 0, source.Pages.Count - 1)
-            : (_settings.ContinuePrevious == ContinueBehavior.Auto ? Math.Clamp(savedPage, 0, source.Pages.Count - 1) : 0);
+            ? Math.Clamp(savedPage, 0, source!.Pages.Count - 1)
+            : (_settings.ContinuePrevious == ContinueBehavior.Auto ? Math.Clamp(savedPage, 0, source!.Pages.Count - 1) : 0);
 
         var reader = new ReaderViewModel(
-            source,
+            source!,
             _imgProc,
             _libraryRepo,
             _thumbCacheRepo,
@@ -663,7 +676,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             _presetRepo,
             _ocrService,
             _ttsService,
-            _translationService);
+            _translationService,
+            isNotInLibrary);
 
         reader.ExportRequested += () =>
         {
@@ -681,10 +695,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         };
         reader.BoundaryReached += delta => HandleComicBoundary(reader, delta);
         reader.CoverUpdated += () => Library.Refresh();
+        reader.AddedToLibrary += () =>
+        {
+            if (_libraryLoadedOnce) Library.Refresh();
+            PersistSession();
+        };
 
         targetTab.SetReader(reader);
         PersistSession();
-        _ = reader.EnsureCoverIfMissingAsync();
+        if (!isNotInLibrary)
+            _ = reader.EnsureCoverIfMissingAsync();
 
         if (!activate)
             return true;
@@ -696,7 +716,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         if (!forcePage.HasValue && savedPage > 0 && _settings.ContinuePrevious == ContinueBehavior.Ask)
         {
-            _continueSavedPage = Math.Clamp(savedPage, 0, source.Pages.Count - 1);
+            _continueSavedPage = Math.Clamp(savedPage, 0, source!.Pages.Count - 1);
             _pendingContinueReader = reader;
             _pendingContinueEpub = null;
             ContinuePromptText = _loc.Translate("continue.prompt", ("page", _continueSavedPage + 1));
@@ -716,24 +736,29 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         string filePath,
         TabViewModel targetTab,
         int? forceChapter,
-        bool activate)
+        bool activate,
+        bool addToLibrary = true)
     {
         var existingLib = _libraryRepo.GetByPath(filePath);
+        bool isNotInLibrary = !addToLibrary && existingLib is null;
         string dbFilePath = existingLib?.FilePath ?? filePath;
         int savedChapter = forceChapter ?? existingLib?.CurrentPage ?? 0;
         var comicImg = existingLib?.ImageSettings?.Clone() ?? ComicImageSettings.FromDefaults(_settings);
         var ebookSettings = existingLib?.EbookSettings?.Clone() ?? EbookReaderSettings.FromDefaults(_settings);
 
-        _libraryRepo.TouchOpened(dbFilePath, book.Chapters.Count, comicImg, book.Metadata);
-        if (existingLib?.EbookSettings is null)
-            _libraryRepo.SaveEbookSettings(dbFilePath, ebookSettings);
-        if (existingLib?.CoverBytes is not { Length: > 0 })
+        if (!isNotInLibrary)
         {
-            var cover = book.GetOrRenderCoverBytes();
-            if (cover is { Length: > 0 })
-                _libraryRepo.UpdateCoverIfMissing(dbFilePath, cover);
+            _libraryRepo.TouchOpened(dbFilePath, book.Chapters.Count, comicImg, book.Metadata);
+            if (existingLib?.EbookSettings is null)
+                _libraryRepo.SaveEbookSettings(dbFilePath, ebookSettings);
+            if (existingLib?.CoverBytes is not { Length: > 0 })
+            {
+                var cover = book.GetOrRenderCoverBytes();
+                if (cover is { Length: > 0 })
+                    _libraryRepo.UpdateCoverIfMissing(dbFilePath, cover);
+            }
+            if (_libraryLoadedOnce) Library.Refresh();
         }
-        if (_libraryLoadedOnce) Library.Refresh();
 
         int initialIdx = forceChapter.HasValue
             ? Math.Clamp(savedChapter, 0, Math.Max(0, book.Chapters.Count - 1))
@@ -752,11 +777,17 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             _annotationRepo,
             _ttsService,
             _dictionaryService,
-            ebookSettings);
+            ebookSettings,
+            isNotInLibrary);
 
         epubVm.SettingsRequested += () => SettingsVm.Toggle();
         epubVm.HelpRequested += () => HelpVm.Open();
         epubVm.FullscreenRequested += ToggleFullscreen;
+        epubVm.AddedToLibrary += () =>
+        {
+            if (_libraryLoadedOnce) Library.Refresh();
+            PersistSession();
+        };
 
         targetTab.SetEpubReader(epubVm);
         PersistSession();
@@ -821,7 +852,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         if (_settings.EndOfComicAction == EndOfComicBehavior.Auto)
         {
-            _ = OpenComicAsync(sibling, openInNewTabIfReading: false);
+            _ = OpenComicAsync(sibling, openInNewTabIfReading: false, addToLibrary: !reader.IsNotInLibrary);
             return;
         }
 
@@ -838,7 +869,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         var path = _pendingAdjacentComicPath;
         _pendingAdjacentComicPath = null;
         if (!string.IsNullOrEmpty(path))
-            await OpenComicAsync(path, openInNewTabIfReading: false);
+            await OpenComicAsync(path, openInNewTabIfReading: false, addToLibrary: !(ActiveTab?.Reader?.IsNotInLibrary ?? false));
     }
 
     [RelayCommand]
@@ -1018,7 +1049,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     OrderIndex = order++,
                     FilePath = t.PendingPath!,
                     CurrentPage = t.PendingPage,
-                    IsActive = ReferenceEquals(t, ActiveTab)
+                    IsActive = ReferenceEquals(t, ActiveTab),
+                    AddToLibrary = t.PendingAddToLibrary
                 });
             }
             else if (t.IsReaderMode && t.Reader is not null)
@@ -1028,7 +1060,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     OrderIndex = order++,
                     FilePath = t.Reader.ComicPath,
                     CurrentPage = t.Reader.CurrentIndex,
-                    IsActive = ReferenceEquals(t, ActiveTab)
+                    IsActive = ReferenceEquals(t, ActiveTab),
+                    AddToLibrary = !t.Reader.IsNotInLibrary
                 });
             }
             else if (t.IsEpubMode && t.EpubReader is not null)
@@ -1038,7 +1071,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     OrderIndex = order++,
                     FilePath = t.EpubReader.BookPath,
                     CurrentPage = t.EpubReader.CurrentChapterIndex,
-                    IsActive = ReferenceEquals(t, ActiveTab)
+                    IsActive = ReferenceEquals(t, ActiveTab),
+                    AddToLibrary = !t.EpubReader.IsNotInLibrary
                 });
             }
             else if (t.IsExplorerMode && t.Explorer is not null)

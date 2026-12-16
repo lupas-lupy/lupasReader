@@ -138,6 +138,9 @@
                      ToolTip.Tip="{Binding Loc[toolbar.imageInfo]}"
                      Foreground="{DynamicResource TextSecondaryBrush}"
                      FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" />
+          <Button Classes="tb-icon" Command="{Binding AddToLibraryCommand}"
+                  IsVisible="{Binding IsNotInLibrary}"
+                  ToolTip.Tip="{Binding Loc[reader.addToLibrary]}" Content="➕" />
           <Button Classes="tb-icon" Command="{Binding RequestExportCommand}"
                   ToolTip.Tip="{Binding Loc[toolbar.export]}" Content="💾" />
           <Button Classes="tb-icon" Classes.active="{Binding NightFilter}"

@@ -21,6 +21,7 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
 
     public string? PendingPath { get; private set; }
     public int PendingPage { get; private set; }
+    public bool PendingAddToLibrary { get; private set; } = true;
     public bool IsPending => !string.IsNullOrEmpty(PendingPath);
     public bool IsPendingExplorer => PendingPath?.StartsWith("explorer://", StringComparison.OrdinalIgnoreCase) == true;
 
@@ -47,11 +48,12 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         };
     }
 
-    public void SetPending(string path, int page = 0)
+    public void SetPending(string path, int page = 0, bool addToLibrary = true)
     {
         ClearPending();
         PendingPath = path;
         PendingPage = page;
+        PendingAddToLibrary = addToLibrary;
         if (IsPendingExplorer)
         {
             string dir = path["explorer://".Length..];
@@ -72,6 +74,7 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
     {
         PendingPath = null;
         PendingPage = 0;
+        PendingAddToLibrary = true;
     }
 
     public void SetReader(ReaderViewModel reader)
