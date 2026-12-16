@@ -912,5 +912,158 @@
         </ScrollViewer>
       </Grid>
     </Border>
+
+    <!-- PANEL FLOTANTE: TRADUCCIÓN LOCAL (MOVIBLE Y REDIMENSIONABLE) -->
+    <Border x:Name="TranslationPanel"
+            x:DataType="vm:TranslationWindowViewModel"
+            IsVisible="False"
+            ZIndex="45"
+            Width="520"
+            Height="420"
+            MinWidth="380"
+            MinHeight="280"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Top"
+            CornerRadius="12"
+            Background="{DynamicResource BgPanelBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}"
+            BorderThickness="1">
+      <Grid>
+        <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" Margin="16">
+          <!-- Cabecera arrastrable -->
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10"
+                Background="Transparent"
+                Cursor="SizeAll"
+                PointerPressed="TranslationHeader_PointerPressed"
+                PointerMoved="TranslationHeader_PointerMoved"
+                PointerReleased="TranslationHeader_PointerReleased">
+            <TextBlock Text="{Binding Loc[translation.windowTitle]}"
+                       FontWeight="Bold" FontSize="14.5"
+                       Foreground="{DynamicResource AccentLightBrush}"
+                       VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="tb-icon"
+                    Click="CloseTranslationPanel_Click"
+                    Content="✕" Width="26" Height="26" />
+          </Grid>
+
+          <!-- Selector de modelo e idiomas NLLB -->
+          <StackPanel Grid.Row="1" Spacing="8" Margin="0,0,0,10">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+              <TextBlock Text="{Binding Loc[translation.modelLabel]}" VerticalAlignment="Center"
+                         Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,0,8,0" />
+              <ComboBox Grid.Column="1"
+                        ItemsSource="{Binding Targets}"
+                        SelectedItem="{Binding SelectedTarget, Mode=TwoWay}"
+                        HorizontalAlignment="Stretch"
+                        Margin="0,0,8,0" />
+              <Button Grid.Column="2"
+                      Classes="primary-btn"
+                      Command="{Binding TranslateCommand}"
+                      IsEnabled="{Binding !IsTranslating}"
+                      Content="{Binding Loc[translation.translateBtn]}"
+                      Padding="10,5" FontSize="12" />
+            </Grid>
+
+            <Grid ColumnDefinitions="*,Auto,*" IsVisible="{Binding IsNllbSelected}">
+              <ComboBox Grid.Column="0"
+                        ItemsSource="{Binding NllbLanguages}"
+                        SelectedItem="{Binding SelectedNllbSource, Mode=TwoWay}"
+                        HorizontalAlignment="Stretch"
+                        Margin="0,0,6,0" />
+              <Button Grid.Column="1"
+                      Classes="secondary-btn"
+                      Command="{Binding SwapNllbLanguagesCommand}"
+                      Content="⇄"
+                      Padding="8,4" FontSize="13"
+                      Margin="0,0,6,0" />
+              <ComboBox Grid.Column="2"
+                        ItemsSource="{Binding NllbLanguages}"
+                        SelectedItem="{Binding SelectedNllbTarget, Mode=TwoWay}"
+                        HorizontalAlignment="Stretch" />
+            </Grid>
+          </StackPanel>
+
+          <!-- Texto original -->
+          <StackPanel Grid.Row="2" Spacing="4" Margin="0,0,0,10">
+            <TextBlock Text="{Binding Loc[translation.originalLabel]}"
+                       FontSize="11.5" FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextSecondaryBrush}" />
+            <TextBox Text="{Binding OriginalText, Mode=TwoWay}"
+                     AcceptsReturn="True"
+                     TextWrapping="Wrap"
+                     MaxHeight="100"
+                     MinHeight="50"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     FontSize="12.5" />
+          </StackPanel>
+
+          <!-- Resultado -->
+          <Grid Grid.Row="3" RowDefinitions="Auto,*" Margin="0,0,0,10">
+            <TextBlock Grid.Row="0"
+                       Text="{Binding Loc[translation.resultLabel]}"
+                       FontSize="11.5" FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextSecondaryBrush}"
+                       Margin="0,0,0,4" />
+            <TextBox Grid.Row="1"
+                     Text="{Binding TranslatedText}"
+                     IsReadOnly="True"
+                     AcceptsReturn="True"
+                     TextWrapping="Wrap"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     FontSize="13" />
+          </Grid>
+
+          <!-- Pie: progreso, estado y acciones -->
+          <Grid Grid.Row="4" ColumnDefinitions="*,Auto,Auto">
+            <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center" Margin="0,0,8,0">
+              <ProgressBar IsVisible="{Binding IsTranslating}"
+                           IsIndeterminate="{Binding IsIndeterminate}"
+                           Minimum="0" Maximum="100"
+                           Value="{Binding ProgressValue}"
+                           Height="4" />
+              <TextBlock Text="{Binding StatusText}"
+                         FontSize="11.5"
+                         Foreground="{DynamicResource TextSecondaryBrush}"
+                         TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+
+            <Button Grid.Column="1"
+                    Classes="secondary-btn"
+                    Command="{Binding CancelCommand}"
+                    IsVisible="{Binding IsTranslating}"
+                    Content="{Binding Loc[translation.cancelBtn]}"
+                    Padding="10,5" FontSize="12" Margin="0,0,6,0" />
+
+            <Button Grid.Column="2"
+                    Classes="secondary-btn"
+                    Command="{Binding CopyTranslationCommand}"
+                    Content="{Binding Loc[translation.copyBtn]}"
+                    Padding="10,5" FontSize="12" />
+          </Grid>
+        </Grid>
+
+        <!-- Tiradores de redimensionado (borde derecho, inferior y esquina inferior derecha) -->
+        <Border Width="6" HorizontalAlignment="Right" VerticalAlignment="Stretch" Margin="0,12,0,16"
+                Background="Transparent" Cursor="SizeWestEast" Tag="E"
+                PointerPressed="TranslationResize_PointerPressed"
+                PointerMoved="TranslationResize_PointerMoved"
+                PointerReleased="TranslationResize_PointerReleased" />
+        <Border Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Margin="12,0,16,0"
+                Background="Transparent" Cursor="SizeNorthSouth" Tag="S"
+                PointerPressed="TranslationResize_PointerPressed"
+                PointerMoved="TranslationResize_PointerMoved"
+                PointerReleased="TranslationResize_PointerReleased" />
+        <Border Width="16" Height="16" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                Background="Transparent" Cursor="BottomRightCorner" Tag="SE"
+                PointerPressed="TranslationResize_PointerPressed"
+                PointerMoved="TranslationResize_PointerMoved"
+                PointerReleased="TranslationResize_PointerReleased">
+          <PathIcon Width="10" Height="10"
+                    HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,3,3"
+                    Foreground="{DynamicResource TextSecondaryBrush}" Opacity="0.55"
+                    Data="M14,4 L4,14 M14,9 L9,14" />
+        </Border>
+      </Grid>
+    </Border>
   </Grid>
 </UserControl>

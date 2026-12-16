@@ -121,9 +121,10 @@
                   Command="{Binding ToggleClickToTurnPageCommand}"
                   ToolTip.Tip="{Binding Loc[epub.clickToTurn]}" Content="👆" />
           <Button Classes="tb-icon" Classes.active="{Binding IsOcrSelectionActive}"
+                  IsEnabled="{Binding !IsGuidedViewActive}"
                   Command="{Binding ToggleOcrSelectionCommand}"
                   ToolTip.Tip="{Binding Loc[ocr.captureTooltip]}">
-            <TextBlock Text="OCR" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding Loc[ocr.toolbarButton]}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" />
           </Button>
           <Button Classes="tb-icon" Classes.active="{Binding IsMetadataOpen}"
                   Command="{Binding ToggleMetadataCommand}"
@@ -453,6 +454,11 @@
             <CheckBox Content="{Binding Loc[guided.autoTts]}"
                       IsChecked="{Binding GuidedViewAutoTts, Mode=TwoWay}"
                       FontSize="12" />
+            <CheckBox Content="{Binding Loc[guided.autoTtsTranslate]}"
+                      IsChecked="{Binding GuidedViewAutoTtsTranslate, Mode=TwoWay}"
+                      IsVisible="{Binding ShowGuidedAutoTtsTranslateOption}"
+                      Margin="16,0,0,0"
+                      FontSize="12" />
             <CheckBox Content="{Binding Loc[guided.autoAdvance]}"
                       IsChecked="{Binding GuidedViewAutoAdvance, Mode=TwoWay}"
                       IsEnabled="{Binding GuidedViewAutoTts}"
@@ -497,40 +503,113 @@
               </Grid>
             </StackPanel>
 
-            <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding HasOcrEngineChoice}">
-              <TextBlock Grid.Column="0" Text="{Binding Loc[ocr.engine]}"
-                         FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
-                         VerticalAlignment="Center" Margin="0,0,8,0" />
-              <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
-                        ItemsSource="{Binding OcrEngines}"
-                        SelectedIndex="{Binding SelectedOcrEngineIndex, Mode=TwoWay}">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="ocr:OcrEngineOption">
-                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-            </Grid>
-
-            <Grid ColumnDefinitions="Auto,*">
-              <TextBlock Grid.Column="0" Text="{Binding Loc[ocr.language]}"
-                         FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
-                         VerticalAlignment="Center" Margin="0,0,8,0" />
-              <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
-                        ItemsSource="{Binding OcrLanguages}"
-                        SelectedIndex="{Binding SelectedOcrLanguageIndex, Mode=TwoWay}">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="ocr:OcrLanguageOption">
-                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-            </Grid>
+            <Button Classes="secondary-btn" HorizontalAlignment="Stretch"
+                    Command="{Binding OpenOcrConfigFromGuidedCommand}"
+                    Content="{Binding Loc[guided.ocrVoiceConfig]}" />
 
             <Button Classes="secondary-btn" HorizontalAlignment="Stretch"
                     Command="{Binding ShowCurrentPanelOcrCommand}"
                     Content="{Binding Loc[guided.viewOcrText]}" />
           </StackPanel>
+        </Border>
+
+        <!-- Ventana flotante no modal: Texto de esta viñeta (movible y redimensionable) -->
+        <Border x:Name="GuidedPanelTextPanel"
+                IsVisible="{Binding IsGuidedPanelTextOpen}"
+                Width="540"
+                Height="260"
+                MinWidth="340"
+                MinHeight="180"
+                ClipToBounds="True"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Bottom"
+                Margin="16,0,0,54"
+                Background="{DynamicResource BgPanelBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="1"
+                CornerRadius="10"
+                ZIndex="37">
+          <Grid>
+            <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="14">
+              <Grid Grid.Row="0" x:Name="GuidedPanelTextHeader"
+                    ColumnDefinitions="*,Auto"
+                    Background="Transparent"
+                    Cursor="SizeAll"
+                    PointerPressed="GuidedPanelTextHeader_PointerPressed"
+                    PointerMoved="GuidedPanelTextHeader_PointerMoved"
+                    PointerReleased="GuidedPanelTextHeader_PointerReleased">
+                <TextBlock Grid.Column="0" Text="{Binding Loc[guided.panelTextTitle]}"
+                           FontSize="13.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="tb-icon" Content="✕"
+                        Command="{Binding CloseGuidedPanelTextCommand}" />
+              </Grid>
+
+              <TextBlock Grid.Row="1" Text="{Binding GuidedPanelTextStatus}"
+                         IsVisible="{Binding GuidedPanelTextStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                         FontSize="11.5" Foreground="{DynamicResource AccentLightBrush}"
+                         TextWrapping="Wrap" Margin="0,6,0,0" />
+
+              <Grid Grid.Row="2" x:Name="GuidedPanelTextGrid" ColumnDefinitions="*,0,0" Margin="0,6,0,8">
+                <TextBox Grid.Column="0"
+                         Text="{Binding GuidedPanelOcrText}"
+                         IsReadOnly="True"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         FontSize="13" />
+                <GridSplitter Grid.Column="1"
+                              Width="8"
+                              ResizeDirection="Columns"
+                              Background="Transparent"
+                              Cursor="SizeWestEast"
+                              IsVisible="{Binding ShowGuidedPanelTranslation}" />
+                <TextBox Grid.Column="2"
+                         IsVisible="{Binding ShowGuidedPanelTranslation}"
+                         Text="{Binding GuidedPanelTranslatedText}"
+                         IsReadOnly="True"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         FontSize="13" />
+              </Grid>
+
+              <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="8">
+                <Button Classes="primary-btn"
+                        Click="GuidedPanelCopyOriginal_Click"
+                        IsEnabled="{Binding HasGuidedPanelOcrText}"
+                        Content="{Binding Loc[ocr.copy]}" />
+                <Button Classes="secondary-btn"
+                        Click="GuidedPanelCopyTranslated_Click"
+                        IsVisible="{Binding ShowGuidedPanelTranslation}"
+                        IsEnabled="{Binding HasGuidedPanelTranslatedText}"
+                        Content="{Binding Loc[guided.copyTranslation]}" />
+              </StackPanel>
+            </Grid>
+
+            <!-- Tiradores de redimensionado -->
+            <Border Width="6" HorizontalAlignment="Right" VerticalAlignment="Stretch" Margin="0,10,0,14"
+                    Background="Transparent" Cursor="SizeWestEast" Tag="E"
+                    PointerPressed="GuidedPanelTextResize_PointerPressed"
+                    PointerMoved="GuidedPanelTextResize_PointerMoved"
+                    PointerReleased="GuidedPanelTextResize_PointerReleased" />
+            <Border Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Margin="10,0,14,0"
+                    Background="Transparent" Cursor="SizeNorthSouth" Tag="S"
+                    PointerPressed="GuidedPanelTextResize_PointerPressed"
+                    PointerMoved="GuidedPanelTextResize_PointerMoved"
+                    PointerReleased="GuidedPanelTextResize_PointerReleased" />
+            <Border Width="14" Height="14" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                    Background="Transparent" Cursor="BottomRightCorner" Tag="SE"
+                    PointerPressed="GuidedPanelTextResize_PointerPressed"
+                    PointerMoved="GuidedPanelTextResize_PointerMoved"
+                    PointerReleased="GuidedPanelTextResize_PointerReleased">
+              <PathIcon Width="9" Height="9"
+                        HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,3,3"
+                        Foreground="{DynamicResource TextSecondaryBrush}" Opacity="0.55"
+                        Data="M14,4 L4,14 M14,9 L9,14" />
+            </Border>
+          </Grid>
         </Border>
       </Panel>
     </Grid>
@@ -751,19 +830,22 @@
            ZIndex="45"
            PointerPressed="OcrBackdrop_PointerPressed">
       <Border x:Name="OcrDialogPanel"
-              Width="580"
-              MaxWidth="640"
+              Width="640"
+              Height="400"
+              MinWidth="440"
+              MinHeight="300"
+              ClipToBounds="True"
               VerticalAlignment="Center"
               HorizontalAlignment="Center"
               Background="{DynamicResource BgPanelBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}"
               BorderThickness="1"
               CornerRadius="12"
-              Padding="16"
               PointerPressed="OcrDialog_PointerPressed">
-        <StackPanel Spacing="9">
+        <Grid>
+        <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto,Auto" Margin="16">
           <!-- Cabecera movible -->
-          <Grid x:Name="OcrDialogHeader"
+          <Grid Grid.Row="0" x:Name="OcrDialogHeader"
                 ColumnDefinitions="*,Auto,Auto"
                 Background="Transparent"
                 Cursor="SizeAll"
@@ -777,13 +859,14 @@
             <CheckBox Grid.Column="1"
                       Content="{Binding Loc[ocr.keepMode]}"
                       IsChecked="{Binding OcrKeepSelectionMode, Mode=TwoWay}"
+                      IsVisible="{Binding !IsOcrConfigOnlyMode}"
                       FontSize="11.5" Margin="0,0,10,0" VerticalAlignment="Center" />
             <Button Grid.Column="2" Classes="tb-icon" Content="✕"
                     Command="{Binding CloseOcrResultCommand}" />
           </Grid>
 
           <!-- Motor OCR -->
-          <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding HasOcrEngineChoice}">
+          <Grid Grid.Row="1" ColumnDefinitions="Auto,*" IsVisible="{Binding HasOcrEngineChoice}" Margin="0,8,0,0">
             <TextBlock Grid.Column="0" Text="{Binding Loc[ocr.engine]}"
                        FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
                        VerticalAlignment="Center" Margin="0,0,10,0" />
@@ -799,7 +882,7 @@
           </Grid>
 
           <!-- Idioma OCR -->
-          <Grid ColumnDefinitions="Auto,*">
+          <Grid Grid.Row="2" ColumnDefinitions="Auto,*" Margin="0,8,0,0">
             <TextBlock Grid.Column="0" Text="{Binding Loc[ocr.language]}"
                        FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
                        VerticalAlignment="Center" Margin="0,0,10,0" />
@@ -815,38 +898,114 @@
             </ComboBox>
           </Grid>
 
+          <!-- Traducción local offline (si hay modelos instalados) -->
+          <StackPanel Grid.Row="3" Spacing="6" IsVisible="{Binding HasLocalTranslationModels}" Margin="0,8,0,0">
+            <CheckBox Content="{Binding Loc[ocr.translateLocal]}"
+                      IsChecked="{Binding OcrLocalTranslateEnabled, Mode=TwoWay}"
+                      FontSize="12" />
+
+            <StackPanel Spacing="6" IsVisible="{Binding ShowOcrLocalTranslation}">
+              <Grid ColumnDefinitions="Auto,*">
+                <TextBlock Grid.Column="0" Text="{Binding Loc[translation.modelLabel]}"
+                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                           VerticalAlignment="Center" Margin="0,0,10,0" />
+                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding OcrTranslationTargets}"
+                          SelectedItem="{Binding SelectedOcrTranslationTarget, Mode=TwoWay}" />
+              </Grid>
+
+              <Grid ColumnDefinitions="*,Auto,*" IsVisible="{Binding IsOcrTranslationNllbSelected}">
+                <ComboBox Grid.Column="0" HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding OcrNllbLanguages}"
+                          SelectedItem="{Binding SelectedOcrNllbSource, Mode=TwoWay}"
+                          Margin="0,0,6,0" />
+                <Button Grid.Column="1" Classes="secondary-btn"
+                        Command="{Binding SwapOcrNllbLanguagesCommand}"
+                        Content="⇄" Padding="8,4" FontSize="13" Margin="0,0,6,0" />
+                <ComboBox Grid.Column="2" HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding OcrNllbLanguages}"
+                          SelectedItem="{Binding SelectedOcrNllbTarget, Mode=TwoWay}" />
+              </Grid>
+
+              <TextBlock Text="{Binding OcrTranslationStatus}"
+                         IsVisible="{Binding OcrTranslationStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                         FontSize="11.5" Foreground="{DynamicResource AccentLightBrush}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </StackPanel>
+
           <!-- Mensaje de estado / sin texto -->
-          <TextBlock Text="{Binding OcrStatusMessage}"
+          <TextBlock Grid.Row="4" Text="{Binding OcrStatusMessage}"
                      IsVisible="{Binding OcrStatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                      FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}"
-                     TextWrapping="Wrap" />
+                     TextWrapping="Wrap" Margin="0,6,0,0" />
 
-          <!-- Texto reconocido editable -->
-          <TextBox x:Name="OcrResultBox"
-                   Text="{Binding OcrResultText, Mode=TwoWay}"
-                   AcceptsReturn="True"
-                   TextWrapping="Wrap"
-                   MinHeight="80"
-                   MaxHeight="135"
-                   FontSize="13.5" />
+          <!-- Texto reconocido editable (+ splitter vertical + traducción local) -->
+          <Grid Grid.Row="5" x:Name="OcrTextGrid" ColumnDefinitions="*,0,0" Margin="0,8,0,0">
+            <TextBox x:Name="OcrResultBox"
+                     Grid.Column="0"
+                     Text="{Binding OcrResultText, Mode=TwoWay}"
+                     AcceptsReturn="True"
+                     TextWrapping="Wrap"
+                     MinHeight="56"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     FontSize="13.5" />
+            <GridSplitter x:Name="OcrTextSplitter"
+                          Grid.Column="1"
+                          Width="8"
+                          ResizeDirection="Columns"
+                          Background="Transparent"
+                          Cursor="SizeWestEast"
+                          IsVisible="{Binding ShowOcrLocalTranslation}" />
+            <TextBox x:Name="OcrTranslatedBox"
+                     Grid.Column="2"
+                     IsVisible="{Binding ShowOcrLocalTranslation}"
+                     Text="{Binding OcrTranslatedText, Mode=TwoWay}"
+                     Watermark="{Binding Loc[translation.resultLabel]}"
+                     AcceptsReturn="True"
+                     TextWrapping="Wrap"
+                     MinHeight="56"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     FontSize="13.5" />
+          </Grid>
 
           <!-- Botones de acción -->
-          <StackPanel Orientation="Horizontal" Spacing="8">
+          <WrapPanel Grid.Row="6" Orientation="Horizontal" Margin="0,8,0,0">
             <Button x:Name="OcrCopyBtn" Classes="primary-btn"
                     IsEnabled="{Binding HasOcrText}"
                     Click="OcrCopyBtn_Click"
-                    Content="{Binding Loc[ocr.copy]}" />
+                    Content="{Binding Loc[ocr.copy]}"
+                    Margin="0,0,8,4" />
             <Button x:Name="OcrTranslateBtn" Classes="secondary-btn"
+                    IsVisible="{Binding !HasLocalTranslationModels}"
                     IsEnabled="{Binding HasOcrText}"
                     Click="OcrTranslateBtn_Click"
-                    Content="{Binding Loc[ocr.translate]}" />
+                    Content="{Binding Loc[ocr.translate]}"
+                    Margin="0,0,8,4" />
+            <Button Classes="secondary-btn"
+                    IsVisible="{Binding ShowOcrLocalTranslation}"
+                    IsEnabled="{Binding CanManualTranslateOcr}"
+                    Command="{Binding TranslateOcrTextNowCommand}"
+                    Content="{Binding Loc[translation.translateBtn]}"
+                    Margin="0,0,8,4" />
             <Button Classes="secondary-btn"
                     IsVisible="{Binding IsOcrTtsSupported}"
                     IsEnabled="{Binding HasOcrText}"
-                    Command="{Binding ToggleOcrTtsPlayCommand}">
+                    Command="{Binding ToggleOcrTtsPlayCommand}"
+                    Margin="0,0,8,4">
               <Panel>
                 <TextBlock Text="{Binding Loc[ocr.ttsSpeak]}" IsVisible="{Binding !IsOcrTtsPlaying}" />
                 <TextBlock Text="{Binding Loc[ocr.ttsStop]}" IsVisible="{Binding IsOcrTtsPlaying}" />
+              </Panel>
+            </Button>
+            <Button Classes="secondary-btn"
+                    IsVisible="{Binding ShowOcrTranslatedTtsButton}"
+                    IsEnabled="{Binding HasOcrTranslatedText}"
+                    Command="{Binding ToggleOcrTranslatedTtsPlayCommand}"
+                    Margin="0,0,8,4">
+              <Panel>
+                <TextBlock Text="{Binding Loc[ocr.ttsSpeakTranslated]}" IsVisible="{Binding !IsOcrTranslatedTtsPlaying}" />
+                <TextBlock Text="{Binding Loc[ocr.ttsStop]}" IsVisible="{Binding IsOcrTranslatedTtsPlaying}" />
               </Panel>
             </Button>
             <Button Classes="tb-icon"
@@ -854,20 +1013,37 @@
                     IsVisible="{Binding IsOcrTtsSupported}"
                     Command="{Binding ToggleOcrTtsConfigCommand}"
                     ToolTip.Tip="{Binding Loc[ocr.ttsConfig]}"
-                    Content="⚙" />
-          </StackPanel>
+                    Content="⚙"
+                    Margin="0,0,0,4" />
+          </WrapPanel>
 
           <!-- Configuración TTS exclusiva de OCR -->
-          <Border IsVisible="{Binding IsOcrTtsConfigOpen}"
+          <Border Grid.Row="7"
+                  IsVisible="{Binding IsOcrTtsConfigOpen}"
+                  Margin="0,6,0,0"
                   Background="{DynamicResource BgSecondaryBrush}"
                   BorderBrush="{DynamicResource BorderSubtleBrush}"
                   BorderThickness="1"
                   CornerRadius="8"
                   Padding="10">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="6">
               <TextBlock Text="{Binding Loc[ocr.ttsConfig]}"
                          FontSize="12.5" FontWeight="SemiBold"
                          Foreground="{DynamicResource TextPrimaryBrush}" />
+
+              <StackPanel Orientation="Horizontal" Spacing="6"
+                          IsVisible="{Binding ShowOcrLocalTranslation}"
+                          Margin="0,2,0,4">
+                <Button Classes="tb-icon" Classes.active="{Binding IsOcrTtsOriginalProfile}"
+                        Command="{Binding SelectOcrTtsProfileCommand}" CommandParameter="0"
+                        Content="{Binding Loc[ocr.ttsProfileOriginal]}"
+                        Padding="10,4" FontSize="12" />
+                <Button Classes="tb-icon" Classes.active="{Binding IsOcrTtsTranslatedProfile}"
+                        Command="{Binding SelectOcrTtsProfileCommand}" CommandParameter="1"
+                        Content="{Binding Loc[ocr.ttsProfileTranslated]}"
+                        Padding="10,4" FontSize="12" />
+              </StackPanel>
 
               <Grid ColumnDefinitions="Auto,*">
                 <TextBlock Grid.Column="0" Text="{Binding Loc[epub.ttsLanguage]}" FontSize="12"
@@ -937,8 +1113,32 @@
                 <Button Grid.Column="3" Classes="tb-icon" Content="↺" Command="{Binding ResetOcrTtsParamCommand}" CommandParameter="Pitch" />
               </Grid>
             </StackPanel>
+            </ScrollViewer>
           </Border>
-        </StackPanel>
+        </Grid>
+
+        <!-- Tiradores de redimensionado (borde derecho, inferior y esquina inferior derecha) -->
+        <Border Width="6" HorizontalAlignment="Right" VerticalAlignment="Stretch" Margin="0,12,0,16"
+                Background="Transparent" Cursor="SizeWestEast" Tag="E"
+                PointerPressed="OcrDialogResize_PointerPressed"
+                PointerMoved="OcrDialogResize_PointerMoved"
+                PointerReleased="OcrDialogResize_PointerReleased" />
+        <Border Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Margin="12,0,16,0"
+                Background="Transparent" Cursor="SizeNorthSouth" Tag="S"
+                PointerPressed="OcrDialogResize_PointerPressed"
+                PointerMoved="OcrDialogResize_PointerMoved"
+                PointerReleased="OcrDialogResize_PointerReleased" />
+        <Border Width="16" Height="16" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                Background="Transparent" Cursor="BottomRightCorner" Tag="SE"
+                PointerPressed="OcrDialogResize_PointerPressed"
+                PointerMoved="OcrDialogResize_PointerMoved"
+                PointerReleased="OcrDialogResize_PointerReleased">
+          <PathIcon Width="10" Height="10"
+                    HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,3,3"
+                    Foreground="{DynamicResource TextSecondaryBrush}" Opacity="0.55"
+                    Data="M14,4 L4,14 M14,9 L9,14" />
+        </Border>
+        </Grid>
       </Border>
     </Panel>
   </Grid>

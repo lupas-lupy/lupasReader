@@ -2170,13 +2170,13 @@ public sealed class ComicReaderTests : IDisposable
         await vm.ProcessOcrCropAsync(crop1);
         Assert.False(vm.IsOcrSelectionActive);
         Assert.True(vm.IsOcrResultOpen);
-        Assert.Equal("TEXT-auto", vm.OcrResultText);
+        Assert.Equal("text-auto", vm.OcrResultText);
 
         // Changing language re-runs OCR on the same crop and persists
         Assert.True(vm.OcrLanguages.Count >= 2);
         vm.SelectedOcrLanguageIndex = 1;
         await Task.Delay(50);
-        Assert.Equal("TEXT-en-US", vm.OcrResultText);
+        Assert.Equal("text-en-us", vm.OcrResultText);
         Assert.Equal("en-US", settingsRepo.Load().OcrLanguageTag);
 
         // Keep selection mode + OCR TTS settings persist
@@ -2841,6 +2841,40 @@ public sealed class ComicReaderTests : IDisposable
             Assert.Same(hybrid, ocr);
             Assert.NotNull(settingsVm);
             Assert.NotNull(mainVm);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+        }
+    }
+
+    [Fact]
+    public void MainWindowViewModel_CloseActiveTab_RestoresPreviouslyVisibleTab()
+    {
+        string dbPath = Path.Combine(Path.GetTempPath(), $"tab_hist_{Guid.NewGuid():N}.db");
+        try
+        {
+            var sc = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            App.ConfigureServices(sc);
+            sc.AddSingleton(_ => new AppDatabase(dbPath));
+
+            using var sp = sc.BuildServiceProvider();
+            var mainVm = sp.GetRequiredService<MainWindowViewModel>();
+            var tab0 = mainVm.ActiveTab!;
+            mainVm.NewTab();
+            var tab1 = mainVm.ActiveTab!;
+            mainVm.NewTab();
+            var tab2 = mainVm.ActiveTab!;
+
+            // Switch back to tab0, then to tab2, then close tab2 -> must restore tab0 (not adjacent tab1)
+            mainVm.ActivateTab(tab0);
+            mainVm.ActivateTab(tab2);
+            mainVm.CloseTab(tab2);
+
+            Assert.Same(tab0, mainVm.ActiveTab);
+            Assert.Equal(2, mainVm.Tabs.Count);
+            Assert.Contains(tab1, mainVm.Tabs);
         }
         finally
         {

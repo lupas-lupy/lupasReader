@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -49,12 +50,18 @@ public partial class LibraryView : UserControl
             _attachedLibraryVm = vm.Library;
             _attachedLibraryVm.PickCollectionCoverFileRequested += OnPickCollectionCoverFileRequested;
             _attachedLibraryVm.PropertyChanged += OnLibraryVmPropertyChanged;
+            RefreshLibraryGridLayout();
         }
     }
 
     private void OnLibraryVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_attachedLibraryVm is null) return;
+        if (e.PropertyName is nameof(LibraryViewModel.CardWidth) or nameof(LibraryViewModel.CoverHeight))
+        {
+            Dispatcher.UIThread.Post(RefreshLibraryGridLayout, DispatcherPriority.Render);
+            return;
+        }
         if (e.PropertyName == nameof(LibraryViewModel.IsCollectionNameDialogOpen) && _attachedLibraryVm.IsCollectionNameDialogOpen)
         {
             Dispatcher.UIThread.Post(() =>
@@ -67,6 +74,21 @@ public partial class LibraryView : UserControl
         {
             Dispatcher.UIThread.Post(() => NewTagTextBox.Focus(), DispatcherPriority.Input);
         }
+    }
+
+    private void RefreshLibraryGridLayout()
+    {
+        if (_attachedLibraryVm is null) return;
+        LibraryItemsControl.Layout = new UniformGridLayout
+        {
+            Orientation = Orientation.Horizontal,
+            MinColumnSpacing = 18,
+            MinRowSpacing = 18,
+            MinItemWidth = _attachedLibraryVm.CardWidth,
+            ItemsStretch = UniformGridLayoutItemsStretch.None,
+            ItemsJustification = UniformGridLayoutItemsJustification.Start
+        };
+        LibraryItemsControl.InvalidateMeasure();
     }
 
     private async void OnPickCollectionCoverFileRequested(long collectionId)
@@ -548,6 +570,18 @@ public partial class LibraryView : UserControl
 
     private Border? FindCardBorderForItem(ViewModelBase item)
     {
+        if (DataContext is MainWindowViewModel vm)
+        {
+            int idx = vm.Library.DisplayItems.IndexOf(item);
+            if (idx >= 0)
+            {
+                var elem = LibraryItemsControl.GetOrCreateElement(idx);
+                if (elem is Border b && b.Classes.Contains("lib-card"))
+                    return b;
+                return elem.GetVisualDescendants().OfType<Border>()
+                    .FirstOrDefault(x => x.Classes.Contains("lib-card"));
+            }
+        }
         foreach (var b in LibraryItemsControl.GetVisualDescendants().OfType<Border>())
         {
             if (b.Classes.Contains("lib-card") && ReferenceEquals(b.DataContext, item))
@@ -558,8 +592,38 @@ public partial class LibraryView : UserControl
 
     private void BringItemIntoView(ViewModelBase item)
     {
-        var border = FindCardBorderForItem(item);
-        border?.BringIntoView();
+        if (DataContext is not MainWindowViewModel vm) return;
+
+        int idx = vm.Library.DisplayItems.IndexOf(item);
+        if (idx < 0) return;
+
+        if (idx == 0)
+        {
+            LibraryScroll.Offset = new Vector(LibraryScroll.Offset.X, 0);
+            return;
+        }
+
+        if (idx == vm.Library.DisplayItems.Count - 1)
+        {
+            double maxY = Math.Max(0, LibraryScroll.Extent.Height - LibraryScroll.Viewport.Height);
+            LibraryScroll.Offset = new Vector(LibraryScroll.Offset.X, maxY);
+            return;
+        }
+
+        var realized = LibraryItemsControl.TryGetElement(idx);
+        if (realized is not null)
+        {
+            realized.BringIntoView();
+            return;
+        }
+
+        int cols = EstimateColumnsPerRow();
+        int row = idx / Math.Max(1, cols);
+        double cardH = vm.Library.CoverHeight + 92.0;
+        double targetY = 22.0 + row * (cardH + 18.0);
+        double maxOffset = Math.Max(0, LibraryScroll.Extent.Height - LibraryScroll.Viewport.Height);
+        double centeredY = Math.Clamp(targetY - LibraryScroll.Viewport.Height * 0.25, 0, maxOffset);
+        LibraryScroll.Offset = new Vector(LibraryScroll.Offset.X, centeredY);
     }
 
     private static bool IsClickInsideButton(object? source)

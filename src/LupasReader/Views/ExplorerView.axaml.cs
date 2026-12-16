@@ -80,10 +80,31 @@ public partial class ExplorerView : UserControl
         ApplySidebarLayout();
         ApplyBookmarksRowLayout();
         ApplyDetailColumnLayout();
+        RefreshExplorerGridLayout();
+    }
+
+    private void RefreshExplorerGridLayout()
+    {
+        if (_vm is null) return;
+        FilesItemsControl.Layout = new UniformGridLayout
+        {
+            Orientation = Orientation.Horizontal,
+            MinColumnSpacing = 16,
+            MinRowSpacing = 16,
+            MinItemWidth = _vm.CardWidth,
+            ItemsStretch = UniformGridLayoutItemsStretch.None,
+            ItemsJustification = UniformGridLayoutItemsJustification.Start
+        };
+        FilesItemsControl.InvalidateMeasure();
     }
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(ExplorerViewModel.CardWidth) or nameof(ExplorerViewModel.CoverHeight) or nameof(ExplorerViewModel.ShowFileSize))
+        {
+            Dispatcher.UIThread.Post(RefreshExplorerGridLayout, DispatcherPriority.Render);
+            return;
+        }
         if (e.PropertyName == nameof(ExplorerViewModel.IsEditingPath) && _vm is { IsEditingPath: true })
         {
             Dispatcher.UIThread.Post(() =>
@@ -606,8 +627,8 @@ public partial class ExplorerView : UserControl
         if (_vm is null) return 1;
         double itemWidth = _vm.CardWidth + 16.0;
         double available = FilesItemsControl.Bounds.Width;
-        if (available <= 0) available = FilesScroll.Bounds.Width - 40.0;
-        return Math.Max(1, (int)Math.Floor((available + 0.5) / itemWidth));
+        if (available <= 0) available = FilesScroll.Bounds.Width - 56.0;
+        return Math.Max(1, (int)Math.Floor((available + 16.0 + 0.5) / itemWidth));
     }
 
     private int GetFilesRowsPerPage()
@@ -628,8 +649,47 @@ public partial class ExplorerView : UserControl
     private void ScrollDisplayCardIntoView(int index)
     {
         if (_vm is null || index < 0 || index >= _vm.DisplayItems.Count) return;
-        var card = FindDisplayCardBorder(_vm.DisplayItems[index]);
-        card?.BringIntoView();
+
+        var scroll = _vm.IsDetailView ? DetailScroll : FilesScroll;
+        var container = _vm.IsDetailView ? DetailItemsControl : FilesItemsControl;
+
+        if (index == 0)
+        {
+            scroll.Offset = new Vector(scroll.Offset.X, 0);
+            return;
+        }
+
+        if (index == _vm.DisplayItems.Count - 1)
+        {
+            double maxY = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+            scroll.Offset = new Vector(scroll.Offset.X, maxY);
+            return;
+        }
+
+        var realized = container.TryGetElement(index);
+        if (realized is not null)
+        {
+            realized.BringIntoView();
+            return;
+        }
+
+        double targetY;
+        if (_vm.IsDetailView)
+        {
+            double rowH = _vm.DetailRowHeight + 2.0;
+            targetY = 4.0 + index * rowH;
+        }
+        else
+        {
+            int cols = GetWrapColumns();
+            int row = index / Math.Max(1, cols);
+            double cardH = _vm.CoverHeight + (_vm.ShowFileSize ? 68.0 : 52.0);
+            targetY = 24.0 + row * (cardH + 16.0);
+        }
+
+        double maxOffset = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+        double centeredY = Math.Clamp(targetY - scroll.Viewport.Height * 0.25, 0, maxOffset);
+        scroll.Offset = new Vector(scroll.Offset.X, centeredY);
     }
 
     private void OpenContextMenuForSelectedDisplayItem()
@@ -662,6 +722,17 @@ public partial class ExplorerView : UserControl
     private Border? FindDisplayCardBorder(object item)
     {
         var container = _vm is { IsDetailView: true } ? DetailItemsControl : FilesItemsControl;
+        if (_vm is not null)
+        {
+            int idx = _vm.DisplayItems.IndexOf(item);
+            if (idx >= 0)
+            {
+                var elem = container.GetOrCreateElement(idx);
+                if (elem is Border b) return b;
+                var inner = elem.GetVisualDescendants().OfType<Border>().FirstOrDefault();
+                if (inner is not null) return inner;
+            }
+        }
         foreach (var b in container.GetVisualDescendants().OfType<Border>())
         {
             if (ReferenceEquals(b.DataContext, item))

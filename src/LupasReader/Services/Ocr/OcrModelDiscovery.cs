@@ -48,9 +48,8 @@ public static class OcrModelDiscovery
 
         string? activeFolder = null;
         string? detPath = null;
-        bool detIsV4 = false;
-        var recModels = new List<DiscoveredOcrRecModel>();
-        var seenTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int bestDetRank = 0;
+        var recByTag = new Dictionary<string, (DiscoveredOcrRecModel Model, int Rank)>(StringComparer.OrdinalIgnoreCase);
         int totalOnnx = 0;
 
         foreach (var root in roots)
@@ -79,11 +78,11 @@ public static class OcrModelDiscovery
 
                 if (IsDetModel(lower))
                 {
-                    bool isV4 = lower.Contains("v4", StringComparison.Ordinal) || lower.Contains("v5", StringComparison.Ordinal);
-                    if (detPath is null || (isV4 && !detIsV4))
+                    int rank = GetDetRank(lower);
+                    if (detPath is null || rank > bestDetRank)
                     {
                         detPath = file;
-                        detIsV4 = isV4;
+                        bestDetRank = rank;
                         activeFolder = root;
                     }
                     continue;
@@ -95,18 +94,38 @@ public static class OcrModelDiscovery
                 if (IsRecModel(lower))
                 {
                     var (tag, displayName) = InferLanguageFromStem(stem, lower);
-                    if (!seenTags.Add(tag))
+                    int rank = GetRecRank(lower);
+                    if (recByTag.TryGetValue(tag, out var existing) && rank <= existing.Rank)
                         continue;
 
                     string? dictPath = ResolveCompanionDict(file, lower);
-                    recModels.Add(new DiscoveredOcrRecModel(tag, displayName, file, dictPath));
+                    recByTag[tag] = (new DiscoveredOcrRecModel(tag, displayName, file, dictPath), rank);
                     activeFolder = root;
                 }
             }
         }
 
+        var recModels = recByTag.Values.Select(v => v.Model).ToList();
         recModels.Sort((a, b) => string.Compare(a.DisplayName, b.DisplayName, StringComparison.CurrentCultureIgnoreCase));
         return new OcrModelInventory(activeFolder, detPath, recModels, totalOnnx);
+    }
+
+    private static int GetDetRank(string lowerStem)
+    {
+        bool isServer = lowerStem.Contains("server", StringComparison.Ordinal);
+        if (lowerStem.Contains("v5", StringComparison.Ordinal))
+            return isServer ? 5 : 4;
+        if (lowerStem.Contains("v4", StringComparison.Ordinal))
+            return isServer ? 3 : 2;
+        return 1;
+    }
+
+    private static int GetRecRank(string lowerStem)
+    {
+        if (lowerStem.Contains("v5", StringComparison.Ordinal)) return 5;
+        if (lowerStem.Contains("v4", StringComparison.Ordinal)) return 4;
+        if (lowerStem.Contains("v3", StringComparison.Ordinal)) return 3;
+        return 2;
     }
 
     private static bool IsDetModel(string lowerStem)

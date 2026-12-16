@@ -14,6 +14,7 @@ using LupasReader.Services;
 using LupasReader.Services.Epub;
 using LupasReader.Services.Ocr;
 using LupasReader.Services.Sources;
+using LupasReader.Services.Translation;
 using SkiaSharp;
 
 namespace LupasReader.ViewModels;
@@ -281,7 +282,18 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private int _activeThumbLoads;
     private readonly IOcrService _ocr;
     private readonly ITtsService _ocrTts;
+    private readonly ITranslationService? _translationService;
     private CancellationTokenSource? _ocrCts;
+    private CancellationTokenSource? _ocrTranslateCts;
+    private CancellationTokenSource? _guidedPanelTextCts;
+
+    private static void CancelAndDispose(ref CancellationTokenSource? cts)
+    {
+        var old = Interlocked.Exchange(ref cts, null);
+        if (old is null) return;
+        try { old.Cancel(); } catch (ObjectDisposedException) { }
+        try { old.Dispose(); } catch (ObjectDisposedException) { }
+    }
     private SKBitmap? _lastOcrCrop;
     private bool _suppressOcrSave;
     private bool _disposed;
@@ -432,10 +444,12 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private bool _guidedTtsActive;
     private IReadOnlyList<(string Text, SKRect PageRect)> _guidedSpeechQueue = [];
     private int _guidedSpeechQueueIndex;
+    private bool _guidedQueueIsTranslated;
 
     [ObservableProperty] private bool _isGuidedViewActive;
     [ObservableProperty] private bool _isGuidedViewOptionsOpen;
     [ObservableProperty] private bool _guidedViewAutoTts;
+    [ObservableProperty] private bool _guidedViewAutoTtsTranslate;
     [ObservableProperty] private bool _guidedViewAutoAdvance;
     [ObservableProperty] private bool _guidedViewLowercaseTts = true;
     [ObservableProperty] private bool _guidedViewShowTextHighlight = true;
@@ -450,6 +464,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private int _totalPanelsInPage;
 
     public string GuidedPanelLabel => TotalPanelsInPage > 0 ? $"{CurrentPanelIndex + 1} / {TotalPanelsInPage}" : "";
+    public bool ShowGuidedAutoTtsTranslateOption => GuidedViewAutoTts && HasLocalTranslationModels;
 
     // ═══════════════════════════════════════════════════════════════
     // OCR & OCR TTS
@@ -457,13 +472,29 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isOcrSelectionActive;
     [ObservableProperty] private bool _ocrKeepSelectionMode;
     [ObservableProperty] private bool _isOcrResultOpen;
+    [ObservableProperty] private bool _isOcrConfigOnlyMode;
     [ObservableProperty] private bool _isOcrScanning;
     [ObservableProperty] private string _ocrResultText = "";
     [ObservableProperty] private string _ocrStatusMessage = "";
+    [ObservableProperty] private bool _isGuidedPanelTextOpen;
+    [ObservableProperty] private string _guidedPanelOcrText = "";
+    [ObservableProperty] private string _guidedPanelTranslatedText = "";
+    [ObservableProperty] private string _guidedPanelTextStatus = "";
+    [ObservableProperty] private bool _isGuidedPanelTextLoading;
     [ObservableProperty] private int _selectedOcrEngineIndex;
     [ObservableProperty] private int _selectedOcrLanguageIndex;
     [ObservableProperty] private bool _isOcrTtsConfigOpen;
+    [ObservableProperty] private bool _hasLocalTranslationModels;
+    [ObservableProperty] private int _ocrTtsProfileIndex;
     [ObservableProperty] private bool _isOcrTtsPlaying;
+    [ObservableProperty] private bool _isOcrTranslatedTtsPlaying;
+    [ObservableProperty] private bool _ocrLocalTranslateEnabled;
+    [ObservableProperty] private TranslationTargetOption? _selectedOcrTranslationTarget;
+    [ObservableProperty] private NllbLanguageOption? _selectedOcrNllbSource;
+    [ObservableProperty] private NllbLanguageOption? _selectedOcrNllbTarget;
+    [ObservableProperty] private string _ocrTranslatedText = "";
+    [ObservableProperty] private bool _isOcrTranslating;
+    [ObservableProperty] private string _ocrTranslationStatus = "";
     [ObservableProperty] private int _ocrTtsLanguageFilterIndex;
     [ObservableProperty] private int _ocrTtsVoiceIndex = -1;
     [ObservableProperty] private int _ocrTtsAudioOutputIndex = -1;
@@ -471,6 +502,17 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private int _ocrTtsVolume = 100;
     [ObservableProperty] private int _ocrTtsPitch;
     [ObservableProperty] private bool _canAdjustOcrTtsPitch = true;
+
+    public bool IsOcrTtsOriginalProfile => OcrTtsProfileIndex == 0;
+    public bool IsOcrTtsTranslatedProfile => OcrTtsProfileIndex == 1;
+    public bool ShowOcrLocalTranslation => HasLocalTranslationModels && OcrLocalTranslateEnabled;
+    public bool IsOcrTranslationNllbSelected => ShowOcrLocalTranslation && SelectedOcrTranslationTarget?.IsNllb == true;
+    public bool HasOcrTranslatedText => !string.IsNullOrWhiteSpace(OcrTranslatedText);
+    public bool ShowOcrTranslatedTtsButton => IsOcrTtsSupported && ShowOcrLocalTranslation;
+    public bool CanManualTranslateOcr => ShowOcrLocalTranslation && HasOcrText && !IsOcrTranslating;
+    public bool ShowGuidedPanelTranslation => HasLocalTranslationModels && (OcrLocalTranslateEnabled || GuidedViewAutoTtsTranslate);
+    public bool HasGuidedPanelOcrText => !string.IsNullOrWhiteSpace(GuidedPanelOcrText);
+    public bool HasGuidedPanelTranslatedText => !string.IsNullOrWhiteSpace(GuidedPanelTranslatedText);
 
     public bool HasOcrText => !string.IsNullOrWhiteSpace(OcrResultText);
     public bool IsOcrSupported => _ocr.IsSupported;
@@ -481,6 +523,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public ObservableCollection<TtsLanguageFilterChoice> OcrTtsLanguages { get; } = [];
     public ObservableCollection<TtsVoiceChoice> OcrTtsVoices { get; } = [];
     public ObservableCollection<TtsAudioOutputChoice> OcrTtsAudioOutputs { get; } = [];
+    public ObservableCollection<TranslationTargetOption> OcrTranslationTargets { get; } = [];
+    public ObservableCollection<NllbLanguageOption> OcrNllbLanguages { get; } = [];
     private readonly List<TtsVoiceChoice> _ocrTtsAllVoices = [];
 
     public event Action? ExportRequested;
@@ -507,7 +551,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         SettingsRepository? settingsRepo = null,
         EffectPresetRepository? presetRepo = null,
         IOcrService? ocrService = null,
-        ITtsService? ttsService = null)
+        ITtsService? ttsService = null,
+        ITranslationService? translationService = null)
     {
         _source = source;
         _imgProc = imgProc;
@@ -521,6 +566,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _settingsRepo = settingsRepo;
         _ocr = ocrService ?? OcrServiceFactory.Create();
         _ocrTts = ttsService ?? TtsServiceFactory.Create();
+        _translationService = translationService;
         _ocrTts.SpeakCompleted += OnOcrTtsSpeakCompleted;
 
         Effects = new ComicEffectsViewModel(presetRepo, settings, loc, showReaderBg: true);
@@ -1762,6 +1808,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _suppressOcrSave = true;
         OcrKeepSelectionMode = _settings.OcrKeepSelectionMode;
         GuidedViewAutoTts = _settings.GuidedViewAutoTts;
+        GuidedViewAutoTtsTranslate = _settings.GuidedViewAutoTtsTranslate;
         GuidedViewAutoAdvance = _settings.GuidedViewAutoAdvance;
         GuidedViewLowercaseTts = _settings.GuidedViewLowercaseTts;
         GuidedViewShowTextHighlight = _settings.GuidedViewShowTextHighlight;
@@ -1773,26 +1820,145 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             ? fc : Color.FromRgb(0x9D, 0x7D, 0xD9);
         GuidedViewHighlightFillOpacity = Math.Clamp(_settings.GuidedViewHighlightFillOpacity, 0, 90);
 
-        RefreshOcrEngineOptions();
+        OcrNllbLanguages.Clear();
+        foreach (var lang in TranslationModelCatalog.NllbLanguages)
+            OcrNllbLanguages.Add(lang);
+        SelectedOcrNllbSource = OcrNllbLanguages.FirstOrDefault(l =>
+            string.Equals(l.ShortCode, _settings.OcrLocalTranslateNllbSource, StringComparison.OrdinalIgnoreCase))
+            ?? OcrNllbLanguages.FirstOrDefault(l => l.ShortCode == "en")
+            ?? OcrNllbLanguages.FirstOrDefault();
+        SelectedOcrNllbTarget = OcrNllbLanguages.FirstOrDefault(l =>
+            string.Equals(l.ShortCode, _settings.OcrLocalTranslateNllbTarget, StringComparison.OrdinalIgnoreCase))
+            ?? OcrNllbLanguages.FirstOrDefault(l => l.ShortCode == "es")
+            ?? OcrNllbLanguages.FirstOrDefault();
+        OcrLocalTranslateEnabled = _settings.OcrLocalTranslateEnabled;
 
-        OcrTtsRate = Math.Clamp(_settings.OcrTtsRate, -10, 10);
-        OcrTtsVolume = Math.Clamp(_settings.OcrTtsVolume, 0, 100);
-        OcrTtsPitch = Math.Clamp(_settings.OcrTtsPitch, -50, 50);
+        RefreshOcrEngineOptions();
+        RefreshLocalTranslationModels();
 
         _ocrTtsAllVoices.Clear();
         if (_ocrTts.IsSupported)
             _ocrTtsAllVoices.AddRange(_ocrTts.GetVoices());
 
         RebuildOcrTtsLanguages();
-        if (OcrTtsLanguages.Count > 0)
-        {
-            int lIdx = OcrTtsLanguages.ToList().FindIndex(l =>
-                string.Equals(l.Code, _settings.OcrTtsLanguageFilter, StringComparison.OrdinalIgnoreCase));
-            OcrTtsLanguageFilterIndex = lIdx >= 0 ? lIdx : 0;
-        }
-        RebuildFilteredOcrTtsVoices(_settings.OcrTtsVoiceName);
         RebuildOcrTtsAudioOutputs(_settings.OcrTtsAudioOutputId);
+        LoadActiveOcrTtsProfileToUi();
         _suppressOcrSave = false;
+    }
+
+    public void RefreshLocalTranslationModels()
+    {
+        var inv = TranslationModelDiscovery.DiscoverModels();
+        HasLocalTranslationModels = inv.HasAnyModel;
+        if (!HasLocalTranslationModels && OcrTtsProfileIndex != 0)
+            OcrTtsProfileIndex = 0;
+
+        bool prev = _suppressOcrSave;
+        _suppressOcrSave = true;
+        try
+        {
+            string? currentId = SelectedOcrTranslationTarget?.Id ?? _settings.OcrLocalTranslateModelId;
+            OcrTranslationTargets.Clear();
+
+            foreach (var model in inv.Models)
+            {
+                if (model.Descriptor.Kind == TranslationModelKind.OpusMt)
+                    OcrTranslationTargets.Add(new TranslationTargetOption(model.Descriptor.Id, model.Descriptor.DisplayName, directModel: model));
+            }
+
+            foreach (var bridge in inv.BridgePairs)
+            {
+                string label = $"{bridge.SourceLang.ToUpperInvariant()} → {bridge.TargetLang.ToUpperInvariant()} ({_loc["epub.translateLocalBridgeSuffix"]})";
+                OcrTranslationTargets.Add(new TranslationTargetOption($"bridge:{bridge.SourceLang}-{bridge.TargetLang}", label, bridgePair: bridge));
+            }
+
+            if (inv.NllbModel is { } nllb)
+                OcrTranslationTargets.Add(new TranslationTargetOption(nllb.Descriptor.Id, nllb.Descriptor.DisplayName, directModel: nllb));
+
+            SelectedOcrTranslationTarget = !string.IsNullOrWhiteSpace(currentId)
+                ? (OcrTranslationTargets.FirstOrDefault(t => string.Equals(t.Id, currentId, StringComparison.OrdinalIgnoreCase))
+                   ?? OcrTranslationTargets.FirstOrDefault())
+                : OcrTranslationTargets.FirstOrDefault();
+        }
+        finally
+        {
+            _suppressOcrSave = prev;
+        }
+
+        OnPropertyChanged(nameof(ShowOcrLocalTranslation));
+        OnPropertyChanged(nameof(IsOcrTranslationNllbSelected));
+        OnPropertyChanged(nameof(ShowOcrTranslatedTtsButton));
+        OnPropertyChanged(nameof(CanManualTranslateOcr));
+        OnPropertyChanged(nameof(ShowGuidedAutoTtsTranslateOption));
+        OnPropertyChanged(nameof(ShowGuidedPanelTranslation));
+    }
+
+    [RelayCommand]
+    private void SelectOcrTtsProfile(string? profileIdx)
+    {
+        if (!ShowOcrLocalTranslation)
+        {
+            OcrTtsProfileIndex = 0;
+            return;
+        }
+        if (int.TryParse(profileIdx, out int idx))
+            OcrTtsProfileIndex = Math.Clamp(idx, 0, 1);
+    }
+
+    partial void OnOcrTtsProfileIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsOcrTtsOriginalProfile));
+        OnPropertyChanged(nameof(IsOcrTtsTranslatedProfile));
+        LoadActiveOcrTtsProfileToUi();
+    }
+
+    private void LoadActiveOcrTtsProfileToUi()
+    {
+        bool prev = _suppressOcrSave;
+        _suppressOcrSave = true;
+        try
+        {
+            bool translated = IsOcrTtsTranslatedProfile;
+            string langFilter = translated ? _settings.OcrTranslatedTtsLanguageFilter : _settings.OcrTtsLanguageFilter;
+            string voiceName = translated ? _settings.OcrTranslatedTtsVoiceName : _settings.OcrTtsVoiceName;
+            string audioId = translated
+                ? (string.IsNullOrWhiteSpace(_settings.OcrTranslatedTtsAudioOutputId)
+                    ? _settings.OcrTtsAudioOutputId
+                    : _settings.OcrTranslatedTtsAudioOutputId)
+                : _settings.OcrTtsAudioOutputId;
+            int rate = translated ? _settings.OcrTranslatedTtsRate : _settings.OcrTtsRate;
+            int volume = translated ? _settings.OcrTranslatedTtsVolume : _settings.OcrTtsVolume;
+            int pitch = translated ? _settings.OcrTranslatedTtsPitch : _settings.OcrTtsPitch;
+
+            OcrTtsRate = Math.Clamp(rate, -10, 10);
+            OcrTtsVolume = Math.Clamp(volume, 0, 100);
+            OcrTtsPitch = Math.Clamp(pitch, -50, 50);
+
+            if (OcrTtsLanguages.Count > 0)
+            {
+                int lIdx = OcrTtsLanguages.ToList().FindIndex(l =>
+                    string.Equals(l.Code, langFilter, StringComparison.OrdinalIgnoreCase));
+                OcrTtsLanguageFilterIndex = lIdx >= 0 ? lIdx : 0;
+            }
+
+            RebuildFilteredOcrTtsVoices(voiceName);
+
+            if (OcrTtsAudioOutputs.Count > 0)
+            {
+                int aIdx = !string.IsNullOrWhiteSpace(audioId)
+                    ? OcrTtsAudioOutputs.ToList().FindIndex(a => string.Equals(a.Id, audioId, StringComparison.OrdinalIgnoreCase))
+                    : -1;
+                OcrTtsAudioOutputIndex = aIdx >= 0 ? aIdx : 0;
+            }
+            else
+            {
+                OcrTtsAudioOutputIndex = -1;
+            }
+        }
+        finally
+        {
+            _suppressOcrSave = prev;
+        }
     }
 
     private void RebuildOcrTtsLanguages()
@@ -1900,16 +2066,50 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _settings.OcrKeepSelectionMode = OcrKeepSelectionMode;
         if (SelectedOcrLanguageIndex >= 0 && SelectedOcrLanguageIndex < OcrLanguages.Count)
             _settings.OcrLanguageTag = OcrLanguages[SelectedOcrLanguageIndex].Tag;
-        if (OcrTtsLanguageFilterIndex >= 0 && OcrTtsLanguageFilterIndex < OcrTtsLanguages.Count)
-            _settings.OcrTtsLanguageFilter = OcrTtsLanguages[OcrTtsLanguageFilterIndex].Code;
-        if (OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count)
-            _settings.OcrTtsVoiceName = OcrTtsVoices[OcrTtsVoiceIndex].Id;
-        if (OcrTtsAudioOutputIndex >= 0 && OcrTtsAudioOutputIndex < OcrTtsAudioOutputs.Count)
-            _settings.OcrTtsAudioOutputId = OcrTtsAudioOutputs[OcrTtsAudioOutputIndex].Id;
-        _settings.OcrTtsRate = OcrTtsRate;
-        _settings.OcrTtsVolume = OcrTtsVolume;
-        _settings.OcrTtsPitch = OcrTtsPitch;
+
+        string langFilter = OcrTtsLanguageFilterIndex >= 0 && OcrTtsLanguageFilterIndex < OcrTtsLanguages.Count
+            ? OcrTtsLanguages[OcrTtsLanguageFilterIndex].Code
+            : "";
+        string voiceName = OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count
+            ? OcrTtsVoices[OcrTtsVoiceIndex].Id
+            : "";
+        string audioId = OcrTtsAudioOutputIndex >= 0 && OcrTtsAudioOutputIndex < OcrTtsAudioOutputs.Count
+            ? OcrTtsAudioOutputs[OcrTtsAudioOutputIndex].Id
+            : "";
+
+        if (IsOcrTtsTranslatedProfile)
+        {
+            if (OcrTtsLanguageFilterIndex >= 0 && OcrTtsLanguageFilterIndex < OcrTtsLanguages.Count)
+                _settings.OcrTranslatedTtsLanguageFilter = langFilter;
+            if (OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count)
+                _settings.OcrTranslatedTtsVoiceName = voiceName;
+            if (OcrTtsAudioOutputIndex >= 0 && OcrTtsAudioOutputIndex < OcrTtsAudioOutputs.Count)
+                _settings.OcrTranslatedTtsAudioOutputId = audioId;
+            _settings.OcrTranslatedTtsRate = OcrTtsRate;
+            _settings.OcrTranslatedTtsVolume = OcrTtsVolume;
+            _settings.OcrTranslatedTtsPitch = OcrTtsPitch;
+        }
+        else
+        {
+            if (OcrTtsLanguageFilterIndex >= 0 && OcrTtsLanguageFilterIndex < OcrTtsLanguages.Count)
+                _settings.OcrTtsLanguageFilter = langFilter;
+            if (OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count)
+                _settings.OcrTtsVoiceName = voiceName;
+            if (OcrTtsAudioOutputIndex >= 0 && OcrTtsAudioOutputIndex < OcrTtsAudioOutputs.Count)
+                _settings.OcrTtsAudioOutputId = audioId;
+            _settings.OcrTtsRate = OcrTtsRate;
+            _settings.OcrTtsVolume = OcrTtsVolume;
+            _settings.OcrTtsPitch = OcrTtsPitch;
+        }
+        _settings.OcrLocalTranslateEnabled = OcrLocalTranslateEnabled;
+        if (SelectedOcrTranslationTarget is not null)
+            _settings.OcrLocalTranslateModelId = SelectedOcrTranslationTarget.Id;
+        if (SelectedOcrNllbSource is not null)
+            _settings.OcrLocalTranslateNllbSource = SelectedOcrNllbSource.ShortCode;
+        if (SelectedOcrNllbTarget is not null)
+            _settings.OcrLocalTranslateNllbTarget = SelectedOcrNllbTarget.ShortCode;
         _settings.GuidedViewAutoTts = GuidedViewAutoTts;
+        _settings.GuidedViewAutoTtsTranslate = GuidedViewAutoTtsTranslate;
         _settings.GuidedViewAutoAdvance = GuidedViewAutoAdvance;
         _settings.GuidedViewLowercaseTts = GuidedViewLowercaseTts;
         _settings.GuidedViewShowTextHighlight = GuidedViewShowTextHighlight;
@@ -1934,6 +2134,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
     partial void OnGuidedViewAutoTtsChanged(bool value)
     {
+        OnPropertyChanged(nameof(ShowGuidedAutoTtsTranslateOption));
         SaveOcrSettings();
         if (!value)
         {
@@ -1944,6 +2145,19 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             _ = RunGuidedPanelAutoTtsAsync(panel);
         }
     }
+
+    partial void OnGuidedViewAutoTtsTranslateChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowGuidedPanelTranslation));
+        SaveOcrSettings();
+        if (IsGuidedViewActive && GuidedViewAutoTts && ActiveGuidedPanelRect is SKRectI panel && !_suppressOcrSave)
+            _ = RunGuidedPanelAutoTtsAsync(panel);
+        else if (IsGuidedViewActive && IsGuidedPanelTextOpen && ActiveGuidedPanelRect is SKRectI p2 && !_suppressOcrSave)
+            _ = RefreshGuidedPanelTextAsync(p2);
+    }
+
+    partial void OnGuidedPanelOcrTextChanged(string value) => OnPropertyChanged(nameof(HasGuidedPanelOcrText));
+    partial void OnGuidedPanelTranslatedTextChanged(string value) => OnPropertyChanged(nameof(HasGuidedPanelTranslatedText));
 
     partial void OnGuidedViewAutoAdvanceChanged(bool value) => SaveOcrSettings();
     partial void OnGuidedViewLowercaseTtsChanged(bool value) => SaveOcrSettings();
@@ -1991,6 +2205,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         else
         {
             CancelGuidedAutoTts();
+            CancelAndDispose(ref _guidedPanelTextCts);
+            IsGuidedPanelTextOpen = false;
             IsGuidedViewActive = false;
             IsGuidedViewOptionsOpen = false;
             ActiveGuidedPanelRect = null;
@@ -2122,6 +2338,26 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
         if (GuidedViewAutoTts)
             _ = RunGuidedPanelAutoTtsAsync(panel);
+        else if (IsGuidedPanelTextOpen)
+            _ = RefreshGuidedPanelTextAsync(panel);
+    }
+
+    [RelayCommand]
+    public void OpenOcrConfigFromGuided()
+    {
+        RefreshLocalTranslationModels();
+        IsOcrConfigOnlyMode = true;
+        OcrStatusMessage = "";
+        IsOcrTtsConfigOpen = true;
+        IsOcrResultOpen = true;
+    }
+
+    [RelayCommand]
+    public void CloseGuidedPanelText()
+    {
+        CancelAndDispose(ref _guidedPanelTextCts);
+        IsGuidedPanelTextLoading = false;
+        IsGuidedPanelTextOpen = false;
     }
 
     [RelayCommand]
@@ -2129,44 +2365,113 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     {
         if (LeftBitmap?.Bitmap is null) return;
         var panel = ActiveGuidedPanelRect ?? new SKRectI(0, 0, LeftBitmap.Bitmap.Width, LeftBitmap.Bitmap.Height);
-        var crop = CropPanelBitmapWithEffects(LeftBitmap.Bitmap, panel);
-        if (crop is null) return;
 
         if (!IsGuidedViewActive)
         {
-            await ProcessOcrCropAsync(crop);
+            var crop = CropPanelBitmapWithEffects(LeftBitmap.Bitmap, panel);
+            if (crop is not null)
+                await ProcessOcrCropAsync(crop);
             return;
         }
 
-        _lastOcrCrop?.Dispose();
-        _lastOcrCrop = crop;
-        StopOcrTts();
-        IsOcrResultOpen = true;
-        IsOcrScanning = true;
-        OcrStatusMessage = _loc["ocr.scanning"];
-        OcrResultText = "";
+        IsGuidedPanelTextOpen = true;
+        if (!GuidedViewAutoTts || string.IsNullOrWhiteSpace(GuidedPanelOcrText))
+            await RefreshGuidedPanelTextAsync(panel);
+    }
+
+    private async Task RefreshGuidedPanelTextAsync(SKRectI panel)
+    {
+        if (LeftBitmap?.Bitmap is null || !_ocr.IsSupported) return;
+
+        CancelAndDispose(ref _guidedPanelTextCts);
+        var cts = new CancellationTokenSource();
+        _guidedPanelTextCts = cts;
+        var ct = cts.Token;
+
+        using var crop = CropPanelBitmapWithEffects(LeftBitmap.Bitmap, panel);
+        if (crop is null) return;
 
         string? langTag = SelectedOcrLanguageIndex >= 0 && SelectedOcrLanguageIndex < OcrLanguages.Count
             ? OcrLanguages[SelectedOcrLanguageIndex].Tag
             : null;
 
+        IsGuidedPanelTextLoading = true;
+        GuidedPanelTextStatus = _loc["ocr.scanning"];
+        GuidedPanelOcrText = "";
+        GuidedPanelTranslatedText = "";
+
         try
         {
-            string refined = await RecognizePanelWithBubbleRefinementAsync(_ocr, crop, panel, Rotation, MangaMode, langTag);
-            if (!string.IsNullOrWhiteSpace(refined))
+            var res = await _ocr.RecognizeAsync(crop, langTag, ct);
+            if (ct.IsCancellationRequested || _disposed || !IsGuidedViewActive)
+                return;
+
+            IReadOnlyList<string> blocks;
+            if (res.Success && !string.IsNullOrWhiteSpace(res.Text))
             {
-                OcrResultText = refined;
-                OcrStatusMessage = "";
+                if (res.Lines is { Count: > 0 })
+                {
+                    var initialBlocks = BuildGuidedSpeechBlocksWithCropRects(
+                        res.Lines, panel, crop.Width, crop.Height, Rotation, MangaMode);
+                    var refined = await RefineSpeechBlocksAsync(_ocr, crop, initialBlocks, langTag, ct);
+                    blocks = refined.Select(b => OcrTextPostProcessor.FormatScannedBubbleText(b.Text))
+                        .Where(s => !string.IsNullOrWhiteSpace(s))
+                        .ToList();
+                }
+                else
+                {
+                    string single = OcrTextPostProcessor.FormatScannedBubbleText(res.Text);
+                    blocks = string.IsNullOrWhiteSpace(single) ? [] : [single];
+                }
             }
             else
             {
-                OcrResultText = "";
-                OcrStatusMessage = _loc["ocr.noTextFound"];
+                blocks = [];
             }
+
+            if (ct.IsCancellationRequested) return;
+
+            GuidedPanelOcrText = string.Join(Environment.NewLine + Environment.NewLine, blocks);
+            if (blocks.Count == 0)
+            {
+                GuidedPanelTextStatus = _loc["ocr.noTextFound"];
+                return;
+            }
+
+            if (ShowGuidedPanelTranslation && _translationService is not null && SelectedOcrTranslationTarget is not null)
+            {
+                GuidedPanelTextStatus = _loc["translation.translating"];
+                var translatedBlocks = new List<string>(blocks.Count);
+                foreach (var blk in blocks)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var req = new TranslationRequest(
+                        Text: blk,
+                        DirectModel: SelectedOcrTranslationTarget.DirectModel,
+                        BridgePair: SelectedOcrTranslationTarget.BridgePair,
+                        NllbSourceCode: SelectedOcrTranslationTarget.IsNllb ? SelectedOcrNllbSource?.NllbCode : null,
+                        NllbTargetCode: SelectedOcrTranslationTarget.IsNllb ? SelectedOcrNllbTarget?.NllbCode : null);
+                    string tr = await _translationService.TranslateAsync(req, progress: null, ct);
+                    if (!string.IsNullOrWhiteSpace(tr))
+                        translatedBlocks.Add(tr);
+                }
+                if (!ct.IsCancellationRequested)
+                    GuidedPanelTranslatedText = string.Join(Environment.NewLine + Environment.NewLine, translatedBlocks);
+            }
+
+            if (!ct.IsCancellationRequested)
+                GuidedPanelTextStatus = "";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested)
+                GuidedPanelTextStatus = _loc.Translate("translation.error", ("msg", ex.Message));
         }
         finally
         {
-            IsOcrScanning = false;
+            if (!ct.IsCancellationRequested)
+                IsGuidedPanelTextLoading = false;
         }
     }
 
@@ -2276,6 +2581,14 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
         try
         {
+            if (IsGuidedPanelTextOpen)
+            {
+                IsGuidedPanelTextLoading = true;
+                GuidedPanelTextStatus = _loc["ocr.scanning"];
+                GuidedPanelOcrText = "";
+                GuidedPanelTranslatedText = "";
+            }
+
             var res = await _ocr.RecognizeAsync(crop, langTag, ct);
             if (ct.IsCancellationRequested || _disposed || !IsGuidedViewActive || !GuidedViewAutoTts)
                 return;
@@ -2293,11 +2606,82 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                     _guidedSpeechQueue = [(OcrTextPostProcessor.CleanLine(res.Text), SKRect.Empty)];
                 }
 
+                if (IsGuidedPanelTextOpen && !ct.IsCancellationRequested)
+                {
+                    GuidedPanelOcrText = string.Join(
+                        Environment.NewLine + Environment.NewLine,
+                        _guidedSpeechQueue.Select(b => OcrTextPostProcessor.FormatScannedBubbleText(b.Text))
+                            .Where(s => !string.IsNullOrWhiteSpace(s)));
+                }
+
+                _guidedQueueIsTranslated = false;
+                bool shouldTranslate = (GuidedViewAutoTtsTranslate || (IsGuidedPanelTextOpen && ShowGuidedPanelTranslation))
+                    && !ct.IsCancellationRequested
+                    && _guidedSpeechQueue.Count > 0
+                    && HasLocalTranslationModels
+                    && _translationService is not null
+                    && SelectedOcrTranslationTarget is not null;
+
+                if (shouldTranslate)
+                {
+                    if (IsGuidedPanelTextOpen)
+                        GuidedPanelTextStatus = _loc["translation.translating"];
+
+                    var translatedQueue = new List<(string Text, SKRect PageRect)>(_guidedSpeechQueue.Count);
+                    var translatedDisplay = new List<string>(_guidedSpeechQueue.Count);
+                    foreach (var block in _guidedSpeechQueue)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        string sourceText = OcrTextPostProcessor.FormatScannedBubbleText(block.Text);
+                        if (string.IsNullOrWhiteSpace(sourceText))
+                        {
+                            translatedQueue.Add((block.Text, block.PageRect));
+                            continue;
+                        }
+
+                        var req = new TranslationRequest(
+                            Text: sourceText,
+                            DirectModel: SelectedOcrTranslationTarget!.DirectModel,
+                            BridgePair: SelectedOcrTranslationTarget.BridgePair,
+                            NllbSourceCode: SelectedOcrTranslationTarget.IsNllb ? SelectedOcrNllbSource?.NllbCode : null,
+                            NllbTargetCode: SelectedOcrTranslationTarget.IsNllb ? SelectedOcrNllbTarget?.NllbCode : null);
+
+                        string translated = await _translationService!.TranslateAsync(req, progress: null, ct);
+                        translatedQueue.Add((string.IsNullOrWhiteSpace(translated) ? block.Text : translated, block.PageRect));
+                        if (!string.IsNullOrWhiteSpace(translated))
+                            translatedDisplay.Add(translated);
+                    }
+
+                    if (!ct.IsCancellationRequested)
+                    {
+                        if (IsGuidedPanelTextOpen)
+                            GuidedPanelTranslatedText = string.Join(Environment.NewLine + Environment.NewLine, translatedDisplay);
+
+                        if (GuidedViewAutoTtsTranslate)
+                        {
+                            _guidedSpeechQueue = translatedQueue;
+                            _guidedQueueIsTranslated = true;
+                        }
+                    }
+                }
+
+                if (IsGuidedPanelTextOpen && !ct.IsCancellationRequested)
+                    GuidedPanelTextStatus = "";
+
                 if (!ct.IsCancellationRequested && _guidedSpeechQueue.Count > 0)
                     StartGuidedSpeechBlock(0);
             }
+            else if (IsGuidedPanelTextOpen && !ct.IsCancellationRequested)
+            {
+                GuidedPanelTextStatus = _loc["ocr.noTextFound"];
+            }
         }
         catch (OperationCanceledException) { }
+        finally
+        {
+            if (IsGuidedPanelTextOpen)
+                IsGuidedPanelTextLoading = false;
+        }
     }
 
     private static async Task<IReadOnlyList<(string Text, SKRect PageRect)>> RefineSpeechBlocksAsync(
@@ -2424,19 +2808,40 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     {
         if (blockIndex < 0 || blockIndex >= _guidedSpeechQueue.Count) return;
 
-        string? voiceId = OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count
-            ? OcrTtsVoices[OcrTtsVoiceIndex].Id
-            : null;
-        string? audioId = OcrTtsAudioOutputIndex >= 0 && OcrTtsAudioOutputIndex < OcrTtsAudioOutputs.Count
-            ? OcrTtsAudioOutputs[OcrTtsAudioOutputIndex].Id
-            : null;
+        var (voiceId, audioId, rate, volume, pitch) = _guidedQueueIsTranslated
+            ? GetTranslatedOcrTtsParams()
+            : GetOriginalOcrTtsParams();
 
         _guidedSpeechQueueIndex = blockIndex;
         _guidedTtsActive = true;
         IsOcrTtsPlaying = true;
         var block = _guidedSpeechQueue[blockIndex];
         ActiveGuidedTextRects = !block.PageRect.IsEmpty ? [block.PageRect] : null;
-        _ocrTts.Speak(PrepareTextForOcrTts(block.Text), voiceId, OcrTtsRate, OcrTtsVolume, OcrTtsPitch, audioId);
+        _ocrTts.Speak(PrepareTextForOcrTts(block.Text), voiceId, rate, volume, pitch, audioId);
+    }
+
+    private (string? VoiceId, string? AudioId, int Rate, int Volume, int Pitch) GetOriginalOcrTtsParams()
+    {
+        if (IsOcrTtsOriginalProfile)
+        {
+            string? uiVoice = OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count
+                ? OcrTtsVoices[OcrTtsVoiceIndex].Id
+                : null;
+            string? uiAudio = OcrTtsAudioOutputIndex >= 0 && OcrTtsAudioOutputIndex < OcrTtsAudioOutputs.Count
+                ? OcrTtsAudioOutputs[OcrTtsAudioOutputIndex].Id
+                : null;
+            return (uiVoice, uiAudio, OcrTtsRate, OcrTtsVolume, OcrTtsPitch);
+        }
+
+        string? voiceId = !string.IsNullOrWhiteSpace(_settings.OcrTtsVoiceName)
+            ? (_ocrTtsAllVoices.FirstOrDefault(v => string.Equals(v.Id, _settings.OcrTtsVoiceName, StringComparison.OrdinalIgnoreCase))?.Id
+               ?? _ocrTtsAllVoices.FirstOrDefault()?.Id)
+            : _ocrTtsAllVoices.FirstOrDefault()?.Id;
+        string? audioId = !string.IsNullOrWhiteSpace(_settings.OcrTtsAudioOutputId)
+            ? (OcrTtsAudioOutputs.FirstOrDefault(a => string.Equals(a.Id, _settings.OcrTtsAudioOutputId, StringComparison.OrdinalIgnoreCase))?.Id
+               ?? OcrTtsAudioOutputs.FirstOrDefault()?.Id)
+            : OcrTtsAudioOutputs.FirstOrDefault()?.Id;
+        return (voiceId, audioId, Math.Clamp(_settings.OcrTtsRate, -10, 10), Math.Clamp(_settings.OcrTtsVolume, 0, 100), Math.Clamp(_settings.OcrTtsPitch, -50, 50));
     }
 
     public string PrepareTextForOcrTts(string text)
@@ -2675,10 +3080,12 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     partial void OnOcrResultTextChanged(string value)
     {
         OnPropertyChanged(nameof(HasOcrText));
+        OnPropertyChanged(nameof(CanManualTranslateOcr));
     }
 
     public void RefreshOcrEngineOptions()
     {
+        RefreshLocalTranslationModels();
         bool prevSuppress = _suppressOcrSave;
         _suppressOcrSave = true;
         try
@@ -2757,7 +3164,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         if (value < 0 || value >= OcrTtsLanguages.Count) return;
         string? currentId = OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count
             ? OcrTtsVoices[OcrTtsVoiceIndex].Id
-            : _settings.OcrTtsVoiceName;
+            : (IsOcrTtsTranslatedProfile ? _settings.OcrTranslatedTtsVoiceName : _settings.OcrTtsVoiceName);
         RebuildFilteredOcrTtsVoices(currentId);
         SaveOcrSettings();
     }
@@ -2779,6 +3186,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         if (!_ocr.IsSupported)
         {
             IsOcrSelectionActive = false;
+            IsOcrConfigOnlyMode = false;
             OcrResultText = "";
             OcrStatusMessage = _loc["ocr.unsupported"];
             IsOcrResultOpen = true;
@@ -2797,6 +3205,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     {
         _lastOcrCrop?.Dispose();
         _lastOcrCrop = crop;
+        IsOcrConfigOnlyMode = false;
 
         if (!OcrKeepSelectionMode)
             IsOcrSelectionActive = false;
@@ -2816,8 +3225,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        _ocrCts?.Cancel();
-        _ocrCts?.Dispose();
+        CancelAndDispose(ref _ocrCts);
+        CancelAndDispose(ref _ocrTranslateCts);
+        CancelAndDispose(ref _guidedPanelTextCts);
         _ocrCts = new CancellationTokenSource();
         var ct = _ocrCts.Token;
 
@@ -2828,6 +3238,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         IsOcrScanning = true;
         OcrStatusMessage = _loc["ocr.scanning"];
         OcrResultText = "";
+        OcrTranslatedText = "";
+        OcrTranslationStatus = "";
 
         try
         {
@@ -2836,8 +3248,10 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
             if (res.Success && !string.IsNullOrWhiteSpace(res.Text))
             {
-                OcrResultText = res.Text.Trim();
+                OcrResultText = OcrTextPostProcessor.FormatScannedBubbleText(res.Text);
                 OcrStatusMessage = "";
+                if (ShowOcrLocalTranslation)
+                    _ = RunOcrLocalTranslationAsync();
             }
             else
             {
@@ -2854,9 +3268,162 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }
     }
 
+    partial void OnOcrLocalTranslateEnabledChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowOcrLocalTranslation));
+        OnPropertyChanged(nameof(IsOcrTranslationNllbSelected));
+        OnPropertyChanged(nameof(ShowOcrTranslatedTtsButton));
+        OnPropertyChanged(nameof(CanManualTranslateOcr));
+        OnPropertyChanged(nameof(ShowGuidedPanelTranslation));
+        SaveOcrSettings();
+        if (_suppressOcrSave) return;
+
+        if (value)
+        {
+            _ = RestartAndTranslateOcrAsync();
+            if (IsGuidedViewActive && IsGuidedPanelTextOpen && ActiveGuidedPanelRect is SKRectI p)
+                _ = RefreshGuidedPanelTextAsync(p);
+        }
+        else
+        {
+            CancelAndDispose(ref _ocrTranslateCts);
+            if (OcrTtsProfileIndex != 0)
+                OcrTtsProfileIndex = 0;
+            OcrTranslationStatus = "";
+            IsOcrTranslating = false;
+            OnPropertyChanged(nameof(CanManualTranslateOcr));
+            if (IsGuidedPanelTextOpen)
+                GuidedPanelTranslatedText = "";
+        }
+    }
+
+    partial void OnSelectedOcrTranslationTargetChanged(TranslationTargetOption? value)
+    {
+        OnPropertyChanged(nameof(IsOcrTranslationNllbSelected));
+        SaveOcrSettings();
+        if (_suppressOcrSave) return;
+
+        _ = RestartAndTranslateOcrAsync();
+        if (IsGuidedViewActive && IsGuidedPanelTextOpen && ShowGuidedPanelTranslation && ActiveGuidedPanelRect is SKRectI p)
+            _ = RefreshGuidedPanelTextAsync(p);
+    }
+
+    [RelayCommand]
+    public async Task TranslateOcrTextNowAsync()
+    {
+        await RunOcrLocalTranslationAsync();
+    }
+
+    private async Task RestartAndTranslateOcrAsync()
+    {
+        CancelAndDispose(ref _ocrTranslateCts);
+        if (_translationService is not null)
+        {
+            IsOcrTranslating = true;
+            OnPropertyChanged(nameof(CanManualTranslateOcr));
+            OcrTranslationStatus = _loc["translation.translating"];
+            try
+            {
+                await Task.Run(() => _translationService.UnloadCurrentModel());
+            }
+            finally
+            {
+                if (!ShowOcrLocalTranslation || !HasOcrText)
+                {
+                    IsOcrTranslating = false;
+                    OnPropertyChanged(nameof(CanManualTranslateOcr));
+                    OcrTranslationStatus = "";
+                }
+            }
+        }
+
+        if (ShowOcrLocalTranslation && HasOcrText)
+            await RunOcrLocalTranslationAsync();
+    }
+
+    partial void OnSelectedOcrNllbSourceChanged(NllbLanguageOption? value)
+    {
+        SaveOcrSettings();
+        if (IsOcrTranslationNllbSelected && HasOcrText && !_suppressOcrSave)
+            _ = RunOcrLocalTranslationAsync();
+    }
+
+    partial void OnSelectedOcrNllbTargetChanged(NllbLanguageOption? value)
+    {
+        SaveOcrSettings();
+        if (IsOcrTranslationNllbSelected && HasOcrText && !_suppressOcrSave)
+            _ = RunOcrLocalTranslationAsync();
+    }
+
+    partial void OnOcrTranslatedTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasOcrTranslatedText));
+    }
+
+    [RelayCommand]
+    private void SwapOcrNllbLanguages()
+    {
+        var tmp = SelectedOcrNllbSource;
+        SelectedOcrNllbSource = SelectedOcrNllbTarget;
+        SelectedOcrNllbTarget = tmp;
+    }
+
+    private async Task RunOcrLocalTranslationAsync()
+    {
+        if (_translationService is null || SelectedOcrTranslationTarget is null || string.IsNullOrWhiteSpace(OcrResultText))
+            return;
+
+        CancelAndDispose(ref _ocrTranslateCts);
+        _ocrTranslateCts = new CancellationTokenSource();
+        var ct = _ocrTranslateCts.Token;
+
+        IsOcrTranslating = true;
+        OnPropertyChanged(nameof(CanManualTranslateOcr));
+        OcrTranslationStatus = _loc["translation.translating"];
+
+        try
+        {
+            var req = new TranslationRequest(
+                Text: OcrResultText.Trim(),
+                DirectModel: SelectedOcrTranslationTarget.DirectModel,
+                BridgePair: SelectedOcrTranslationTarget.BridgePair,
+                NllbSourceCode: SelectedOcrTranslationTarget.IsNllb ? SelectedOcrNllbSource?.NllbCode : null,
+                NllbTargetCode: SelectedOcrTranslationTarget.IsNllb ? SelectedOcrNllbTarget?.NllbCode : null);
+
+            var progress = new Progress<TranslationProgress>(p =>
+            {
+                if (!ct.IsCancellationRequested && !string.IsNullOrEmpty(p.PartialText))
+                    Dispatcher.UIThread.Post(() => OcrTranslatedText = p.PartialText);
+            });
+
+            string translated = await _translationService.TranslateAsync(req, progress, ct);
+            if (!ct.IsCancellationRequested)
+            {
+                OcrTranslatedText = translated;
+                OcrTranslationStatus = "";
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested)
+                OcrTranslationStatus = _loc.Translate("translation.error", ("msg", ex.Message));
+        }
+        finally
+        {
+            if (!ct.IsCancellationRequested)
+            {
+                IsOcrTranslating = false;
+                OnPropertyChanged(nameof(CanManualTranslateOcr));
+            }
+        }
+    }
+
     [RelayCommand]
     public void CloseOcrResult()
     {
+        CancelAndDispose(ref _ocrCts);
+        CancelAndDispose(ref _ocrTranslateCts);
         StopOcrTts();
         IsOcrTtsConfigOpen = false;
         IsOcrResultOpen = false;
@@ -2865,6 +3432,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void ToggleOcrTtsConfig()
     {
+        if (!IsOcrTtsConfigOpen)
+            RefreshLocalTranslationModels();
         IsOcrTtsConfigOpen = !IsOcrTtsConfigOpen;
     }
 
@@ -2874,7 +3443,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _ocrTts.RefreshVoices();
         string? currentId = OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count
             ? OcrTtsVoices[OcrTtsVoiceIndex].Id
-            : _settings.OcrTtsVoiceName;
+            : (IsOcrTtsTranslatedProfile ? _settings.OcrTranslatedTtsVoiceName : _settings.OcrTtsVoiceName);
         _ocrTtsAllVoices.Clear();
         if (_ocrTts.IsSupported)
             _ocrTtsAllVoices.AddRange(_ocrTts.GetVoices());
@@ -2901,25 +3470,72 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             StopOcrTts();
             return;
         }
+        if (IsOcrTranslatedTtsPlaying)
+            StopOcrTts();
 
         if (!_ocrTts.IsSupported || string.IsNullOrWhiteSpace(OcrResultText))
             return;
 
-        string? voiceId = OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count
-            ? OcrTtsVoices[OcrTtsVoiceIndex].Id
-            : null;
-        string? audioId = OcrTtsAudioOutputIndex >= 0 && OcrTtsAudioOutputIndex < OcrTtsAudioOutputs.Count
-            ? OcrTtsAudioOutputs[OcrTtsAudioOutputIndex].Id
-            : null;
+        var (voiceId, audioId, rate, volume, pitch) = _guidedQueueIsTranslated
+            ? GetTranslatedOcrTtsParams()
+            : GetOriginalOcrTtsParams();
 
         IsOcrTtsPlaying = true;
-        _ocrTts.Speak(OcrResultText.Trim(), voiceId, OcrTtsRate, OcrTtsVolume, OcrTtsPitch, audioId);
+        _ocrTts.Speak(OcrResultText.Trim(), voiceId, rate, volume, pitch, audioId);
+    }
+
+    [RelayCommand]
+    public void ToggleOcrTranslatedTtsPlay()
+    {
+        if (IsOcrTranslatedTtsPlaying)
+        {
+            StopOcrTts();
+            return;
+        }
+        if (IsOcrTtsPlaying)
+            StopOcrTts();
+
+        if (!_ocrTts.IsSupported || string.IsNullOrWhiteSpace(OcrTranslatedText))
+            return;
+
+        var (voiceId, audioId, rate, volume, pitch) = GetTranslatedOcrTtsParams();
+
+        IsOcrTranslatedTtsPlaying = true;
+        _ocrTts.Speak(OcrTranslatedText.Trim(), voiceId, rate, volume, pitch, audioId);
+    }
+
+    private (string? VoiceId, string? AudioId, int Rate, int Volume, int Pitch) GetTranslatedOcrTtsParams()
+    {
+        if (IsOcrTtsTranslatedProfile)
+        {
+            string? uiVoice = OcrTtsVoiceIndex >= 0 && OcrTtsVoiceIndex < OcrTtsVoices.Count
+                ? OcrTtsVoices[OcrTtsVoiceIndex].Id
+                : null;
+            string? uiAudio = OcrTtsAudioOutputIndex >= 0 && OcrTtsAudioOutputIndex < OcrTtsAudioOutputs.Count
+                ? OcrTtsAudioOutputs[OcrTtsAudioOutputIndex].Id
+                : null;
+            return (uiVoice, uiAudio, OcrTtsRate, OcrTtsVolume, OcrTtsPitch);
+        }
+
+        string? voiceId = !string.IsNullOrWhiteSpace(_settings.OcrTranslatedTtsVoiceName)
+            ? (_ocrTtsAllVoices.FirstOrDefault(v => string.Equals(v.Id, _settings.OcrTranslatedTtsVoiceName, StringComparison.OrdinalIgnoreCase))?.Id
+               ?? _ocrTtsAllVoices.FirstOrDefault()?.Id)
+            : _ocrTtsAllVoices.FirstOrDefault()?.Id;
+        string? rawAudio = string.IsNullOrWhiteSpace(_settings.OcrTranslatedTtsAudioOutputId)
+            ? _settings.OcrTtsAudioOutputId
+            : _settings.OcrTranslatedTtsAudioOutputId;
+        string? audioId = !string.IsNullOrWhiteSpace(rawAudio)
+            ? (OcrTtsAudioOutputs.FirstOrDefault(a => string.Equals(a.Id, rawAudio, StringComparison.OrdinalIgnoreCase))?.Id
+               ?? OcrTtsAudioOutputs.FirstOrDefault()?.Id)
+            : OcrTtsAudioOutputs.FirstOrDefault()?.Id;
+        return (voiceId, audioId, Math.Clamp(_settings.OcrTranslatedTtsRate, -10, 10), Math.Clamp(_settings.OcrTranslatedTtsVolume, 0, 100), Math.Clamp(_settings.OcrTranslatedTtsPitch, -50, 50));
     }
 
     public void StopOcrTts()
     {
         _ocrTts.Stop();
         IsOcrTtsPlaying = false;
+        IsOcrTranslatedTtsPlaying = false;
     }
 
     private void OnOcrTtsSpeakCompleted(object? sender, EventArgs e)
@@ -2927,6 +3543,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         Dispatcher.UIThread.Post(async () =>
         {
             IsOcrTtsPlaying = false;
+            IsOcrTranslatedTtsPlaying = false;
             if (_guidedTtsActive)
             {
                 if (IsGuidedViewActive && GuidedViewAutoTts &&
@@ -3031,8 +3648,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _saveDebounceCts?.Dispose();
         _hudCts?.Cancel();
         _hudCts?.Dispose();
-        _ocrCts?.Cancel();
-        _ocrCts?.Dispose();
+        CancelAndDispose(ref _ocrCts);
+        CancelAndDispose(ref _ocrTranslateCts);
+        CancelAndDispose(ref _guidedPanelTextCts);
         _guidedAutoTtsCts?.Cancel();
         _guidedAutoTtsCts?.Dispose();
         _lastOcrCrop?.Dispose();

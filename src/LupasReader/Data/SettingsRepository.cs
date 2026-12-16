@@ -136,7 +136,18 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.OcrTtsRate), out v) && int.TryParse(v, out i)) s.OcrTtsRate = Math.Clamp(i, -10, 10);
         if (map.TryGetValue(nameof(AppSettings.OcrTtsVolume), out v) && int.TryParse(v, out i)) s.OcrTtsVolume = Math.Clamp(i, 0, 100);
         if (map.TryGetValue(nameof(AppSettings.OcrTtsPitch), out v) && int.TryParse(v, out i)) s.OcrTtsPitch = Math.Clamp(i, -50, 50);
+        if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsVoiceName), out v)) s.OcrTranslatedTtsVoiceName = v;
+        if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsLanguageFilter), out v)) s.OcrTranslatedTtsLanguageFilter = v;
+        if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsAudioOutputId), out v)) s.OcrTranslatedTtsAudioOutputId = v;
+        if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsRate), out v) && int.TryParse(v, out i)) s.OcrTranslatedTtsRate = Math.Clamp(i, -10, 10);
+        if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsVolume), out v) && int.TryParse(v, out i)) s.OcrTranslatedTtsVolume = Math.Clamp(i, 0, 100);
+        if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsPitch), out v) && int.TryParse(v, out i)) s.OcrTranslatedTtsPitch = Math.Clamp(i, -50, 50);
+        if (map.TryGetValue(nameof(AppSettings.OcrLocalTranslateEnabled), out v) && bool.TryParse(v, out b)) s.OcrLocalTranslateEnabled = b;
+        if (map.TryGetValue(nameof(AppSettings.OcrLocalTranslateModelId), out v)) s.OcrLocalTranslateModelId = v;
+        if (map.TryGetValue(nameof(AppSettings.OcrLocalTranslateNllbSource), out v) && !string.IsNullOrWhiteSpace(v)) s.OcrLocalTranslateNllbSource = v;
+        if (map.TryGetValue(nameof(AppSettings.OcrLocalTranslateNllbTarget), out v) && !string.IsNullOrWhiteSpace(v)) s.OcrLocalTranslateNllbTarget = v;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewAutoTts), out v) && bool.TryParse(v, out b)) s.GuidedViewAutoTts = b;
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewAutoTtsTranslate), out v) && bool.TryParse(v, out b)) s.GuidedViewAutoTtsTranslate = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewAutoAdvance), out v) && bool.TryParse(v, out b)) s.GuidedViewAutoAdvance = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewLowercaseTts), out v) && bool.TryParse(v, out b)) s.GuidedViewLowercaseTts = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewShowTextHighlight), out v) && bool.TryParse(v, out b)) s.GuidedViewShowTextHighlight = b;
@@ -276,7 +287,18 @@ public sealed class SettingsRepository
             (nameof(AppSettings.OcrTtsRate), s.OcrTtsRate),
             (nameof(AppSettings.OcrTtsVolume), s.OcrTtsVolume),
             (nameof(AppSettings.OcrTtsPitch), s.OcrTtsPitch),
+            (nameof(AppSettings.OcrTranslatedTtsVoiceName), s.OcrTranslatedTtsVoiceName),
+            (nameof(AppSettings.OcrTranslatedTtsLanguageFilter), s.OcrTranslatedTtsLanguageFilter),
+            (nameof(AppSettings.OcrTranslatedTtsAudioOutputId), s.OcrTranslatedTtsAudioOutputId),
+            (nameof(AppSettings.OcrTranslatedTtsRate), s.OcrTranslatedTtsRate),
+            (nameof(AppSettings.OcrTranslatedTtsVolume), s.OcrTranslatedTtsVolume),
+            (nameof(AppSettings.OcrTranslatedTtsPitch), s.OcrTranslatedTtsPitch),
+            (nameof(AppSettings.OcrLocalTranslateEnabled), s.OcrLocalTranslateEnabled),
+            (nameof(AppSettings.OcrLocalTranslateModelId), s.OcrLocalTranslateModelId),
+            (nameof(AppSettings.OcrLocalTranslateNllbSource), s.OcrLocalTranslateNllbSource),
+            (nameof(AppSettings.OcrLocalTranslateNllbTarget), s.OcrLocalTranslateNllbTarget),
             (nameof(AppSettings.GuidedViewAutoTts), s.GuidedViewAutoTts),
+            (nameof(AppSettings.GuidedViewAutoTtsTranslate), s.GuidedViewAutoTtsTranslate),
             (nameof(AppSettings.GuidedViewAutoAdvance), s.GuidedViewAutoAdvance),
             (nameof(AppSettings.GuidedViewLowercaseTts), s.GuidedViewLowercaseTts),
             (nameof(AppSettings.GuidedViewShowTextHighlight), s.GuidedViewShowTextHighlight),

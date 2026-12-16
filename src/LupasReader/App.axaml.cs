@@ -60,6 +60,7 @@ public partial class App : Application
             desktop.ShutdownRequested += (_, _) =>
             {
                 Program.SingleInstance?.Dispose();
+                Services?.GetService<LupasReader.Services.Translation.ITranslationService>()?.Dispose();
                 vm.SaveAllOnShutdown();
             };
 
@@ -125,6 +126,7 @@ public partial class App : Application
         services.AddSingleton(_ => LupasReader.Services.Epub.TtsServiceFactory.Create());
         services.AddSingleton(_ => new LupasReader.Services.Ocr.HybridOcrService());
         services.AddSingleton<LupasReader.Services.Ocr.IOcrService>(sp => sp.GetRequiredService<LupasReader.Services.Ocr.HybridOcrService>());
+        services.AddSingleton<LupasReader.Services.Translation.ITranslationService, LupasReader.Services.Translation.OnnxTranslationService>();
         services.AddSingleton<LupasReader.Services.Epub.DictionaryService>();
         services.AddSingleton<LocalizationService>();
         services.AddSingleton<ImageProcessingService>();

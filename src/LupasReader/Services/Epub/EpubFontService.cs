@@ -12,6 +12,28 @@ public static class EpubFontService
     public static readonly FontFamily SansFallback = new("Segoe UI, Inter, Arial, sans-serif");
     public static readonly FontFamily MonoFallback = new("Cascadia Code, Consolas, Courier New, monospace");
 
+    public static string ExecutableFontsRoot => Path.Combine(AppContext.BaseDirectory, "fonts");
+
+    public static string UserDataFontsRoot => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "LupasReader",
+        "fonts");
+
+    public static string GetPreferredFontsFolder()
+    {
+        if (Directory.Exists(ExecutableFontsRoot))
+            return ExecutableFontsRoot;
+        try
+        {
+            Directory.CreateDirectory(UserDataFontsRoot);
+        }
+        catch
+        {
+            // Ignorar si no hay permisos para crear la carpeta de fuentes de usuario
+        }
+        return UserDataFontsRoot;
+    }
+
     public static IReadOnlyList<EpubFontChoice> LoadFonts(string? customFontsDirectory = null)
     {
         var result = new List<EpubFontChoice>
@@ -21,8 +43,8 @@ public static class EpubFontService
             new("preset:mono", "Monoespaciada", MonoFallback, "preset")
         };
 
-        // 1. Fuentes portables en <exe>/fonts
-        string fontsDir = customFontsDirectory ?? Path.Combine(AppContext.BaseDirectory, "fonts");
+        // 1. Fuentes portables en <exe>/fonts o en %AppData%/LupasReader/fonts
+        string fontsDir = customFontsDirectory ?? GetPreferredFontsFolder();
         if (Directory.Exists(fontsDir))
         {
             var seenLocal = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

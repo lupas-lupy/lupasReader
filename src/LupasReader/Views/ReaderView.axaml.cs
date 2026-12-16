@@ -96,6 +96,7 @@ public partial class ReaderView : UserControl
         WebtoonScroll.AddHandler(PointerWheelChangedEvent, WebtoonScroll_PointerWheelChanged, RoutingStrategies.Tunnel);
         WebtoonScroll.SizeChanged += (_, _) => UpdateWebtoonBaseWidth();
         GuidedOptionsPanel.RenderTransform = _guidedOptionsTransform;
+        GuidedPanelTextPanel.RenderTransform = _guidedPanelTextTransform;
         OcrDialogPanel.RenderTransform = _ocrDialogTransform;
     }
 
@@ -119,6 +120,9 @@ public partial class ReaderView : UserControl
         ApplyBarsLayoutMode();
         ApplyThumbsCursor();
         UpdateWebtoonBaseWidth();
+        UpdateOcrTextGridLayout();
+        UpdateGuidedPanelTextGridLayout();
+        UpdateBusyCursor();
     }
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -151,6 +155,32 @@ public partial class ReaderView : UserControl
                 _cursorHideTimer.Stop();
                 Cursor = Cursor.Default;
             }
+        }
+        else if (e.PropertyName is nameof(ReaderViewModel.ShowOcrLocalTranslation)
+                 or nameof(ReaderViewModel.IsOcrTranslationNllbSelected)
+                 or nameof(ReaderViewModel.HasLocalTranslationModels)
+                 or nameof(ReaderViewModel.OcrLocalTranslateEnabled)
+                 or nameof(ReaderViewModel.IsOcrResultOpen))
+        {
+            UpdateOcrTextGridLayout();
+            EnsureOcrDialogHeightConstraints();
+        }
+        if (e.PropertyName is nameof(ReaderViewModel.ShowGuidedPanelTranslation)
+            or nameof(ReaderViewModel.IsGuidedPanelTextOpen)
+            or nameof(ReaderViewModel.OcrLocalTranslateEnabled)
+            or nameof(ReaderViewModel.GuidedViewAutoTtsTranslate)
+            or nameof(ReaderViewModel.HasLocalTranslationModels))
+        {
+            UpdateGuidedPanelTextGridLayout();
+        }
+        if (e.PropertyName is nameof(ReaderViewModel.IsOcrTranslating)
+            or nameof(ReaderViewModel.IsGuidedPanelTextLoading))
+        {
+            UpdateBusyCursor();
+        }
+        if (e.PropertyName == nameof(ReaderViewModel.IsOcrTtsConfigOpen))
+        {
+            UpdateOcrDialogHeightForTtsConfig(_vm?.IsOcrTtsConfigOpen == true);
         }
     }
 
@@ -975,6 +1005,97 @@ public partial class ReaderView : UserControl
     private bool _isDraggingOcrDialog;
     private Point _ocrDialogDragStartPointer;
     private Point _ocrDialogDragStartOffset;
+    private bool _isResizingOcrDialog;
+    private string _ocrDialogResizeDir = "";
+    private Point _ocrDialogResizeStartPointer;
+    private Size _ocrDialogResizeStartSize;
+    private Point _ocrDialogResizeStartOffset;
+    private double? _ocrDialogHeightBeforeConfig;
+
+    private double ComputeOcrDialogMinHeight()
+    {
+        double h = 340;
+        if (_vm?.ShowOcrLocalTranslation == true)
+        {
+            h += 90;
+            if (_vm.IsOcrTranslationNllbSelected)
+                h += 40;
+        }
+        if (_vm?.IsOcrTtsConfigOpen == true)
+            h += 360;
+
+        double maxH = Bounds.Height > 0 ? Math.Max(300, Bounds.Height - 24) : 900;
+        return Math.Min(h, maxH);
+    }
+
+    private void EnsureOcrDialogHeightConstraints()
+    {
+        double minH = ComputeOcrDialogMinHeight();
+        double maxH = Bounds.Height > 0 ? Math.Max(minH, Bounds.Height - 24) : 900;
+        OcrDialogPanel.MinHeight = minH;
+
+        double curH = double.IsNaN(OcrDialogPanel.Height) ? OcrDialogPanel.Bounds.Height : OcrDialogPanel.Height;
+        if (curH <= 0) curH = 400;
+        if (curH < minH)
+        {
+            double newH = Math.Min(maxH, minH);
+            OcrDialogPanel.Height = newH;
+            if (Bounds.Height > 0)
+            {
+                double maxOffset = Math.Max(0, (Bounds.Height - newH) / 2.0 - 12);
+                _ocrDialogTransform.Y = Math.Clamp(_ocrDialogTransform.Y, -maxOffset, maxOffset);
+            }
+        }
+    }
+
+    private void UpdateOcrDialogHeightForTtsConfig(bool isOpen)
+    {
+        double minH = ComputeOcrDialogMinHeight();
+        double maxH = Math.Max(minH, Bounds.Height > 0 ? Bounds.Height - 24 : 900);
+        OcrDialogPanel.MinHeight = minH;
+
+        double curH = double.IsNaN(OcrDialogPanel.Height) ? OcrDialogPanel.Bounds.Height : OcrDialogPanel.Height;
+        if (curH <= 0) curH = 400;
+
+        if (isOpen)
+        {
+            _ocrDialogHeightBeforeConfig ??= curH;
+            double newH = Math.Min(maxH, Math.Max(minH, curH + 380));
+            OcrDialogPanel.Height = newH;
+
+            if (Bounds.Height > 0)
+            {
+                double maxOffset = Math.Max(0, (Bounds.Height - newH) / 2.0 - 12);
+                _ocrDialogTransform.Y = Math.Clamp(_ocrDialogTransform.Y, -maxOffset, maxOffset);
+            }
+        }
+        else if (_ocrDialogHeightBeforeConfig.HasValue)
+        {
+            OcrDialogPanel.Height = Math.Clamp(_ocrDialogHeightBeforeConfig.Value, minH, maxH);
+            _ocrDialogHeightBeforeConfig = null;
+        }
+    }
+
+    private void UpdateOcrTextGridLayout()
+    {
+        if (OcrTextGrid.ColumnDefinitions.Count < 3) return;
+        if (_vm?.ShowOcrLocalTranslation == true)
+        {
+            OcrTextGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+            OcrTextGrid.ColumnDefinitions[0].MinWidth = 140;
+            OcrTextGrid.ColumnDefinitions[1].Width = new GridLength(8);
+            OcrTextGrid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
+            OcrTextGrid.ColumnDefinitions[2].MinWidth = 140;
+        }
+        else
+        {
+            OcrTextGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+            OcrTextGrid.ColumnDefinitions[0].MinWidth = 0;
+            OcrTextGrid.ColumnDefinitions[1].Width = new GridLength(0);
+            OcrTextGrid.ColumnDefinitions[2].Width = new GridLength(0);
+            OcrTextGrid.ColumnDefinitions[2].MinWidth = 0;
+        }
+    }
 
     private void OcrDialogHeader_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -999,6 +1120,192 @@ public partial class ReaderView : UserControl
         if (!_isDraggingOcrDialog) return;
         _isDraggingOcrDialog = false;
         e.Pointer.Capture(null);
+    }
+
+    private void OcrDialogResize_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (sender is not Control handle) return;
+        _isResizingOcrDialog = true;
+        _ocrDialogResizeDir = handle.Tag?.ToString() ?? "SE";
+        _ocrDialogResizeStartPointer = e.GetPosition(this);
+        double curW = double.IsNaN(OcrDialogPanel.Width) ? OcrDialogPanel.Bounds.Width : OcrDialogPanel.Width;
+        double curH = double.IsNaN(OcrDialogPanel.Height) ? OcrDialogPanel.Bounds.Height : OcrDialogPanel.Height;
+        _ocrDialogResizeStartSize = new Size(curW, curH);
+        _ocrDialogResizeStartOffset = new Point(_ocrDialogTransform.X, _ocrDialogTransform.Y);
+        e.Pointer.Capture(handle);
+        e.Handled = true;
+    }
+
+    private void OcrDialogResize_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isResizingOcrDialog) return;
+        var pos = e.GetPosition(this);
+        double dx = pos.X - _ocrDialogResizeStartPointer.X;
+        double dy = pos.Y - _ocrDialogResizeStartPointer.Y;
+
+        double maxW = Math.Max(OcrDialogPanel.MinWidth, Bounds.Width > 0 ? Bounds.Width - 24 : 1200);
+        double maxH = Math.Max(OcrDialogPanel.MinHeight, Bounds.Height > 0 ? Bounds.Height - 24 : 900);
+
+        if (_ocrDialogResizeDir.Contains('E', StringComparison.Ordinal))
+        {
+            double newW = Math.Clamp(_ocrDialogResizeStartSize.Width + dx, OcrDialogPanel.MinWidth, maxW);
+            double appliedDx = newW - _ocrDialogResizeStartSize.Width;
+            OcrDialogPanel.Width = newW;
+            _ocrDialogTransform.X = _ocrDialogResizeStartOffset.X + appliedDx / 2.0;
+        }
+
+        if (_ocrDialogResizeDir.Contains('S', StringComparison.Ordinal))
+        {
+            double newH = Math.Clamp(_ocrDialogResizeStartSize.Height + dy, OcrDialogPanel.MinHeight, maxH);
+            double appliedDy = newH - _ocrDialogResizeStartSize.Height;
+            OcrDialogPanel.Height = newH;
+            _ocrDialogTransform.Y = _ocrDialogResizeStartOffset.Y + appliedDy / 2.0;
+            _ocrDialogHeightBeforeConfig = null;
+        }
+    }
+
+    private void OcrDialogResize_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isResizingOcrDialog) return;
+        _isResizingOcrDialog = false;
+        e.Pointer.Capture(null);
+        e.Handled = true;
+    }
+
+    private readonly TranslateTransform _guidedPanelTextTransform = new();
+    private bool _isDraggingGuidedPanelText;
+    private Point _guidedPanelTextDragStartPointer;
+    private Point _guidedPanelTextDragStartOffset;
+    private bool _isResizingGuidedPanelText;
+    private string _guidedPanelTextResizeDir = "";
+    private Point _guidedPanelTextResizeStartPointer;
+    private Size _guidedPanelTextResizeStartSize;
+    private Point _guidedPanelTextResizeStartOffset;
+
+    private void UpdateBusyCursor()
+    {
+        OcrDialogPanel.Cursor = _vm is { IsOcrTranslating: true }
+            ? new Cursor(StandardCursorType.Wait)
+            : Cursor.Default;
+        GuidedPanelTextPanel.Cursor = _vm is { IsGuidedPanelTextLoading: true }
+            ? new Cursor(StandardCursorType.Wait)
+            : Cursor.Default;
+    }
+
+    private void UpdateGuidedPanelTextGridLayout()
+    {
+        if (GuidedPanelTextGrid.ColumnDefinitions.Count < 3) return;
+        if (_vm?.ShowGuidedPanelTranslation == true)
+        {
+            GuidedPanelTextGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+            GuidedPanelTextGrid.ColumnDefinitions[0].MinWidth = 120;
+            GuidedPanelTextGrid.ColumnDefinitions[1].Width = new GridLength(8);
+            GuidedPanelTextGrid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
+            GuidedPanelTextGrid.ColumnDefinitions[2].MinWidth = 120;
+        }
+        else
+        {
+            GuidedPanelTextGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+            GuidedPanelTextGrid.ColumnDefinitions[0].MinWidth = 0;
+            GuidedPanelTextGrid.ColumnDefinitions[1].Width = new GridLength(0);
+            GuidedPanelTextGrid.ColumnDefinitions[2].Width = new GridLength(0);
+            GuidedPanelTextGrid.ColumnDefinitions[2].MinWidth = 0;
+        }
+    }
+
+    private void GuidedPanelTextHeader_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (e.Source is Control c && c.FindAncestorOfType<Button>() is not null) return;
+        _isDraggingGuidedPanelText = true;
+        _guidedPanelTextDragStartPointer = e.GetPosition(this);
+        _guidedPanelTextDragStartOffset = new Point(_guidedPanelTextTransform.X, _guidedPanelTextTransform.Y);
+        e.Pointer.Capture(GuidedPanelTextHeader);
+        e.Handled = true;
+    }
+
+    private void GuidedPanelTextHeader_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isDraggingGuidedPanelText) return;
+        var pos = e.GetPosition(this);
+        _guidedPanelTextTransform.X = _guidedPanelTextDragStartOffset.X + (pos.X - _guidedPanelTextDragStartPointer.X);
+        _guidedPanelTextTransform.Y = _guidedPanelTextDragStartOffset.Y + (pos.Y - _guidedPanelTextDragStartPointer.Y);
+    }
+
+    private void GuidedPanelTextHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isDraggingGuidedPanelText) return;
+        _isDraggingGuidedPanelText = false;
+        e.Pointer.Capture(null);
+    }
+
+    private void GuidedPanelTextResize_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (sender is not Control handle) return;
+        _isResizingGuidedPanelText = true;
+        _guidedPanelTextResizeDir = handle.Tag?.ToString() ?? "SE";
+        _guidedPanelTextResizeStartPointer = e.GetPosition(this);
+        double curW = double.IsNaN(GuidedPanelTextPanel.Width) ? GuidedPanelTextPanel.Bounds.Width : GuidedPanelTextPanel.Width;
+        double curH = double.IsNaN(GuidedPanelTextPanel.Height) ? GuidedPanelTextPanel.Bounds.Height : GuidedPanelTextPanel.Height;
+        _guidedPanelTextResizeStartSize = new Size(curW, curH);
+        _guidedPanelTextResizeStartOffset = new Point(_guidedPanelTextTransform.X, _guidedPanelTextTransform.Y);
+        e.Pointer.Capture(handle);
+        e.Handled = true;
+    }
+
+    private void GuidedPanelTextResize_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isResizingGuidedPanelText) return;
+        var pos = e.GetPosition(this);
+        double dx = pos.X - _guidedPanelTextResizeStartPointer.X;
+        double dy = pos.Y - _guidedPanelTextResizeStartPointer.Y;
+
+        double maxW = Math.Max(GuidedPanelTextPanel.MinWidth, Bounds.Width > 0 ? Bounds.Width - 24 : 1200);
+        double maxH = Math.Max(GuidedPanelTextPanel.MinHeight, Bounds.Height > 0 ? Bounds.Height - 24 : 900);
+
+        if (_guidedPanelTextResizeDir.Contains('E', StringComparison.Ordinal))
+        {
+            GuidedPanelTextPanel.Width = Math.Clamp(_guidedPanelTextResizeStartSize.Width + dx, GuidedPanelTextPanel.MinWidth, maxW);
+        }
+
+        if (_guidedPanelTextResizeDir.Contains('S', StringComparison.Ordinal))
+        {
+            // GuidedPanelTextPanel is bottom-anchored, so dragging bottom edge shifts Y down by dy while changing Height
+            double newH = Math.Clamp(_guidedPanelTextResizeStartSize.Height + dy, GuidedPanelTextPanel.MinHeight, maxH);
+            double appliedDy = newH - _guidedPanelTextResizeStartSize.Height;
+            GuidedPanelTextPanel.Height = newH;
+            _guidedPanelTextTransform.Y = _guidedPanelTextResizeStartOffset.Y + appliedDy;
+        }
+    }
+
+    private void GuidedPanelTextResize_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isResizingGuidedPanelText) return;
+        _isResizingGuidedPanelText = false;
+        e.Pointer.Capture(null);
+        e.Handled = true;
+    }
+
+    private async void GuidedPanelCopyOriginal_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || string.IsNullOrWhiteSpace(_vm.GuidedPanelOcrText)) return;
+        if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+        {
+            await cb.SetTextAsync(_vm.GuidedPanelOcrText);
+            _vm.ShowHud(_vm.Loc["ocr.copied"], force: true);
+        }
+    }
+
+    private async void GuidedPanelCopyTranslated_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || string.IsNullOrWhiteSpace(_vm.GuidedPanelTranslatedText)) return;
+        if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+        {
+            await cb.SetTextAsync(_vm.GuidedPanelTranslatedText);
+            _vm.ShowHud(_vm.Loc["translation.copied"], force: true);
+        }
     }
 
     private void CanvasControl_ContextRequested(object? sender, ContextRequestedEventArgs e)

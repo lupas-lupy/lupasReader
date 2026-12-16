@@ -13,7 +13,9 @@ using Avalonia.VisualTree;
 using LupasReader.Controls;
 using LupasReader.Data;
 using LupasReader.Services.Epub;
+using LupasReader.Services.Translation;
 using LupasReader.ViewModels;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace LupasReader.Views;
 
@@ -43,6 +45,16 @@ public partial class EpubReaderView : UserControl
     private readonly TranslateTransform _selectionToolbarTransform = new(0, 12);
     private Control? _activeSelectionControl;
     private readonly DispatcherTimer _topHideTimer;
+    private TranslationWindowViewModel? _translationVm;
+    private readonly TranslateTransform _translationTransform = new(0, 54);
+    private bool _translationPositioned;
+    private bool _isDraggingTranslation;
+    private Point _translationDragStartPointer;
+    private Point _translationDragStartOffset;
+    private bool _isResizingTranslation;
+    private string _translationResizeDir = "";
+    private Point _translationResizeStartPointer;
+    private Size _translationResizeStartSize;
     private readonly DispatcherTimer _bottomHideTimer;
     private readonly Dictionary<string, Size?> _imageSizeCache = new(StringComparer.OrdinalIgnoreCase);
 
@@ -60,7 +72,14 @@ public partial class EpubReaderView : UserControl
         TtsPlayerPanel.RenderTransform = _ttsPlayerTransform;
         TtsSettingsPanel.RenderTransform = _ttsSettingsTransform;
         DictionaryPanel.RenderTransform = _dictionaryTransform;
+        TranslationPanel.RenderTransform = _translationTransform;
         SelectionToolbar.RenderTransform = _selectionToolbarTransform;
+        RootGrid.SizeChanged += (_, _) =>
+        {
+            if (TranslationPanel.IsVisible)
+                PositionOrClampTranslationPanel();
+        };
+        DetachedFromVisualTree += (_, _) => _translationVm?.Cancel();
         ChapterScroll.ScrollChanged += (_, _) =>
         {
             if (SelectionToolbar.IsVisible && _activeSelectionControl is not null)
@@ -442,8 +461,84 @@ public partial class EpubReaderView : UserControl
             copyItem.IsEnabled = hasSelection;
             dictItem.IsEnabled = hasSelection;
             translateItem.IsEnabled = hasSelection;
+
+            translateItem.Items.Clear();
+            var inventory = TranslationModelDiscovery.DiscoverModels();
+            if (inventory.HasAnyModel)
+            {
+                string localSuffix = _vm?.Loc["epub.translateLocalSuffix"] ?? "Local";
+                string bridgeSuffix = _vm?.Loc["epub.translateLocalBridgeSuffix"] ?? "Local, vía EN";
+
+                foreach (var model in inventory.Models)
+                {
+                    if (model.Descriptor.Kind != TranslationModelKind.OpusMt)
+                        continue;
+
+                    string targetId = model.Descriptor.Id;
+                    var item = new MenuItem { Header = $"{model.Descriptor.DisplayName} ({localSuffix})" };
+                    item.Click += (_, _) => OpenLocalTranslationWindow(inventory, targetId);
+                    translateItem.Items.Add(item);
+                }
+
+                foreach (var bridge in inventory.BridgePairs)
+                {
+                    string targetId = $"bridge:{bridge.SourceLang}-{bridge.TargetLang}";
+                    var item = new MenuItem
+                    {
+                        Header = $"{bridge.SourceLang.ToUpperInvariant()} → {bridge.TargetLang.ToUpperInvariant()} ({bridgeSuffix})"
+                    };
+                    item.Click += (_, _) => OpenLocalTranslationWindow(inventory, targetId);
+                    translateItem.Items.Add(item);
+                }
+
+                if (inventory.HasNllb)
+                {
+                    var nllbItem = new MenuItem
+                    {
+                        Header = _vm?.Loc["epub.translateNllb"] ?? "NLLB-200 (Multilingüe)..."
+                    };
+                    nllbItem.Click += (_, _) => OpenLocalTranslationWindow(inventory, "nllb-200");
+                    translateItem.Items.Add(nllbItem);
+                }
+
+                translateItem.Items.Add(new Separator());
+            }
+
+            translateItem.Items.Add(googleItem);
+            translateItem.Items.Add(deeplItem);
+            translateItem.Items.Add(bingItem);
         };
         return menu;
+    }
+
+    private void OpenLocalTranslationWindow(TranslationModelInventory inventory, string targetId)
+    {
+        string text = GetSelectedText();
+        HideSelectionToolbar();
+        if (string.IsNullOrWhiteSpace(text) || _vm is null) return;
+
+        var translationService = (Application.Current as App)?.Services?.GetService<ITranslationService>();
+        if (translationService is null) return;
+
+        if (_translationVm is null)
+        {
+            _translationVm = new TranslationWindowViewModel(translationService, _vm.Loc)
+            {
+                CopyToClipboardRequested = async copied =>
+                {
+                    var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+                    if (clipboard is not null)
+                        await clipboard.SetTextAsync(copied);
+                }
+            };
+            TranslationPanel.DataContext = _translationVm;
+        }
+
+        TranslationPanel.IsVisible = true;
+        Dispatcher.UIThread.Post(PositionOrClampTranslationPanel, DispatcherPriority.Loaded);
+
+        string? defaultNllbTgt = _vm.Loc.CurrentLanguage;
+        _translationVm.StartTranslation(text, inventory, targetId, nllbTgtShort: defaultNllbTgt);
     }
 
     private void HideSelectionToolbar()
@@ -1300,7 +1395,15 @@ public partial class EpubReaderView : UserControl
         }
         else if (e.Key == Key.Escape)
         {
-            _vm.CloseSearch();
+            if (TranslationPanel.IsVisible)
+            {
+                _translationVm?.Cancel();
+                TranslationPanel.IsVisible = false;
+            }
+            else
+            {
+                _vm.CloseSearch();
+            }
             e.Handled = true;
         }
     }
@@ -1706,5 +1809,118 @@ public partial class EpubReaderView : UserControl
     private void MetadataBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
         _vm?.CloseMetadataCommand.Execute(null);
+    }
+
+    private void CloseTranslationPanel_Click(object? sender, RoutedEventArgs e)
+    {
+        _translationVm?.Cancel();
+        TranslationPanel.IsVisible = false;
+    }
+
+    private void TranslationHeader_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (e.Source is Control c && c.FindAncestorOfType<Button>() is not null) return;
+        _isDraggingTranslation = true;
+        _translationPositioned = true;
+        _translationDragStartPointer = e.GetPosition(RootGrid);
+        _translationDragStartOffset = new Point(_translationTransform.X, _translationTransform.Y);
+        e.Pointer.Capture(sender as IInputElement);
+        e.Handled = true;
+    }
+
+    private void TranslationHeader_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isDraggingTranslation) return;
+        var pos = e.GetPosition(RootGrid);
+        var dx = pos.X - _translationDragStartPointer.X;
+        var dy = pos.Y - _translationDragStartPointer.Y;
+        SetClampedTranslationPosition(_translationDragStartOffset.X + dx, _translationDragStartOffset.Y + dy);
+    }
+
+    private void TranslationHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isDraggingTranslation) return;
+        _isDraggingTranslation = false;
+        e.Pointer.Capture(null);
+        e.Handled = true;
+    }
+
+    private void TranslationResize_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (sender is not Control handle) return;
+        _isResizingTranslation = true;
+        _translationPositioned = true;
+        _translationResizeDir = handle.Tag?.ToString() ?? "SE";
+        _translationResizeStartPointer = e.GetPosition(RootGrid);
+        double curW = double.IsNaN(TranslationPanel.Width) ? TranslationPanel.Bounds.Width : TranslationPanel.Width;
+        double curH = double.IsNaN(TranslationPanel.Height) ? TranslationPanel.Bounds.Height : TranslationPanel.Height;
+        _translationResizeStartSize = new Size(curW, curH);
+        e.Pointer.Capture(handle);
+        e.Handled = true;
+    }
+
+    private void TranslationResize_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isResizingTranslation) return;
+        const double margin = 12;
+        var pos = e.GetPosition(RootGrid);
+        double dx = pos.X - _translationResizeStartPointer.X;
+        double dy = pos.Y - _translationResizeStartPointer.Y;
+
+        double rootW = RootGrid.Bounds.Width > 0 ? RootGrid.Bounds.Width : 900;
+        double rootH = RootGrid.Bounds.Height > 0 ? RootGrid.Bounds.Height : 600;
+        double maxW = Math.Max(TranslationPanel.MinWidth, rootW - _translationTransform.X - margin);
+        double maxH = Math.Max(TranslationPanel.MinHeight, rootH - _translationTransform.Y - margin);
+
+        if (_translationResizeDir.Contains('E', StringComparison.Ordinal))
+            TranslationPanel.Width = Math.Clamp(_translationResizeStartSize.Width + dx, TranslationPanel.MinWidth, maxW);
+
+        if (_translationResizeDir.Contains('S', StringComparison.Ordinal))
+            TranslationPanel.Height = Math.Clamp(_translationResizeStartSize.Height + dy, TranslationPanel.MinHeight, maxH);
+    }
+
+    private void TranslationResize_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isResizingTranslation) return;
+        _isResizingTranslation = false;
+        e.Pointer.Capture(null);
+        e.Handled = true;
+    }
+
+    private void PositionOrClampTranslationPanel()
+    {
+        const double margin = 12;
+        double rootW = RootGrid.Bounds.Width > 0 ? RootGrid.Bounds.Width : 900;
+        double rootH = RootGrid.Bounds.Height > 0 ? RootGrid.Bounds.Height : 600;
+
+        if (TranslationPanel.Width > rootW - margin * 2)
+            TranslationPanel.Width = Math.Max(TranslationPanel.MinWidth, rootW - margin * 2);
+        if (TranslationPanel.Height > rootH - margin * 2)
+            TranslationPanel.Height = Math.Max(TranslationPanel.MinHeight, rootH - margin * 2);
+
+        if (!_translationPositioned)
+        {
+            double panelW = TranslationPanel.Bounds.Width > 0 ? TranslationPanel.Bounds.Width : TranslationPanel.Width;
+            double panelH = TranslationPanel.Bounds.Height > 0 ? TranslationPanel.Bounds.Height : TranslationPanel.Height;
+            SetClampedTranslationPosition((rootW - panelW) / 2.0, Math.Max(54, (rootH - panelH) / 2.0));
+            _translationPositioned = true;
+            return;
+        }
+
+        SetClampedTranslationPosition(_translationTransform.X, _translationTransform.Y);
+    }
+
+    private void SetClampedTranslationPosition(double x, double y)
+    {
+        const double margin = 12;
+        double rootW = RootGrid.Bounds.Width > 0 ? RootGrid.Bounds.Width : 900;
+        double rootH = RootGrid.Bounds.Height > 0 ? RootGrid.Bounds.Height : 600;
+        double panelW = TranslationPanel.Bounds.Width > 0 ? TranslationPanel.Bounds.Width : TranslationPanel.Width;
+        double panelH = TranslationPanel.Bounds.Height > 0 ? TranslationPanel.Bounds.Height : TranslationPanel.Height;
+
+        _translationTransform.X = Math.Clamp(x, margin, Math.Max(margin, rootW - panelW - margin));
+        _translationTransform.Y = Math.Clamp(y, margin, Math.Max(margin, rootH - panelH - margin));
     }
 }

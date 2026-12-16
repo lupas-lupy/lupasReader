@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using SkiaSharp;
@@ -106,6 +107,27 @@ public static partial class OcrTextPostProcessor
         }
 
         return sb.ToString();
+    }
+
+    public static string FormatScannedBubbleText(string? rawText)
+    {
+        if (string.IsNullOrWhiteSpace(rawText))
+            return "";
+
+        string normalized = rawText.Replace("\r\n", "\n", StringComparison.Ordinal)
+                                   .Replace('\r', '\n');
+        var rawParagraphs = normalized.Split(["\n\n"], StringSplitOptions.RemoveEmptyEntries);
+        var formatted = new List<string>(rawParagraphs.Length);
+
+        foreach (var para in rawParagraphs)
+        {
+            var lines = para.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            string joined = JoinBlockLinesForSpeech(lines);
+            if (!string.IsNullOrEmpty(joined))
+                formatted.Add(joined.ToLower(CultureInfo.CurrentCulture));
+        }
+
+        return string.Join(Environment.NewLine + Environment.NewLine, formatted);
     }
 
     private static bool TryDehyphenateAppend(StringBuilder sb, string nextLine)

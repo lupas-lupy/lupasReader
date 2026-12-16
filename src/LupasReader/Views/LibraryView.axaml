@@ -163,8 +163,21 @@
                      VerticalAlignment="Center" Margin="8,0,0,0" />
         </StackPanel>
 
-        <!-- Derecha: Filtros de estado, favoritos y etiquetas -->
+        <!-- Derecha: Tamaño, filtros de estado, favoritos y etiquetas -->
         <WrapPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+          <ComboBox SelectedIndex="{Binding Library.CardScaleIndex}"
+                    ToolTip.Tip="{Binding Loc[settings.libraryThumbSize]}"
+                    Width="135" Margin="0,0,6,0"
+                    FontSize="12.5"
+                    Background="{DynamicResource BgInputBrush}"
+                    Foreground="{DynamicResource TextPrimaryBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}">
+            <ComboBoxItem Content="{Binding Loc[library.sizeSmall]}" />
+            <ComboBoxItem Content="{Binding Loc[library.sizeNormal]}" />
+            <ComboBoxItem Content="{Binding Loc[library.sizeLarge]}" />
+            <ComboBoxItem Content="{Binding Loc[library.sizeExtraLarge]}" />
+          </ComboBox>
+
           <ComboBox SelectedIndex="{Binding Library.ReadingStateFilterIndex}"
                     Width="150" Margin="0,0,6,0"
                     FontSize="12.5"
@@ -244,24 +257,31 @@
                   HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto"
                   PointerPressed="LibraryBackground_PointerPressed">
-      <ItemsControl x:Name="LibraryItemsControl"
-                    ItemsSource="{Binding Library.DisplayItems}"
-                    Margin="28,22,28,36">
-        <ItemsControl.ItemsPanel>
-          <ItemsPanelTemplate>
-            <WrapPanel Orientation="Horizontal" />
-          </ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
+      <ItemsRepeater x:Name="LibraryItemsControl"
+                     ItemsSource="{Binding Library.DisplayItems}"
+                     Margin="28,22,28,36">
+        <ItemsRepeater.Layout>
+          <UniformGridLayout Orientation="Horizontal"
+                             MinColumnSpacing="18"
+                             MinRowSpacing="18"
+                             ItemsStretch="None"
+                             ItemsJustification="Start" />
+        </ItemsRepeater.Layout>
 
-        <ItemsControl.DataTemplates>
-          <!-- PLANTILLA DE COLECCIÓN (ESTILO CARPETA) -->
-          <DataTemplate DataType="vm:LibraryCollectionCardViewModel">
-            <Border Classes="lib-card" Classes.selected-card="{Binding IsSelected}"
-                    Margin="0,0,18,18"
-                    Width="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardWidth}"
-                    PointerPressed="CollectionCard_PointerPressed"
-                    DoubleTapped="CollectionCard_DoubleTapped"
-                    ContextRequested="CollectionCard_ContextRequested">
+        <ItemsRepeater.ItemTemplate>
+          <DataTemplate x:DataType="vm:ViewModelBase">
+            <ContentControl Content="{Binding}"
+                            Focusable="False"
+                            HorizontalContentAlignment="Stretch"
+                            VerticalContentAlignment="Stretch">
+              <ContentControl.DataTemplates>
+                <!-- PLANTILLA DE COLECCIÓN (ESTILO CARPETA) -->
+                <DataTemplate DataType="vm:LibraryCollectionCardViewModel">
+                  <Border Classes="lib-card" Classes.selected-card="{Binding IsSelected}"
+                          Width="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardWidth}"
+                          PointerPressed="CollectionCard_PointerPressed"
+                          DoubleTapped="CollectionCard_DoubleTapped"
+                          ContextRequested="CollectionCard_ContextRequested">
               <StackPanel>
                 <Grid Height="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CoverHeight}"
                       Background="{DynamicResource BgSecondaryBrush}">
@@ -332,7 +352,7 @@
           <!-- PLANTILLA DE OBRA (CÓMIC / EBOOK) -->
           <DataTemplate DataType="vm:LibraryCardViewModel">
             <Border Classes="lib-card" Classes.selected-card="{Binding IsSelected}"
-                    Margin="0,0,18,18" ToolTip.Tip="{Binding CardToolTip}"
+                    ToolTip.Tip="{Binding CardToolTip}"
                     Width="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardWidth}"
                     PointerPressed="ItemCard_PointerPressed"
                     DoubleTapped="ItemCard_DoubleTapped"
@@ -439,8 +459,11 @@
               </StackPanel>
             </Border>
           </DataTemplate>
-        </ItemsControl.DataTemplates>
-      </ItemsControl>
+              </ContentControl.DataTemplates>
+            </ContentControl>
+          </DataTemplate>
+        </ItemsRepeater.ItemTemplate>
+      </ItemsRepeater>
     </ScrollViewer>
 
     <!-- MODAL: CREAR / RENOMBRAR COLECCIÓN -->

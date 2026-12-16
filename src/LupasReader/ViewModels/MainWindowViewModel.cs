@@ -8,6 +8,7 @@ using LupasReader.Services;
 using LupasReader.Services.Epub;
 using LupasReader.Services.Ocr;
 using LupasReader.Services.Sources;
+using LupasReader.Services.Translation;
 
 namespace LupasReader.ViewModels;
 
@@ -24,12 +25,14 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private readonly ITtsService _ttsService;
     private readonly DictionaryService _dictionaryService;
     private readonly IOcrService _ocrService;
+    private readonly ITranslationService? _translationService;
     private readonly LocalizationService _loc;
     private readonly AppSettings _settings;
 
     private bool _isRestoringSession;
     private int _continueSavedPage;
     private ReaderViewModel? _pendingContinueReader;
+    private readonly List<TabViewModel> _tabHistory = [];
     private EpubReaderViewModel? _pendingContinueEpub;
 
     public LocalizationService Loc => _loc;
@@ -131,7 +134,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         HelpDialogViewModel helpVm,
         ExportDialogViewModel exportVm,
         BatchExportViewModel batchExportVm,
-        IOcrService? ocrService = null)
+        IOcrService? ocrService = null,
+        ITranslationService? translationService = null)
     {
         _settingsRepo = settingsRepo;
         _libraryRepo = libraryRepo;
@@ -144,6 +148,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         _ttsService = ttsService;
         _dictionaryService = dictionaryService;
         _ocrService = ocrService ?? OcrServiceFactory.Create();
+        _translationService = translationService;
         _loc = loc;
         _settings = settings;
         Library = library;
@@ -228,6 +233,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         var firstTab = new TabViewModel(_loc) { IsActive = true };
         Tabs.Add(firstTab);
+        _tabHistory.Add(firstTab);
         ActiveTab = firstTab;
     }
 
@@ -409,6 +415,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     public void ActivateTab(TabViewModel tab)
     {
+        _tabHistory.Remove(tab);
+        _tabHistory.Add(tab);
+
         if (ReferenceEquals(ActiveTab, tab))
         {
             if (tab.IsPending && !_isRestoringSession)
@@ -458,6 +467,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         bool closingActive = ReferenceEquals(tab, ActiveTab);
         Tabs.Remove(tab);
+        _tabHistory.Remove(tab);
         tab.Dispose();
 
         if (Tabs.Count == 0)
@@ -469,7 +479,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         }
         else if (closingActive)
         {
-            var next = Tabs[Math.Min(idx, Tabs.Count - 1)];
+            var next = _tabHistory.LastOrDefault(t => Tabs.Contains(t))
+                       ?? Tabs[Math.Min(idx, Tabs.Count - 1)];
             ActivateTab(next);
         }
 
@@ -651,7 +662,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             _settingsRepo,
             _presetRepo,
             _ocrService,
-            _ttsService);
+            _ttsService,
+            _translationService);
 
         reader.ExportRequested += () =>
         {

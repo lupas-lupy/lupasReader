@@ -11,8 +11,8 @@ set "OUT=%~dp0ocr"
 set "MODELS="
 set "FORCE=0"
 set "DO_LIST=0"
-set "DEFAULT_MODELS=det en es"
-set "ALL_MODELS=det en es multi"
+set "DEFAULT_MODELS=det-v5 latin-v5 es"
+set "ALL_MODELS=det-v5 det-server det latin-v5 en-v5 es en multi"
 
 if "%~1"=="" (
     set "MODELS=%DEFAULT_MODELS%"
@@ -42,7 +42,7 @@ if /i "%A%"=="-all" (
     shift & goto :parse
 )
 set "VALID=0"
-for %%M in (det en es multi) do if /i "%A%"=="%%M" (
+for %%M in (%ALL_MODELS%) do if /i "%A%"=="%%M" (
     set "MODELS=!MODELS! %%M"
     set "VALID=1"
 )
@@ -70,8 +70,28 @@ exit /b 0
 
 :download_one
 set "MID=%~1"
+if /i "%MID%"=="det-v5" (
+    call :fetch "PP-OCRv5_mobile_det_infer.onnx" "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/detection/v5/det.onnx"
+    exit /b !errorlevel!
+)
+if /i "%MID%"=="det-server" (
+    call :fetch "ch_PP-OCRv4_det_server_infer.onnx" "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_server_infer.onnx"
+    exit /b !errorlevel!
+)
 if /i "%MID%"=="det" (
     call :fetch "ch_PP-OCRv4_det_infer.onnx" "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx"
+    exit /b !errorlevel!
+)
+if /i "%MID%"=="latin-v5" (
+    call :fetch "latin_PP-OCRv5_rec_mobile_infer.onnx" "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/latin/rec.onnx"
+    if errorlevel 1 exit /b 1
+    call :fetch "latin_PP-OCRv5_rec_mobile_infer.txt" "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/latin/dict.txt"
+    exit /b !errorlevel!
+)
+if /i "%MID%"=="en-v5" (
+    call :fetch "en_PP-OCRv5_rec_mobile_infer.onnx" "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/english/rec.onnx"
+    if errorlevel 1 exit /b 1
+    call :fetch "en_PP-OCRv5_rec_mobile_infer.txt" "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/english/dict.txt"
     exit /b !errorlevel!
 )
 if /i "%MID%"=="en" (
@@ -117,16 +137,17 @@ exit /b 0
 
 :list
 echo Modelos OCR ONNX disponibles:
-echo   det    Detector de texto PP-OCRv4 (obligatorio)
-echo          ch_PP-OCRv4_det_infer.onnx
-echo   en     Reconocimiento Ingles PP-OCRv3 + diccionario
-echo          en_PP-OCRv3_rec_infer.onnx + en_PP-OCRv3_rec_infer.txt
-echo   es     Reconocimiento Espanol (rapidocr-spanish) + diccionario
-echo          spanish_rec_v19.onnx + spanish_rec_v19.txt
-echo   multi  Reconocimiento Multilingue CJK/EN PP-OCRv4 + diccionario
-echo          ch_PP-OCRv4_rec_infer.onnx + ch_PP-OCRv4_rec_infer.txt
+echo   det-v5     Detector PP-OCRv5 Mobile (~5 MB) - Recomendado: mejor deteccion en bocadillos
+echo   det-server Detector PP-OCRv4 Server (~110 MB) - Maxima precision en fondos complejos (mas lento)
+echo   det        Detector PP-OCRv4 Mobile (~5 MB) - Clasico ligero y muy rapido en CPU
+echo   latin-v5   Latin/Europeo PP-OCRv5 (~12 MB) - Recomendado: ES/EN/FR/IT/PT/CA/DE con acentos
+echo   en-v5      Ingles PP-OCRv5 (~12 MB) - Especializado en ingles; mejora notable sobre v3
+echo   es         Espanol v19 (~11 MB) - Afinado especificamente para espanol
+echo   en         Ingles PP-OCRv3 (~10 MB) - Clasico ligero solo para ingles
+echo   multi      Multilingue CJK/EN PP-OCRv4 (~11 MB) - Chino, japones e ingles (manga)
 echo.
 echo Repositorios:
+echo   https://huggingface.co/monkt/paddleocr-onnx
 echo   https://huggingface.co/SWHL/RapidOCR
 echo   https://huggingface.co/alfonsodlg/rapidocr-spanish
 exit /b 0
@@ -135,14 +156,14 @@ exit /b 0
 echo.
 echo Uso: downloadOcrModels.bat [modelos^|-default^|-all] [opciones]
 echo.
-echo   ^(sin opciones^)   Descarga det + en + es en .\ocr\
-echo   -default         Descarga det + en + es
-echo   -all             Descarga det + en + es + multi
-echo   det en es multi  Descarga modelos concretos
+echo   ^(sin opciones^)   Descarga det-v5 + latin-v5 + es en .\ocr\
+echo   -default         Descarga det-v5 + latin-v5 + es
+echo   -all             Descarga todos los modelos disponibles
+echo   ^<modelos...^>     Descarga modelos concretos ^(usa -list para ver IDs^)
 echo   -appdata         Guarda en %%APPDATA%%\LupasReader\ocr\
 echo   -o ^<carpeta^>     Carpeta de destino ^(por defecto: .\ocr^)
 echo   -force           Vuelve a descargar aunque ya existan
-echo   -list            Muestra los modelos disponibles y URLs
+echo   -list            Muestra los modelos disponibles y descripciones
 echo   -h               Muestra esta ayuda
 echo.
 exit /b 0

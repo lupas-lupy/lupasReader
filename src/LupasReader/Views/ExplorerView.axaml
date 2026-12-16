@@ -368,22 +368,29 @@
             <ScrollViewer x:Name="FilesScroll"
                           IsVisible="{Binding !IsDetailView}"
                           VerticalScrollBarVisibility="Auto">
-              <ItemsControl x:Name="FilesItemsControl"
-                            ItemsSource="{Binding DisplayItems}"
-                            IsVisible="{Binding HasDisplayItems}"
-                            Margin="20,16,20,36">
-                <ItemsControl.ItemsPanel>
-                  <ItemsPanelTemplate>
-                    <WrapPanel Orientation="Horizontal" />
-                  </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
+              <ItemsRepeater x:Name="FilesItemsControl"
+                             ItemsSource="{Binding DisplayItems}"
+                             IsVisible="{Binding HasDisplayItems}"
+                             Margin="28,24,28,44">
+                <ItemsRepeater.Layout>
+                  <UniformGridLayout Orientation="Horizontal"
+                                     MinColumnSpacing="16"
+                                     MinRowSpacing="16"
+                                     ItemsStretch="None"
+                                     ItemsJustification="Start" />
+                </ItemsRepeater.Layout>
 
-                <ItemsControl.DataTemplates>
-                  <!-- Plantilla de Carpeta -->
-                  <DataTemplate DataType="vm:ExplorerFolderItemViewModel">
-                    <Border Width="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CardWidth}"
-                            Margin="8"
-                            CornerRadius="10"
+                <ItemsRepeater.ItemTemplate>
+                  <DataTemplate x:DataType="x:Object">
+                    <ContentControl Content="{Binding}"
+                                    Focusable="False"
+                                    HorizontalContentAlignment="Stretch"
+                                    VerticalContentAlignment="Stretch">
+                      <ContentControl.DataTemplates>
+                        <!-- Plantilla de Carpeta -->
+                        <DataTemplate DataType="vm:ExplorerFolderItemViewModel">
+                          <Border Width="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CardWidth}"
+                                  CornerRadius="10"
                             ClipToBounds="True"
                             Background="{DynamicResource BgSecondaryBrush}"
                             BorderBrush="{DynamicResource BorderSubtleBrush}"
@@ -470,7 +477,6 @@
                   <!-- Plantilla de Archivo -->
                   <DataTemplate DataType="vm:ExplorerFileItemViewModel">
                     <Border Width="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CardWidth}"
-                            Margin="8"
                             Background="{DynamicResource BgSecondaryBrush}"
                             BorderBrush="{DynamicResource BorderSubtleBrush}"
                             BorderThickness="1"
@@ -540,8 +546,11 @@
                       </StackPanel>
                     </Border>
                   </DataTemplate>
-                </ItemsControl.DataTemplates>
-              </ItemsControl>
+                      </ContentControl.DataTemplates>
+                    </ContentControl>
+                  </DataTemplate>
+                </ItemsRepeater.ItemTemplate>
+              </ItemsRepeater>
             </ScrollViewer>
 
             <!-- VISTA DE DETALLE (FILAS CON COLUMNAS REDIMENSIONABLES) -->
@@ -629,22 +638,25 @@
                             Grid.Row="1"
                             HorizontalScrollBarVisibility="Auto"
                             VerticalScrollBarVisibility="Auto">
-                <ItemsControl x:Name="DetailItemsControl"
-                              ItemsSource="{Binding DisplayItems}"
-                              IsVisible="{Binding HasDisplayItems}"
-                              Margin="10,4,10,24">
-                  <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                      <StackPanel Orientation="Vertical" />
-                    </ItemsPanelTemplate>
-                  </ItemsControl.ItemsPanel>
+                <ItemsRepeater x:Name="DetailItemsControl"
+                               ItemsSource="{Binding DisplayItems}"
+                               IsVisible="{Binding HasDisplayItems}"
+                               Margin="10,4,10,24">
+                  <ItemsRepeater.Layout>
+                    <StackLayout Orientation="Vertical" Spacing="2" />
+                  </ItemsRepeater.Layout>
 
-                  <ItemsControl.DataTemplates>
-                    <!-- Fila de Carpeta -->
-                    <DataTemplate DataType="vm:ExplorerFolderItemViewModel">
-                      <Border Height="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).DetailRowHeight}"
-                              Margin="0,1"
-                              CornerRadius="6"
+                  <ItemsRepeater.ItemTemplate>
+                    <DataTemplate x:DataType="x:Object">
+                      <ContentControl Content="{Binding}"
+                                      Focusable="False"
+                                      HorizontalContentAlignment="Stretch"
+                                      VerticalContentAlignment="Stretch">
+                        <ContentControl.DataTemplates>
+                          <!-- Fila de Carpeta -->
+                          <DataTemplate DataType="vm:ExplorerFolderItemViewModel">
+                            <Border Height="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).DetailRowHeight}"
+                                    CornerRadius="6"
                               Background="{DynamicResource BgSecondaryBrush}"
                               BorderBrush="{DynamicResource BorderSubtleBrush}"
                               BorderThickness="1"
@@ -762,7 +774,6 @@
                     <!-- Fila de Archivo -->
                     <DataTemplate DataType="vm:ExplorerFileItemViewModel">
                       <Border Height="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).DetailRowHeight}"
-                              Margin="0,1"
                               CornerRadius="6"
                               Background="{DynamicResource BgSecondaryBrush}"
                               BorderBrush="{DynamicResource BorderSubtleBrush}"
@@ -870,8 +881,11 @@
                         </Grid>
                       </Border>
                     </DataTemplate>
-                  </ItemsControl.DataTemplates>
-                </ItemsControl>
+                        </ContentControl.DataTemplates>
+                      </ContentControl>
+                    </DataTemplate>
+                  </ItemsRepeater.ItemTemplate>
+                </ItemsRepeater>
               </ScrollViewer>
             </Grid>
 

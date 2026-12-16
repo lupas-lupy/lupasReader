@@ -7,6 +7,7 @@ using LupasReader.Models;
 using LupasReader.Services;
 using LupasReader.Services.Epub;
 using LupasReader.Services.Ocr;
+using LupasReader.Services.Translation;
 
 namespace LupasReader.ViewModels;
 
@@ -21,6 +22,75 @@ public sealed partial class FileAssociationItem : ObservableObject
     {
         Extension = extension;
         IsSelected = isSelected;
+    }
+}
+
+public sealed partial class TranslationModelOptionViewModel : ObservableObject
+{
+    public TranslationModelDescriptor Descriptor { get; }
+    public string Id => Descriptor.Id;
+    public string DisplayName => Descriptor.DisplayName;
+    public string Description => Descriptor.Description;
+    public string SizeHint => Descriptor.SizeHint;
+
+    [ObservableProperty] private bool _isSelected;
+    [ObservableProperty] private bool _isInstalled;
+
+    public TranslationModelOptionViewModel(TranslationModelDescriptor descriptor, bool isSelected, bool isInstalled)
+    {
+        Descriptor = descriptor;
+        IsSelected = isSelected;
+        IsInstalled = isInstalled;
+    }
+}
+
+public sealed partial class OcrModelOptionViewModel : ObservableObject
+{
+    public OcrModelDescriptor Descriptor { get; }
+    public string Id => Descriptor.Id;
+    public string DisplayName => Descriptor.DisplayName;
+    public string Description => Descriptor.Description;
+    public string SizeHint => Descriptor.SizeHint;
+
+    [ObservableProperty] private bool _isSelected;
+    [ObservableProperty] private bool _isInstalled;
+
+    public OcrModelOptionViewModel(OcrModelDescriptor descriptor, bool isSelected, bool isInstalled)
+    {
+        Descriptor = descriptor;
+        IsSelected = isSelected;
+        IsInstalled = isInstalled;
+    }
+}
+
+public sealed partial class PiperVoiceOptionViewModel : ObservableObject
+{
+    public PiperVoiceDescriptor Descriptor { get; }
+    public string Id => Descriptor.Id;
+    public string DisplayName => Descriptor.DisplayName;
+    public string Description => Descriptor.Description;
+    public string SizeHint => Descriptor.SizeHint;
+
+    [ObservableProperty] private bool _isSelected;
+    [ObservableProperty] private bool _isInstalled;
+
+    public PiperVoiceOptionViewModel(PiperVoiceDescriptor descriptor, bool isSelected, bool isInstalled)
+    {
+        Descriptor = descriptor;
+        IsSelected = isSelected;
+        IsInstalled = isInstalled;
+    }
+}
+
+public sealed class PiperVoiceGroupViewModel
+{
+    public string LanguageName { get; }
+    public ObservableCollection<PiperVoiceOptionViewModel> Voices { get; }
+
+    public PiperVoiceGroupViewModel(string languageName, IEnumerable<PiperVoiceOptionViewModel> voices)
+    {
+        LanguageName = languageName;
+        Voices = new ObservableCollection<PiperVoiceOptionViewModel>(voices);
     }
 }
 
@@ -140,6 +210,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     [ObservableProperty] private int _selectedComicSubTabIndex; // 0=Lectura, 1=Precarga, 2=Efectos, 3=Lupa, 4=Convertir
     [ObservableProperty] private int _selectedEpubSubTabIndex; // 0=Lectura, 1=Página
+    [ObservableProperty] private int _selectedPluginsSubTabIndex; // 0=Fuentes, 1=FFmpeg, 2=Diccionarios, 3=Voces, 4=OCR, 5=Traducción
 
     public bool IsComicTabSelected => SelectedTabIndex == 0 && HasActiveComic;
     public bool IsAppearanceTabSelected => SelectedTabIndex == 1 || SelectedTabIndex == 0;
@@ -149,7 +220,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public bool IsSystemTabSelected => SelectedTabIndex == 5;
     public bool IsExplorerTabSelected => SelectedTabIndex == 6;
     public bool IsPluginsTabSelected => SelectedTabIndex == 7;
-    public bool IsSimpleTabSelected => IsAppearanceTabSelected || IsInterfaceTabSelected || IsSystemTabSelected || IsExplorerTabSelected || IsPluginsTabSelected;
+    public bool IsSimpleTabSelected => IsAppearanceTabSelected || IsInterfaceTabSelected || IsSystemTabSelected || IsExplorerTabSelected;
 
     [ObservableProperty] private int _explorerDriveBehaviorIndex; // 0=Ir a raíz, 1=Recordar carpeta
     public bool IsEpubCustomTheme => EpubThemeIndex == 3;
@@ -165,6 +236,14 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     public bool IsEpubSubReading => SelectedEpubSubTabIndex == 0;
     public bool IsEpubSubPage => SelectedEpubSubTabIndex == 1;
+
+    public bool IsPluginsSubFonts => SelectedPluginsSubTabIndex == 0;
+    public bool IsPluginsSubFfmpeg => SelectedPluginsSubTabIndex == 1;
+    public bool IsPluginsSubDicts => SelectedPluginsSubTabIndex == 2;
+    public bool IsPluginsSubVoices => SelectedPluginsSubTabIndex == 3;
+    public bool IsPluginsSubOcr => SelectedPluginsSubTabIndex == 4;
+    public bool IsPluginsSubTranslation => SelectedPluginsSubTabIndex == 5;
+    public bool IsPluginsSubSimple => IsPluginsSubFonts || IsPluginsSubFfmpeg || IsPluginsSubDicts;
 
     public event Action<string>? ThemeChanged;
     public event Action<int>? LibraryCardScaleChanged;
@@ -194,6 +273,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private string _voicesCountText = "";
     [ObservableProperty] private bool _isDownloadingVoices;
     [ObservableProperty] private string _voicesDownloadStatus = "";
+    public ObservableCollection<PiperVoiceGroupViewModel> VoiceGroups { get; } = [];
+    private CancellationTokenSource? _voicesDownloadCts;
 
     [ObservableProperty] private string _ocrModelsPath = "";
     [ObservableProperty] private string _ocrModelsCountText = "";
@@ -203,6 +284,15 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private int _ocrEngineIndex;
     public ObservableCollection<OcrEngineOption> OcrEngines { get; } = [];
     public bool HasOcrEngineChoice => OcrEngines.Count > 1;
+    public ObservableCollection<OcrModelOptionViewModel> OcrModels { get; } = [];
+    private CancellationTokenSource? _ocrDownloadCts;
+
+    [ObservableProperty] private string _translationModelsPath = "";
+    [ObservableProperty] private string _translationModelsCountText = "";
+    [ObservableProperty] private bool _isDownloadingTranslationModels;
+    [ObservableProperty] private string _translationDownloadStatus = "";
+    public ObservableCollection<TranslationModelOptionViewModel> TranslationModels { get; } = [];
+    private CancellationTokenSource? _translationDownloadCts;
 
     public SettingsViewModel(
         SettingsRepository settingsRepo,
@@ -420,6 +510,22 @@ public sealed partial class SettingsViewModel : ViewModelBase
             OnPropertyChanged(nameof(IsComicSubMagnifier));
             OnPropertyChanged(nameof(IsComicSubConvert));
             OnPropertyChanged(nameof(IsComicSubThumbnails));
+        }
+    }
+
+    [RelayCommand]
+    private void SelectPluginsSubTab(string tabIdx)
+    {
+        if (int.TryParse(tabIdx, out int idx))
+        {
+            SelectedPluginsSubTabIndex = Math.Clamp(idx, 0, 5);
+            OnPropertyChanged(nameof(IsPluginsSubFonts));
+            OnPropertyChanged(nameof(IsPluginsSubFfmpeg));
+            OnPropertyChanged(nameof(IsPluginsSubDicts));
+            OnPropertyChanged(nameof(IsPluginsSubVoices));
+            OnPropertyChanged(nameof(IsPluginsSubOcr));
+            OnPropertyChanged(nameof(IsPluginsSubTranslation));
+            OnPropertyChanged(nameof(IsPluginsSubSimple));
         }
     }
 
@@ -1078,14 +1184,14 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public void RefreshPluginsInfo()
     {
         // 1. Fuentes Externas
-        string exeFonts = Path.Combine(AppContext.BaseDirectory, "fonts");
-        ExternalFontsPath = exeFonts;
+        string fontsFolder = EpubFontService.GetPreferredFontsFolder();
+        ExternalFontsPath = fontsFolder;
         int fontCount = 0;
-        if (Directory.Exists(exeFonts))
+        if (Directory.Exists(fontsFolder))
         {
             try
             {
-                fontCount = Directory.EnumerateFiles(exeFonts, "*.*", SearchOption.AllDirectories)
+                fontCount = Directory.EnumerateFiles(fontsFolder, "*.*", SearchOption.AllDirectories)
                     .Count(f => f.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) ||
                                 f.EndsWith(".otf", StringComparison.OrdinalIgnoreCase));
             }
@@ -1112,6 +1218,33 @@ public sealed partial class SettingsViewModel : ViewModelBase
         VoicesPath = PiperVoiceDiscovery.GetPreferredVoicesFolder();
         int voiceCount = PiperVoiceDiscovery.DiscoverVoices().Count;
         VoicesCountText = _loc.Translate("plugins.voicesCount", ("count", voiceCount));
+
+        string[] voiceRoots = [PiperVoiceDiscovery.ExecutableVoicesRoot, PiperVoiceDiscovery.UserDataVoicesRoot];
+        if (VoiceGroups.Count == 0)
+        {
+            foreach (var grp in PiperVoiceCatalog.Voices.GroupBy(v => v.LanguageGroup))
+            {
+                var items = grp.Select(desc =>
+                {
+                    bool isInstalled = PiperVoiceCatalog.IsInstalled(desc.Id, voiceRoots);
+                    bool defaultSelected = desc.IsDefault && !isInstalled;
+                    return new PiperVoiceOptionViewModel(desc, defaultSelected, isInstalled);
+                });
+                VoiceGroups.Add(new PiperVoiceGroupViewModel(grp.Key, items));
+            }
+        }
+        else
+        {
+            foreach (var grp in VoiceGroups)
+            {
+                foreach (var item in grp.Voices)
+                {
+                    item.IsInstalled = PiperVoiceCatalog.IsInstalled(item.Id, voiceRoots);
+                    if (item.IsInstalled)
+                        item.IsSelected = false;
+                }
+            }
+        }
 
         // 5. OCR
         OcrModelsPath = Directory.Exists(OcrModelDiscovery.ExecutableOcrRoot)
@@ -1144,6 +1277,54 @@ public sealed partial class SettingsViewModel : ViewModelBase
         {
             _suppressSave = prev;
         }
+
+        string[] ocrRoots = [OcrModelDiscovery.ExecutableOcrRoot, OcrModelDiscovery.UserDataOcrRoot];
+        if (OcrModels.Count == 0)
+        {
+            foreach (var desc in OcrModelCatalog.Models)
+            {
+                bool isInstalled = OcrModelCatalog.IsInstalled(desc, ocrRoots);
+                bool defaultSelected = desc.IsDefault && !isInstalled;
+                OcrModels.Add(new OcrModelOptionViewModel(desc, defaultSelected, isInstalled));
+            }
+        }
+        else
+        {
+            foreach (var item in OcrModels)
+            {
+                item.IsInstalled = OcrModelCatalog.IsInstalled(item.Descriptor, ocrRoots);
+                if (item.IsInstalled)
+                    item.IsSelected = false;
+            }
+        }
+
+        // 6. Traducción neuronal (ONNX)
+        TranslationModelsPath = TranslationModelDiscovery.GetPreferredTranslationsFolder();
+        var transInv = TranslationModelDiscovery.DiscoverModels();
+        var installedIds = new HashSet<string>(
+            transInv.Models.Select(m => m.Descriptor.Id),
+            StringComparer.OrdinalIgnoreCase);
+
+        if (TranslationModels.Count == 0)
+        {
+            foreach (var desc in TranslationModelCatalog.Models)
+            {
+                bool isInstalled = installedIds.Contains(desc.Id);
+                bool defaultSelected = desc.IsDefault && !isInstalled;
+                TranslationModels.Add(new TranslationModelOptionViewModel(desc, defaultSelected, isInstalled));
+            }
+        }
+        else
+        {
+            foreach (var item in TranslationModels)
+            {
+                item.IsInstalled = installedIds.Contains(item.Id);
+                if (item.IsInstalled)
+                    item.IsSelected = false;
+            }
+        }
+
+        TranslationModelsCountText = _loc.Translate("plugins.translationCount", ("count", installedIds.Count));
     }
 
     [RelayCommand]
@@ -1238,23 +1419,40 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private void OpenWiktionaryUrl() => PlatformService.OpenUrl("https://github.com/xxyzz/wiktionary_stardict/releases");
 
     [RelayCommand]
-    private async Task DownloadSpanishVoiceAsync() => await DownloadVoiceCoreAsync("es_ES-davefx-medium");
-
-    [RelayCommand]
-    private async Task DownloadEnglishVoiceAsync() => await DownloadVoiceCoreAsync("en_US-ljspeech-medium");
-
-    private async Task DownloadVoiceCoreAsync(string voiceId)
+    private async Task DownloadSelectedVoicesAsync()
     {
         if (IsDownloadingVoices) return;
+
+        var selectedIds = VoiceGroups
+            .SelectMany(g => g.Voices)
+            .Where(v => v.IsSelected)
+            .Select(v => v.Id)
+            .ToList();
+
+        if (selectedIds.Count == 0)
+        {
+            VoicesDownloadStatus = _loc["plugins.translationSelectNone"];
+            return;
+        }
+
         IsDownloadingVoices = true;
         VoicesDownloadStatus = _loc["plugins.downloading"];
+        _voicesDownloadCts?.Dispose();
+        _voicesDownloadCts = new CancellationTokenSource();
+        var ct = _voicesDownloadCts.Token;
+
         try
         {
             var progress = new Progress<string>(msg => VoicesDownloadStatus = msg);
-            await PluginDownloadService.DownloadPiperVoiceAsync(voiceId, VoicesPath, ensureEspeak: true, progress, CancellationToken.None);
+            await PluginDownloadService.DownloadPiperVoicesAsync(selectedIds, VoicesPath, progress, ct);
             VoicesDownloadStatus = _loc["plugins.downloadDone"];
             RefreshPluginsInfo();
             PluginsChanged?.Invoke();
+        }
+        catch (OperationCanceledException)
+        {
+            VoicesDownloadStatus = _loc["translation.cancelled"];
+            RefreshPluginsInfo();
         }
         catch (Exception ex)
         {
@@ -1267,6 +1465,16 @@ public sealed partial class SettingsViewModel : ViewModelBase
     }
 
     [RelayCommand]
+    private void CancelVoicesDownload() => _voicesDownloadCts?.Cancel();
+
+    [RelayCommand]
+    private void RefreshVoices()
+    {
+        RefreshPluginsInfo();
+        PluginsChanged?.Invoke();
+    }
+
+    [RelayCommand]
     private void OpenVoicesFolder() => PlatformService.OpenFolder(VoicesPath);
 
     [RelayCommand]
@@ -1276,15 +1484,36 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private async Task DownloadOcrModelsAsync()
     {
         if (IsDownloadingOcrModels) return;
+
+        var selectedIds = OcrModels
+            .Where(m => m.IsSelected)
+            .Select(m => m.Id)
+            .ToList();
+
+        if (selectedIds.Count == 0)
+        {
+            OcrDownloadStatus = _loc["plugins.translationSelectNone"];
+            return;
+        }
+
         IsDownloadingOcrModels = true;
         OcrDownloadStatus = _loc["plugins.downloading"];
+        _ocrDownloadCts?.Dispose();
+        _ocrDownloadCts = new CancellationTokenSource();
+        var ct = _ocrDownloadCts.Token;
+
         try
         {
             var progress = new Progress<string>(msg => OcrDownloadStatus = msg);
-            await PluginDownloadService.DownloadOcrModelsAsync(OcrModelsPath, progress, CancellationToken.None);
+            await PluginDownloadService.DownloadOcrModelsAsync(selectedIds, OcrModelsPath, progress, ct);
             OcrDownloadStatus = _loc["plugins.downloadDone"];
             RefreshPluginsInfo();
             PluginsChanged?.Invoke();
+        }
+        catch (OperationCanceledException)
+        {
+            OcrDownloadStatus = _loc["translation.cancelled"];
+            RefreshPluginsInfo();
         }
         catch (Exception ex)
         {
@@ -1293,15 +1522,84 @@ public sealed partial class SettingsViewModel : ViewModelBase
         finally
         {
             IsDownloadingOcrModels = false;
+            _ocrDownloadCts?.Dispose();
+            _ocrDownloadCts = null;
         }
     }
 
     [RelayCommand]
+    private void CancelOcrDownload() => _ocrDownloadCts?.Cancel();
+
+    [RelayCommand]
+    private void RefreshOcrModels() => RefreshPluginsInfo();
+
+    [RelayCommand]
     private void OpenOcrModelsFolder() => PlatformService.OpenFolder(OcrModelsPath);
+
+    [RelayCommand]
+    private void OpenOcrV5Url() => PlatformService.OpenUrl("https://huggingface.co/monkt/paddleocr-onnx/tree/main");
 
     [RelayCommand]
     private void OpenOcrRapidUrl() => PlatformService.OpenUrl("https://huggingface.co/SWHL/RapidOCR/tree/main");
 
     [RelayCommand]
     private void OpenOcrSpanishUrl() => PlatformService.OpenUrl("https://huggingface.co/alfonsodlg/rapidocr-spanish/tree/main");
+
+    [RelayCommand]
+    private async Task DownloadSelectedTranslationModelsAsync()
+    {
+        if (IsDownloadingTranslationModels) return;
+
+        var selectedIds = TranslationModels
+            .Where(m => m.IsSelected)
+            .Select(m => m.Id)
+            .ToList();
+
+        if (selectedIds.Count == 0)
+        {
+            TranslationDownloadStatus = _loc["plugins.translationSelectNone"];
+            return;
+        }
+
+        IsDownloadingTranslationModels = true;
+        TranslationDownloadStatus = _loc["plugins.downloading"];
+        _translationDownloadCts?.Dispose();
+        _translationDownloadCts = new CancellationTokenSource();
+        var ct = _translationDownloadCts.Token;
+
+        try
+        {
+            var progress = new Progress<string>(msg => TranslationDownloadStatus = msg);
+            await PluginDownloadService.DownloadTranslationModelsAsync(
+                selectedIds, TranslationModelsPath, progress, ct);
+
+            TranslationDownloadStatus = _loc["plugins.downloadDone"];
+            RefreshPluginsInfo();
+            PluginsChanged?.Invoke();
+        }
+        catch (OperationCanceledException)
+        {
+            TranslationDownloadStatus = _loc["translation.cancelled"];
+            RefreshPluginsInfo();
+        }
+        catch (Exception ex)
+        {
+            TranslationDownloadStatus = ex.Message;
+        }
+        finally
+        {
+            IsDownloadingTranslationModels = false;
+            _translationDownloadCts?.Dispose();
+            _translationDownloadCts = null;
+        }
+    }
+
+    [RelayCommand]
+    private void CancelTranslationDownload() => _translationDownloadCts?.Cancel();
+
+    [RelayCommand]
+    private void OpenTranslationModelsFolder() => PlatformService.OpenFolder(TranslationModelsPath);
+
+    [RelayCommand]
+    private void RefreshTranslationModels() => RefreshPluginsInfo();
 }

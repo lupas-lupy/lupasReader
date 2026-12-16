@@ -9,6 +9,8 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using LupasReader.Services.Epub;
+using LupasReader.Services.Ocr;
+using LupasReader.Services.Translation;
 using SharpCompress.Archives;
 using SharpCompress.Common;
 
@@ -226,7 +228,43 @@ public static class PluginDownloadService
         }
     }
 
-    public static async Task DownloadOcrModelsAsync(
+    public static async Task<int> DownloadPiperVoicesAsync(
+        IEnumerable<string> voiceIds,
+        string targetRoot,
+        IProgress<string>? status,
+        CancellationToken ct)
+    {
+        var ids = voiceIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        int completed = 0;
+        for (int i = 0; i < ids.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            string voiceId = ids[i];
+            var itemStatus = new Progress<string>(msg =>
+                status?.Report($"[{i + 1}/{ids.Count}] {msg}"));
+            await DownloadPiperVoiceAsync(voiceId, targetRoot, ensureEspeak: i == 0, itemStatus, ct)
+                .ConfigureAwait(false);
+            completed++;
+        }
+
+        return completed;
+    }
+
+    public static Task DownloadOcrModelsAsync(
+        string targetRoot,
+        IProgress<string>? status,
+        CancellationToken ct)
+    {
+        var defaultIds = OcrModelCatalog.Models.Where(m => m.IsDefault).Select(m => m.Id);
+        return DownloadOcrModelsAsync(defaultIds, targetRoot, status, ct);
+    }
+
+    public static async Task<int> DownloadOcrModelsAsync(
+        IEnumerable<string> modelIds,
         string targetRoot,
         IProgress<string>? status,
         CancellationToken ct)
@@ -234,25 +272,137 @@ public static class PluginDownloadService
         Directory.CreateDirectory(targetRoot);
         using var http = CreateHttpClient();
 
-        (string FileName, string Url)[] files =
-        [
-            ("ch_PP-OCRv4_det_infer.onnx", "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx"),
-            ("en_PP-OCRv3_rec_infer.onnx", "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv3/en_PP-OCRv3_rec_infer.onnx"),
-            ("en_PP-OCRv3_rec_infer.txt", "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/en_dict.txt"),
-            ("spanish_rec_v19.onnx", "https://huggingface.co/alfonsodlg/rapidocr-spanish/resolve/main/spanish_rec_v19.onnx"),
-            ("spanish_rec_v19.txt", "https://huggingface.co/alfonsodlg/rapidocr-spanish/resolve/main/ppocr_keys_es.txt")
-        ];
+        var descriptors = modelIds
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(OcrModelCatalog.FindById)
+            .Where(d => d is not null)
+            .Cast<OcrModelDescriptor>()
+            .ToList();
 
-        for (int i = 0; i < files.Length; i++)
+        int completed = 0;
+        for (int i = 0; i < descriptors.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
-            var (name, url) = files[i];
-            string dest = Path.Combine(targetRoot, name);
-            if (File.Exists(dest) && new FileInfo(dest).Length > 0)
-                continue;
+            var model = descriptors[i];
 
-            status?.Report($"[{i + 1}/{files.Length}] {name}...");
-            await DownloadFileAsync(http, url, dest, ct).ConfigureAwait(false);
+            foreach (var file in model.Files)
+            {
+                ct.ThrowIfCancellationRequested();
+                string dest = Path.Combine(targetRoot, file.LocalFileName);
+                if (File.Exists(dest) && new FileInfo(dest).Length > 0)
+                    continue;
+
+                string prefix = $"[{i + 1}/{descriptors.Count}] {model.Id}: {file.LocalFileName}";
+                status?.Report(prefix + "...");
+                await DownloadFileWithProgressAsync(http, file.Url, dest, pct =>
+                {
+                    status?.Report(pct.HasValue ? $"{prefix} ({pct.Value:0}%)" : $"{prefix}...");
+                }, ct).ConfigureAwait(false);
+            }
+
+            completed++;
+        }
+
+        return completed;
+    }
+
+    public static async Task<int> DownloadTranslationModelsAsync(
+        IEnumerable<string> modelIds,
+        string targetRoot,
+        IProgress<string>? status,
+        CancellationToken ct)
+    {
+        Directory.CreateDirectory(targetRoot);
+        using var http = CreateHttpClient();
+
+        var descriptors = modelIds
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(TranslationModelCatalog.FindById)
+            .Where(d => d is not null)
+            .Cast<TranslationModelDescriptor>()
+            .ToList();
+
+        int completed = 0;
+        for (int i = 0; i < descriptors.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var model = descriptors[i];
+            string modelDir = Path.Combine(targetRoot, model.FolderName);
+            Directory.CreateDirectory(modelDir);
+
+            foreach (var file in model.Files)
+            {
+                ct.ThrowIfCancellationRequested();
+                string dest = Path.Combine(modelDir, file.LocalFileName);
+                if (File.Exists(dest) && new FileInfo(dest).Length > 0)
+                    continue;
+
+                string url = TranslationModelCatalog.GetRemoteUrl(model, file);
+                string prefix = $"[{i + 1}/{descriptors.Count}] {model.Id}: {file.LocalFileName}";
+                status?.Report(prefix + "...");
+
+                try
+                {
+                    await DownloadFileWithProgressAsync(http, url, dest, pct =>
+                    {
+                        status?.Report(pct.HasValue ? $"{prefix} ({pct.Value:0}%)" : $"{prefix}...");
+                    }, ct).ConfigureAwait(false);
+                }
+                catch when (file.Optional)
+                {
+                    // Optional metadata files (e.g. generation_config.json) may not exist on all repos.
+                }
+            }
+
+            completed++;
+        }
+
+        return completed;
+    }
+
+    private static async Task DownloadFileWithProgressAsync(
+        HttpClient http,
+        string url,
+        string destPath,
+        Action<double?>? onProgress,
+        CancellationToken ct)
+    {
+        string tmpPath = destPath + ".dl.tmp";
+        try
+        {
+            using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+
+            long? totalBytes = resp.Content.Headers.ContentLength;
+            long received = 0;
+            int lastReportedPct = -1;
+
+            await using (var remote = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+            await using (var local = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                byte[] buffer = new byte[81920];
+                int read;
+                while ((read = await remote.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    await local.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    received += read;
+                    if (totalBytes is > 0)
+                    {
+                        int pct = (int)Math.Clamp(received * 100L / totalBytes.Value, 0, 100);
+                        if (pct != lastReportedPct)
+                        {
+                            lastReportedPct = pct;
+                            onProgress?.Invoke(pct);
+                        }
+                    }
+                }
+            }
+
+            File.Move(tmpPath, destPath, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
         }
     }
 

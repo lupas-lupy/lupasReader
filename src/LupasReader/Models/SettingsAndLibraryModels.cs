@@ -238,7 +238,20 @@ public sealed class AppSettings
     public int OcrTtsVolume { get; set; } = 100;
     public int OcrTtsPitch { get; set; } = 0;
 
+    public string OcrTranslatedTtsVoiceName { get; set; } = "";
+    public string OcrTranslatedTtsLanguageFilter { get; set; } = "";
+    public string OcrTranslatedTtsAudioOutputId { get; set; } = "";
+    public int OcrTranslatedTtsRate { get; set; } = 0;
+    public int OcrTranslatedTtsVolume { get; set; } = 100;
+    public int OcrTranslatedTtsPitch { get; set; } = 0;
+
+    public bool OcrLocalTranslateEnabled { get; set; }
+    public string OcrLocalTranslateModelId { get; set; } = "";
+    public string OcrLocalTranslateNllbSource { get; set; } = "en";
+    public string OcrLocalTranslateNllbTarget { get; set; } = "es";
+
     public bool GuidedViewAutoTts { get; set; }
+    public bool GuidedViewAutoTtsTranslate { get; set; }
     public bool GuidedViewAutoAdvance { get; set; }
     public bool GuidedViewLowercaseTts { get; set; } = true;
     public bool GuidedViewShowTextHighlight { get; set; } = true;
