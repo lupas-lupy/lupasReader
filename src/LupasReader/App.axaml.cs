@@ -132,6 +132,8 @@ public partial class App : Application
         services.AddSingleton<ImageProcessingService>();
         services.AddSingleton<ExplorerCoverService>();
         services.AddSingleton<CbzExportService>();
+        services.AddSingleton<EpubExportService>();
+        services.AddSingleton<PdfExportService>();
 
         services.AddSingleton<LibraryViewModel>();
         services.AddSingleton<ExplorerViewModel>();

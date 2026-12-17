@@ -74,7 +74,7 @@ public partial class MainWindow : Window
     {
         _vm.RequestOpenFilePathAsync = PickComicFileAsync;
         _vm.RequestOpenFolderPathAsync = PickComicFolderAsync;
-        _vm.ExportVm.RequestSaveFilePathAsync = PickSaveCbzFileAsync;
+        _vm.ExportVm.RequestSaveFilePathAsync = PickSaveComicFileAsync;
         _vm.SettingsVm.RequestPickExportFolderAsync = () => PickExportFolderAsync();
         _vm.SettingsVm.RequestPickLogFileAsync = PickLogFileAsync;
         _vm.BatchExportVm.RequestPickFilesAsync = PickMultipleComicFilesAsync;
@@ -290,7 +290,7 @@ public partial class MainWindow : Window
         return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
     }
 
-    private async Task<string?> PickSaveCbzFileAsync(string defaultFileName)
+    private async Task<string?> PickSaveComicFileAsync(string defaultFileName, string extension)
     {
         IStorageFolder? startFolder = null;
         if (!string.IsNullOrWhiteSpace(_settings.ExportOutputFolder) && Directory.Exists(_settings.ExportOutputFolder))
@@ -299,16 +299,20 @@ public partial class MainWindow : Window
             catch { }
         }
 
+        FilePickerFileType[] fileTypeChoices = extension switch
+        {
+            "epub" => [new FilePickerFileType("EPUB") { Patterns = ["*.epub"] }],
+            "pdf" => [new FilePickerFileType("PDF") { Patterns = ["*.pdf"] }],
+            _ => [new FilePickerFileType("Comic Book Archive (CBZ)") { Patterns = ["*.cbz"] }]
+        };
+
         var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = _vm.Loc["toolbar.export"],
             SuggestedFileName = defaultFileName,
             SuggestedStartLocation = startFolder,
-            DefaultExtension = "cbz",
-            FileTypeChoices =
-            [
-                new FilePickerFileType("Comic Book Archive (CBZ)") { Patterns = ["*.cbz"] }
-            ]
+            DefaultExtension = extension,
+            FileTypeChoices = fileTypeChoices
         });
 
         return file?.TryGetLocalPath();

@@ -81,8 +81,12 @@
                    Foreground="#e74c3c" TextWrapping="Wrap" FontSize="12" />
 
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,6,0,0">
-          <Button Classes="secondary-btn" Command="{Binding CancelOrCloseCommand}"
-                  Content="{Binding Loc[common.cancel]}" />
+          <Button Classes="primary-btn" Command="{Binding StartExportEpubCommand}"
+                  IsEnabled="{Binding !IsExporting}"
+                  Content="{Binding Loc[export.startEpub]}" />
+          <Button Classes="primary-btn" Command="{Binding StartExportPdfCommand}"
+                  IsEnabled="{Binding !IsExporting}"
+                  Content="{Binding Loc[export.startPdf]}" />
           <Button Classes="primary-btn" Command="{Binding StartExportCommand}"
                   IsEnabled="{Binding !IsExporting}"
                   Content="{Binding Loc[export.start]}" />

@@ -1,0 +1,320 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Net;
+using System.Text;
+using System.Xml.Linq;
+using LupasReader.Models;
+using LupasReader.Services.Sources;
+using SkiaSharp;
+
+namespace LupasReader.Services;
+
+/// <summary>
+/// Exporta un cómic a EPUB 3 con maquetación fija (fixed-layout), donde cada imagen
+/// del cómic ocupa una página completa. Si el origen contiene ComicInfo.xml, sus
+/// metadatos se convierten al formato OPF del EPUB (título, autores, editorial, etc.).
+/// </summary>
+public sealed class EpubExportService
+{
+    private readonly ImageProcessingService _imgProc;
+
+    public EpubExportService(ImageProcessingService imgProc)
+    {
+        _imgProc = imgProc;
+    }
+
+    private sealed record EpubPage(string ImgHref, string PageHref, int Width, int Height);
+
+    public async Task ExportAsync(
+        IComicSource source,
+        ExportOptions options,
+        IProgress<(int Current, int Total)>? progress,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(options.OutputPath))
+            throw new ArgumentException("Ruta de salida inválida.", nameof(options));
+        if (source.Pages.Count == 0)
+            throw new InvalidOperationException("El cómic no tiene páginas.");
+
+        string ext = options.Format.ToLowerInvariant() switch
+        {
+            "png" => ".png",
+            "jpg" or "jpeg" => ".jpg",
+            _ => ".webp"
+        };
+        string imageMediaType = ext switch
+        {
+            ".png" => "image/png",
+            ".jpg" => "image/jpeg",
+            _ => "image/webp"
+        };
+
+        // Índices de páginas en el orden natural del cómic, ignorando metadatos de macOS (__MACOSX / ._)
+        var pageIndexes = new List<int>(source.Pages.Count);
+        for (int i = 0; i < source.Pages.Count; i++)
+        {
+            string normalized = source.Pages[i].RelativePath.Replace('\\', '/');
+            if (!ComicSourceHelpers.IsMacOsMetadataPath(normalized))
+                pageIndexes.Add(i);
+        }
+
+        if (pageIndexes.Count == 0)
+            throw new InvalidOperationException("El cómic no tiene páginas de imagen válidas.");
+
+        int exportTotal = pageIndexes.Count;
+        int threads = Math.Clamp(options.Threads, 1, Math.Max(1, Environment.ProcessorCount));
+        int completed = 0;
+        var pagesBySlot = new System.Collections.Concurrent.ConcurrentDictionary<int, EpubPage>();
+        var zipLock = new SemaphoreSlim(1, 1);
+
+        try
+        {
+            await using var outStream = new FileStream(options.OutputPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            using var archive = new ZipArchive(outStream, ZipArchiveMode.Create, leaveOpen: false);
+
+            // La entrada "mimetype" debe ser la primera y sin comprimir (requisito OCF del EPUB)
+            var mimeEntry = archive.CreateEntry("mimetype", CompressionLevel.NoCompression);
+            await using (var ms = mimeEntry.Open())
+            {
+                byte[] mimeBytes = Encoding.ASCII.GetBytes("application/epub+zip");
+                await ms.WriteAsync(mimeBytes, ct).ConfigureAwait(false);
+            }
+
+            await WriteTextEntryAsync(archive, "META-INF/container.xml", ContainerXml, ct).ConfigureAwait(false);
+
+            var parallelOpts = new ParallelOptions
+            {
+                MaxDegreeOfParallelism = threads,
+                CancellationToken = ct
+            };
+
+            await Parallel.ForEachAsync(Enumerable.Range(0, exportTotal), parallelOpts, async (slot, token) =>
+            {
+                byte[]? rawBytes = await source.GetPageBytesAsync(pageIndexes[slot], token).ConfigureAwait(false);
+                if (!ComicSourceHelpers.IsValidImageBytes(rawBytes))
+                {
+                    int skippedDone = Interlocked.Increment(ref completed);
+                    progress?.Report((skippedDone, exportTotal));
+                    return;
+                }
+
+                byte[] converted;
+                try
+                {
+                    converted = _imgProc.ProcessForExport(rawBytes!, options);
+                }
+                catch
+                {
+                    int failedDone = Interlocked.Increment(ref completed);
+                    progress?.Report((failedDone, exportTotal));
+                    return;
+                }
+
+                var bounds = SKBitmap.DecodeBounds(converted);
+                string imgHref = $"images/img{slot + 1:0000}{ext}";
+                string pageHref = $"pages/page{slot + 1:0000}.xhtml";
+
+                await zipLock.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    var entry = archive.CreateEntry("OEBPS/" + imgHref, CompressionLevel.NoCompression);
+                    await using var es = entry.Open();
+                    await es.WriteAsync(converted, token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    zipLock.Release();
+                }
+
+                pagesBySlot[slot] = new EpubPage(imgHref, pageHref, bounds.Width, bounds.Height);
+                int done = Interlocked.Increment(ref completed);
+                progress?.Report((done, exportTotal));
+            }).ConfigureAwait(false);
+
+            var pages = pagesBySlot.OrderBy(kv => kv.Key).Select(kv => kv.Value).ToList();
+            if (pages.Count == 0)
+                throw new InvalidOperationException("El cómic no tiene páginas de imagen válidas.");
+
+            // Metadatos: ComicInfo.xml del origen → OPF del EPUB
+            byte[]? comicInfoBytes = source.GetComicInfoXmlBytes();
+            ComicMetadata? meta = comicInfoBytes is { Length: > 0 } ? ComicInfoParser.Parse(comicInfoBytes) : null;
+            meta ??= source.Metadata;
+            string? languageIso = null;
+            bool rightToLeft = false;
+            if (comicInfoBytes is { Length: > 0 })
+            {
+                try
+                {
+                    using var xmlStream = new MemoryStream(comicInfoBytes, writable: false);
+                    var root = XDocument.Load(xmlStream).Root;
+                    string? Get(string name) => root?.Elements()
+                        .FirstOrDefault(e => string.Equals(e.Name.LocalName, name, StringComparison.OrdinalIgnoreCase))
+                        ?.Value?.Trim();
+                    languageIso = Get("LanguageISO");
+                    rightToLeft = string.Equals(Get("Manga"), "YesAndRightToLeft", StringComparison.OrdinalIgnoreCase);
+                }
+                catch { }
+            }
+
+            string fallbackTitle = Path.GetFileNameWithoutExtension(options.OutputPath);
+            string title = !string.IsNullOrWhiteSpace(meta?.Title) ? meta!.Title!
+                : !string.IsNullOrWhiteSpace(meta?.FormatSubtitle()) ? meta!.FormatSubtitle()
+                : fallbackTitle;
+
+            for (int i = 0; i < pages.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                await WriteTextEntryAsync(archive, "OEBPS/" + pages[i].PageHref, BuildPageXhtml(i + 1, pages[i]), ct).ConfigureAwait(false);
+            }
+
+            await WriteTextEntryAsync(archive, "OEBPS/nav.xhtml", BuildNavXhtml(pages, title), ct).ConfigureAwait(false);
+            await WriteTextEntryAsync(archive, "OEBPS/content.opf", BuildOpf(pages, meta, languageIso, rightToLeft, title, imageMediaType), ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Eliminar archivo parcial si falla o se cancela
+            try
+            {
+                if (File.Exists(options.OutputPath))
+                    File.Delete(options.OutputPath);
+            }
+            catch { }
+            throw;
+        }
+        finally
+        {
+            zipLock.Dispose();
+        }
+    }
+
+    private static async Task WriteTextEntryAsync(ZipArchive archive, string path, string content, CancellationToken ct)
+    {
+        var entry = archive.CreateEntry(path, CompressionLevel.Optimal);
+        await using var s = entry.Open();
+        byte[] bytes = new UTF8Encoding(false).GetBytes(content);
+        await s.WriteAsync(bytes, ct).ConfigureAwait(false);
+    }
+
+    private const string ContainerXml =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+        "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n" +
+        "  <rootfiles>\n" +
+        "    <rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>\n" +
+        "  </rootfiles>\n" +
+        "</container>";
+
+    private static string BuildPageXhtml(int number, EpubPage page)
+    {
+        string label = $"Página {number}";
+        return $$"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <!DOCTYPE html>
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+            <head>
+            <title>{{label}}</title>
+            <meta name="viewport" content="width={{page.Width}}, height={{page.Height}}"/>
+            <style type="text/css">html,body{margin:0;padding:0;height:100%;overflow:hidden;}img{display:block;width:100%;height:100%;}</style>
+            </head>
+            <body><div><img src="../{{page.ImgHref}}" alt="{{label}}"/></div></body>
+            </html>
+            """;
+    }
+
+    private static string BuildNavXhtml(List<EpubPage> pages, string title)
+    {
+        string enc = WebUtility.HtmlEncode(title);
+        var items = new StringBuilder();
+        for (int i = 0; i < pages.Count; i++)
+            items.Append($"<li><a href=\"{pages[i].PageHref}\">Página {i + 1}</a></li>");
+
+        return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<!DOCTYPE html>\n" +
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">\n" +
+            $"<head><title>{enc}</title></head>\n" +
+            "<body>\n" +
+            $"<nav epub:type=\"toc\" id=\"toc\"><h1>{enc}</h1><ol>{items}</ol></nav>\n" +
+            "</body>\n</html>";
+    }
+
+    private static string BuildOpf(
+        List<EpubPage> pages,
+        ComicMetadata? meta,
+        string? languageIso,
+        bool rightToLeft,
+        string title,
+        string imageMediaType)
+    {
+        XNamespace pkg = "http://www.idpf.org/2007/opf";
+        XNamespace dc = "http://purl.org/dc/elements/1.1/";
+        XNamespace opf = "http://www.idpf.org/2007/opf";
+        string lang = string.IsNullOrWhiteSpace(languageIso) ? "en" : languageIso.Trim();
+
+        var metadata = new XElement(pkg + "metadata",
+            new XElement(dc + "identifier", new XAttribute("id", "pub-id"), "urn:uuid:" + Guid.NewGuid().ToString("D")),
+            new XElement(dc + "title", title),
+            new XElement(dc + "language", lang),
+            new XElement(pkg + "meta", new XAttribute("property", "dcterms:modified"),
+                DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)),
+            new XElement(pkg + "meta", new XAttribute("property", "rendition:layout"), "pre-paginated"),
+            new XElement(pkg + "meta", new XAttribute("property", "rendition:spread"), "none"),
+            new XElement(pkg + "meta", new XAttribute("property", "rendition:orientation"), "auto"));
+
+        if (meta is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(meta.Writer))
+                metadata.Add(new XElement(dc + "creator", new XAttribute(opf + "role", "aut"), meta.Writer));
+            if (!string.IsNullOrWhiteSpace(meta.Penciller))
+                metadata.Add(new XElement(dc + "creator", new XAttribute(opf + "role", "art"), meta.Penciller));
+            if (!string.IsNullOrWhiteSpace(meta.Publisher))
+                metadata.Add(new XElement(dc + "publisher", meta.Publisher));
+            if (meta.Year.HasValue)
+                metadata.Add(new XElement(dc + "date", meta.Year.Value.ToString(CultureInfo.InvariantCulture)));
+            if (!string.IsNullOrWhiteSpace(meta.Summary))
+                metadata.Add(new XElement(dc + "description", meta.Summary));
+            if (!string.IsNullOrWhiteSpace(meta.Series))
+            {
+                metadata.Add(new XElement(pkg + "meta",
+                    new XAttribute("property", "belongs-to-collection"), new XAttribute("id", "series-col"), meta.Series));
+                metadata.Add(new XElement(pkg + "meta",
+                    new XAttribute("refines", "#series-col"), new XAttribute("property", "collection-type"), "series"));
+                if (!string.IsNullOrWhiteSpace(meta.Number))
+                    metadata.Add(new XElement(pkg + "meta",
+                        new XAttribute("refines", "#series-col"), new XAttribute("property", "group-position"), meta.Number));
+            }
+        }
+
+        var manifest = new XElement(pkg + "manifest",
+            new XElement(pkg + "item",
+                new XAttribute("id", "nav"), new XAttribute("href", "nav.xhtml"),
+                new XAttribute("media-type", "application/xhtml+xml"), new XAttribute("properties", "nav")));
+
+        var spine = new XElement(pkg + "spine",
+            new XAttribute("page-progression-direction", rightToLeft ? "rtl" : "ltr"));
+
+        for (int i = 0; i < pages.Count; i++)
+        {
+            string imgId = $"img{i + 1:0000}";
+            string pageId = $"page{i + 1:0000}";
+            var imgItem = new XElement(pkg + "item",
+                new XAttribute("id", imgId), new XAttribute("href", pages[i].ImgHref),
+                new XAttribute("media-type", imageMediaType));
+            if (i == 0)
+                imgItem.Add(new XAttribute("properties", "cover-image"));
+            manifest.Add(imgItem);
+            manifest.Add(new XElement(pkg + "item",
+                new XAttribute("id", pageId), new XAttribute("href", pages[i].PageHref),
+                new XAttribute("media-type", "application/xhtml+xml")));
+            spine.Add(new XElement(pkg + "itemref", new XAttribute("idref", pageId)));
+        }
+
+        var package = new XElement(pkg + "package",
+            new XAttribute(XNamespace.Xmlns + "dc", dc.NamespaceName),
+            new XAttribute(XNamespace.Xmlns + "opf", opf.NamespaceName),
+            new XAttribute("version", "3.0"),
+            new XAttribute("unique-identifier", "pub-id"),
+            new XAttribute(XNamespace.Xml + "lang", lang),
+            metadata, manifest, spine);
+
+        return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" + package;
+    }
+}

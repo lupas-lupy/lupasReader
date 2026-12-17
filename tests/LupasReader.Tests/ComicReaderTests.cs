@@ -853,6 +853,189 @@ public sealed class ComicReaderTests : IDisposable
         Assert.Equal(["01.png", "03.png"], names);
     }
 
+    [Theory]
+    [InlineData("webp", 78)]
+    [InlineData("png", 80)]
+    public async Task EpubExportService_ExportsFixedLayoutEpubWithComicInfo(string format, int quality)
+    {
+        var inputCbz = Path.Combine(_tempDir, "epub_src.cbz");
+        var outPath = Path.Combine(_tempDir, $"exported_{format}.epub");
+        const string comicInfo = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <ComicInfo>
+              <Title>Mi Cómic</Title>
+              <Series>Saga Ejemplo</Series>
+              <Number>3</Number>
+              <Writer>Guionista</Writer>
+              <Penciller>Dibujante</Penciller>
+              <Publisher>Editorial</Publisher>
+              <Year>2020</Year>
+              <Summary>Sinopsis de prueba</Summary>
+              <LanguageISO>es</LanguageISO>
+            </ComicInfo>
+            """;
+
+        using (var fs = File.Create(inputCbz))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            var info = zip.CreateEntry("ComicInfo.xml");
+            using (var s = info.Open())
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(comicInfo);
+                s.Write(bytes);
+            }
+            var e1 = zip.CreateEntry("01.png");
+            using (var s = e1.Open()) s.Write(CreateTestPngBytes(40, 60, new SKColor(200, 40, 40)));
+            var e2 = zip.CreateEntry("02.png");
+            using (var s = e2.Open()) s.Write(CreateTestPngBytes(80, 60, new SKColor(40, 200, 40)));
+        }
+
+        using var source = ComicSourceFactory.Open(inputCbz);
+        var svc = new EpubExportService(new ImageProcessingService());
+        await svc.ExportAsync(source, new ExportOptions
+        {
+            OutputPath = outPath,
+            Format = format,
+            Quality = quality,
+            ScaleMode = "percent",
+            ScaleValue = 50,
+            Threads = 2
+        }, progress: null, ct: CancellationToken.None);
+
+        Assert.True(File.Exists(outPath));
+        using var epub = ZipFile.OpenRead(outPath);
+
+        // mimetype debe ser la primera entrada y sin comprimir
+        Assert.Equal("mimetype", epub.Entries[0].FullName);
+        using (var reader = new StreamReader(epub.Entries[0].Open()))
+            Assert.Equal("application/epub+zip", reader.ReadToEnd());
+        Assert.Equal(epub.Entries[0].Length, epub.Entries[0].CompressedLength);
+
+        Assert.NotNull(epub.GetEntry("META-INF/container.xml"));
+        Assert.NotNull(epub.GetEntry("OEBPS/nav.xhtml"));
+        Assert.NotNull(epub.GetEntry("OEBPS/pages/page0001.xhtml"));
+        Assert.NotNull(epub.GetEntry("OEBPS/pages/page0002.xhtml"));
+        Assert.NotNull(epub.GetEntry("OEBPS/images/img0001." + format));
+        Assert.NotNull(epub.GetEntry("OEBPS/images/img0002." + format));
+
+        // Páginas fixed-layout con viewport del tamaño de la imagen escalada al 50%
+        using (var reader = new StreamReader(epub.GetEntry("OEBPS/pages/page0001.xhtml")!.Open()))
+            Assert.Contains("width=20, height=30", reader.ReadToEnd());
+        using (var reader = new StreamReader(epub.GetEntry("OEBPS/pages/page0002.xhtml")!.Open()))
+            Assert.Contains("width=40, height=30", reader.ReadToEnd());
+
+        // OPF: fixed-layout y metadatos convertidos desde ComicInfo.xml
+        var opf = System.Xml.Linq.XDocument.Load(epub.GetEntry("OEBPS/content.opf")!.Open());
+        System.Xml.Linq.XNamespace pkg = "http://www.idpf.org/2007/opf";
+        System.Xml.Linq.XNamespace dc = "http://purl.org/dc/elements/1.1/";
+        var metadata = opf.Root!.Element(pkg + "metadata")!;
+        Assert.Contains(metadata.Elements(pkg + "meta"),
+            m => (string?)m.Attribute("property") == "rendition:layout" && m.Value == "pre-paginated");
+        Assert.Equal("Mi Cómic", (string?)metadata.Element(dc + "title"));
+        Assert.Equal("es", (string?)metadata.Element(dc + "language"));
+        Assert.Equal("Editorial", (string?)metadata.Element(dc + "publisher"));
+        Assert.Equal("2020", (string?)metadata.Element(dc + "date"));
+        Assert.Equal("Sinopsis de prueba", (string?)metadata.Element(dc + "description"));
+        Assert.Contains(metadata.Elements(dc + "creator"), c => c.Value == "Guionista");
+        Assert.Contains(metadata.Elements(dc + "creator"), c => c.Value == "Dibujante");
+        Assert.Contains(metadata.Elements(pkg + "meta"),
+            m => (string?)m.Attribute("property") == "belongs-to-collection" && m.Value == "Saga Ejemplo");
+        Assert.Equal(2, opf.Root!.Element(pkg + "spine")!.Elements(pkg + "itemref").Count());
+    }
+
+    [Fact]
+    public async Task EpubExportService_WithoutComicInfo_UsesFileNameAsTitle()
+    {
+        var cbzPath = CreateSampleCbz();
+        var outPath = Path.Combine(_tempDir, "sin_info.epub");
+
+        using var source = ComicSourceFactory.Open(cbzPath);
+        var svc = new EpubExportService(new ImageProcessingService());
+        await svc.ExportAsync(source, new ExportOptions
+        {
+            OutputPath = outPath,
+            Format = "png",
+            Quality = 80,
+            ScaleMode = "original",
+            Threads = 2
+        }, progress: null, ct: CancellationToken.None);
+
+        using var epub = ZipFile.OpenRead(outPath);
+        var opf = System.Xml.Linq.XDocument.Load(epub.GetEntry("OEBPS/content.opf")!.Open());
+        System.Xml.Linq.XNamespace pkg = "http://www.idpf.org/2007/opf";
+        System.Xml.Linq.XNamespace dc = "http://purl.org/dc/elements/1.1/";
+        Assert.Equal("sin_info", (string?)opf.Root!.Element(pkg + "metadata")!.Element(dc + "title"));
+        Assert.Equal(4, opf.Root!.Element(pkg + "spine")!.Elements(pkg + "itemref").Count());
+    }
+
+    [Fact]
+    public async Task PdfExportService_ExportsValidPdfWithMetadata()
+    {
+        var inputCbz = Path.Combine(_tempDir, "pdf_src.cbz");
+        var outPath = Path.Combine(_tempDir, "exported.pdf");
+        const string comicInfo = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <ComicInfo>
+              <Title>Mi Cómic PDF</Title>
+              <Writer>Guionista</Writer>
+              <Penciller>Dibujante</Penciller>
+              <Summary>Sinopsis</Summary>
+            </ComicInfo>
+            """;
+
+        using (var fs = File.Create(inputCbz))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            var info = zip.CreateEntry("ComicInfo.xml");
+            using (var s = info.Open())
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(comicInfo);
+                s.Write(bytes);
+            }
+            var e1 = zip.CreateEntry("01.png");
+            using (var s = e1.Open()) s.Write(CreateTestPngBytes(40, 60, new SKColor(200, 40, 40)));
+            var e2 = zip.CreateEntry("02.png");
+            using (var s = e2.Open()) s.Write(CreateTestPngBytes(80, 60, new SKColor(40, 200, 40)));
+        }
+
+        using var source = ComicSourceFactory.Open(inputCbz);
+        var svc = new PdfExportService(new ImageProcessingService());
+        int lastReported = 0;
+        var progress = new Progress<(int Current, int Total)>(p => lastReported = p.Current);
+
+        await svc.ExportAsync(source, new ExportOptions
+        {
+            OutputPath = outPath,
+            Format = "png",
+            Quality = 80,
+            ScaleMode = "original",
+            Threads = 2
+        }, progress, CancellationToken.None);
+
+        Assert.True(File.Exists(outPath));
+        Assert.True(lastReported >= 2);
+
+        // Cabecera PDF
+        var head = new byte[5];
+        using (var fs = File.OpenRead(outPath)) fs.ReadExactly(head);
+        Assert.Equal("%PDF-", System.Text.Encoding.ASCII.GetString(head));
+
+        // Una página por imagen, con las dimensiones de cada imagen (renderizado con PDFtoImage)
+        var pdfBytes = File.ReadAllBytes(outPath);
+        Assert.Equal(2, PDFtoImage.Conversion.GetPageCount(pdfBytes));
+        using (var bmp = PDFtoImage.Conversion.ToImage(pdfBytes, page: 0, options: new PDFtoImage.RenderOptions(Dpi: 72)))
+        {
+            Assert.Equal(40, bmp!.Width);
+            Assert.Equal(60, bmp.Height);
+        }
+        using (var bmp = PDFtoImage.Conversion.ToImage(pdfBytes, page: 1, options: new PDFtoImage.RenderOptions(Dpi: 72)))
+        {
+            Assert.Equal(80, bmp!.Width);
+            Assert.Equal(60, bmp.Height);
+        }
+    }
+
+
     [Fact]
     public void AppDatabase_DeleteDatabaseFiles_RemovesDatabaseAndWalFiles()
     {

@@ -10,13 +10,15 @@ namespace LupasReader.ViewModels;
 public sealed partial class ExportDialogViewModel : ViewModelBase
 {
     private readonly CbzExportService _exportService;
+    private readonly EpubExportService _epubExportService;
+    private readonly PdfExportService _pdfExportService;
     private readonly SettingsRepository _settingsRepo;
     private readonly LocalizationService _loc;
     private readonly AppSettings _settings;
 
     private IComicSource? _source;
     private ComicImageSettings _filters = new();
-    private string _defaultFileName = "comic_export.cbz";
+    private string _defaultBaseName = "comic_export";
     private CancellationTokenSource? _cts;
     private bool _suppressSave;
 
@@ -48,16 +50,20 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
     public int ScaleMax => ScaleModeIndex == 1 ? 100 : 8000;
     public int ScaleStep => ScaleModeIndex == 1 ? 5 : 100;
 
-    public Func<string, Task<string?>>? RequestSaveFilePathAsync { get; set; }
+    public Func<string, string, Task<string?>>? RequestSaveFilePathAsync { get; set; } // (nombreSugerido, extension)
     public Action<string>? ShowNotification { get; set; }
 
     public ExportDialogViewModel(
         CbzExportService exportService,
+        EpubExportService epubExportService,
+        PdfExportService pdfExportService,
         SettingsRepository settingsRepo,
         LocalizationService loc,
         AppSettings settings)
     {
         _exportService = exportService;
+        _epubExportService = epubExportService;
+        _pdfExportService = pdfExportService;
         _settingsRepo = settingsRepo;
         _loc = loc;
         _settings = settings;
@@ -69,7 +75,7 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
         _source = source;
         _filters = filters.Clone();
         string suffix = _settings.ExportFileSuffix ?? "_export";
-        _defaultFileName = (string.IsNullOrWhiteSpace(comicTitle) ? "comic" : comicTitle) + suffix + ".cbz";
+        _defaultBaseName = (string.IsNullOrWhiteSpace(comicTitle) ? "comic" : comicTitle) + suffix;
 
         _suppressSave = true;
         FormatIndex = _settings.ExportFormat.ToLowerInvariant() switch
@@ -200,12 +206,21 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private async Task StartExportAsync()
+    private Task StartExportEpubAsync() => ExportCoreAsync("epub");
+
+    [RelayCommand]
+    private Task StartExportPdfAsync() => ExportCoreAsync("pdf");
+
+    [RelayCommand]
+    private Task StartExportAsync() => ExportCoreAsync("cbz");
+
+    private async Task ExportCoreAsync(string format)
     {
         if (IsExporting || _source is null || _source.Pages.Count == 0 || RequestSaveFilePathAsync is null)
             return;
 
-        string? outPath = await RequestSaveFilePathAsync(_defaultFileName);
+        string extension = format;
+        string? outPath = await RequestSaveFilePathAsync(_defaultBaseName + "." + extension, extension);
         if (string.IsNullOrWhiteSpace(outPath)) return;
 
         IsExporting = true;
@@ -240,7 +255,18 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
 
         try
         {
-            await _exportService.ExportAsync(_source, options, progress, _cts.Token);
+            switch (format)
+            {
+                case "epub":
+                    await _epubExportService.ExportAsync(_source, options, progress, _cts.Token);
+                    break;
+                case "pdf":
+                    await _pdfExportService.ExportAsync(_source, options, progress, _cts.Token);
+                    break;
+                default:
+                    await _exportService.ExportAsync(_source, options, progress, _cts.Token);
+                    break;
+            }
             IsExporting = false;
             IsOpen = false;
             ShowNotification?.Invoke(_loc.Translate("export.done", ("path", outPath)));
