@@ -474,6 +474,7 @@
                                      Foreground="{DynamicResource TextPrimaryBrush}"
                                      TextTrimming="CharacterEllipsis" />
                           <TextBlock Text="{Binding ModifiedText}"
+                                     IsVisible="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowFileSize}"
                                      FontSize="11"
                                      Foreground="{DynamicResource TextMutedBrush}" />
                         </StackPanel>
@@ -544,10 +545,17 @@
                                      FontSize="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).CardTitleFontSize}"
                                      Foreground="{DynamicResource TextPrimaryBrush}"
                                      TextTrimming="CharacterEllipsis" />
-                          <TextBlock Text="{Binding FileSizeText}"
-                                     IsVisible="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowFileSize}"
-                                     FontSize="11"
-                                     Foreground="{DynamicResource TextMutedBrush}" />
+                          <Grid ColumnDefinitions="*,Auto"
+                                IsVisible="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).ShowFileSize}">
+                            <TextBlock Grid.Column="0" Text="{Binding FileSizeText}"
+                                       FontSize="11"
+                                       TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource TextMutedBrush}" />
+                            <TextBlock Grid.Column="1" Text="{Binding ModifiedText}"
+                                       FontSize="11" Margin="8,0,0,0"
+                                       HorizontalAlignment="Right"
+                                       Foreground="{DynamicResource TextMutedBrush}" />
+                          </Grid>
                         </StackPanel>
                       </StackPanel>
                     </Border>
