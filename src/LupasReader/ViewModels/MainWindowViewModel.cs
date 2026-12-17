@@ -168,18 +168,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         UpdateNightOverlay();
 
         Library.ComicOpenRequested += fp => _ = OpenComicAsync(fp);
-        Library.OpenInExplorerRequested += fp =>
-        {
-            string? folder = File.Exists(fp)
-                ? Path.GetDirectoryName(fp)
-                : (Directory.Exists(fp)
-                    ? Path.GetDirectoryName(fp.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? fp
-                    : Path.GetDirectoryName(fp));
-            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
-                return;
-            OpenExplorerTab();
-            Explorer.NavigateTo(folder);
-        };
+        Library.OpenInExplorerRequested += ShowFolderInExplorer;
         Library.CopyPathRequested += fp => CopyTextToClipboard?.Invoke(fp);
         Library.SendToBatchExportRequested += paths =>
         {
@@ -687,6 +676,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         reader.SettingsRequested += () => SettingsVm.Toggle();
         reader.HelpRequested += () => HelpVm.Open();
         reader.FullscreenRequested += ToggleFullscreen;
+        reader.OpenFolderInExplorerRequested += ShowFolderInExplorer;
         reader.ThumbSettingsChanged += () =>
         {
             _settingsRepo.Set(nameof(AppSettings.ThumbSize), _settings.ThumbSize);
@@ -783,6 +773,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         epubVm.SettingsRequested += () => SettingsVm.Toggle();
         epubVm.HelpRequested += () => HelpVm.Open();
         epubVm.FullscreenRequested += ToggleFullscreen;
+        epubVm.OpenFolderInExplorerRequested += ShowFolderInExplorer;
         epubVm.AddedToLibrary += () =>
         {
             if (_libraryLoadedOnce) Library.Refresh();
@@ -955,6 +946,19 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         Tabs.Add(tab);
         ActivateTab(tab);
         PersistSession();
+    }
+
+    private void ShowFolderInExplorer(string path)
+    {
+        string? folder = File.Exists(path)
+            ? Path.GetDirectoryName(path)
+            : (Directory.Exists(path)
+                ? Path.GetDirectoryName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? path
+                : Path.GetDirectoryName(path));
+        if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
+            return;
+        OpenExplorerTab();
+        Explorer.NavigateTo(folder);
     }
 
     [RelayCommand]

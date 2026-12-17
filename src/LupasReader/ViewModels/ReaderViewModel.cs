@@ -535,6 +535,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public event Action? SettingsRequested;
     public event Action? HelpRequested;
     public event Action? FullscreenRequested;
+    public event Action<string>? OpenFolderInExplorerRequested;
     public event Action? ThumbSettingsChanged;
     public event Action<int>? BoundaryReached;
     public event Action<int>? WebtoonPageJumpRequested;
@@ -1757,6 +1758,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
     [RelayCommand]
     private void RequestFullscreen() => FullscreenRequested?.Invoke();
+
+    [RelayCommand]
+    private void OpenFolderInExplorer() => OpenFolderInExplorerRequested?.Invoke(ComicPath);
 
     public void CycleViewMode()
     {

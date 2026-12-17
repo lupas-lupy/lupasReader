@@ -106,6 +106,8 @@
             <Button Classes="tb-icon" Command="{Binding AddToLibraryCommand}"
                     IsVisible="{Binding IsNotInLibrary}"
                     ToolTip.Tip="{Binding Loc[reader.addToLibrary]}" Content="➕" />
+            <Button Classes="tb-icon" Command="{Binding OpenFolderInExplorerCommand}"
+                    ToolTip.Tip="{Binding Loc[toolbar.openFolder]}" Content="📁" />
             <Button Classes="tb-icon" Click="NightBtn_Click"
                     ToolTip.Tip="{Binding Loc[toolbar.night]}" Content="🌙" />
             <Button Classes="tb-icon" Command="{Binding RequestSettingsCommand}"

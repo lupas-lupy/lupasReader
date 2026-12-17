@@ -143,6 +143,8 @@
                   ToolTip.Tip="{Binding Loc[reader.addToLibrary]}" Content="➕" />
           <Button Classes="tb-icon" Command="{Binding RequestExportCommand}"
                   ToolTip.Tip="{Binding Loc[toolbar.export]}" Content="💾" />
+          <Button Classes="tb-icon" Command="{Binding OpenFolderInExplorerCommand}"
+                  ToolTip.Tip="{Binding Loc[toolbar.openFolder]}" Content="📁" />
           <Button Classes="tb-icon" Classes.active="{Binding NightFilter}"
                   Click="NightBtn_Click"
                   ToolTip.Tip="{Binding Loc[toolbar.night]}" Content="🌙" />

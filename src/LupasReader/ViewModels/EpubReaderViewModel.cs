@@ -189,6 +189,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public event Action? SettingsRequested;
     public event Action? HelpRequested;
     public event Action? FullscreenRequested;
+    public event Action<string>? OpenFolderInExplorerRequested;
     public event Action? AddedToLibrary;
 
     public EpubReaderViewModel(
@@ -746,6 +747,9 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     [RelayCommand]
     private void RequestFullscreen() => FullscreenRequested?.Invoke();
+
+    [RelayCommand]
+    private void OpenFolderInExplorer() => OpenFolderInExplorerRequested?.Invoke(BookPath);
 
     public void SetProgressRatio(double ratio)
     {

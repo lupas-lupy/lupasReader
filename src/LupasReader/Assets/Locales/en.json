@@ -24,6 +24,7 @@
     "toolbar.night": "Night filter",
     "toolbar.rotate": "Rotate page (R)",
     "toolbar.fullscreen": "Full screen (F11)",
+    "toolbar.openFolder": "Open folder in internal explorer",
     "thumbs.size": "Thumbnail size",
     "thumbs.cols": "Thumbnail columns",
     "nav.first": "First page",
