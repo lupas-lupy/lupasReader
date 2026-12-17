@@ -279,7 +279,8 @@
               </Grid>
 
               <!-- Fila 2: Paneles, vista, marcadores, conversión, filtro, ordenación, buscador y opciones -->
-              <WrapPanel Orientation="Horizontal" ItemHeight="32">
+              <Grid ColumnDefinitions="*,Auto">
+              <WrapPanel Grid.Column="0" Orientation="Horizontal" ItemHeight="32">
                 <StackPanel Orientation="Horizontal" Spacing="2" Margin="0,0,8,0" VerticalAlignment="Center">
                   <Button Classes="tb-icon" Classes.active="{Binding IsSidebarOpen}"
                           Command="{Binding ToggleSidebarCommand}"
@@ -359,6 +360,11 @@
                           FontSize="12.5"
                           Foreground="{DynamicResource TextPrimaryBrush}" />
               </WrapPanel>
+                <TextBlock Grid.Column="1" Text="{Binding ToolbarProgressText}" FontSize="12.5" Margin="12,0,0,0"
+                           IsVisible="{Binding HasToolbarProgress}"
+                           Foreground="{DynamicResource AccentLightBrush}"
+                           VerticalAlignment="Center" HorizontalAlignment="Right" />
+              </Grid>
             </StackPanel>
           </Border>
 
@@ -905,9 +911,6 @@
         <Grid ColumnDefinitions="*,Auto">
           <TextBlock Grid.Column="0" Text="{Binding StatusText}" FontSize="12"
                      Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="{Binding CoverProgressText}" FontSize="12"
-                     IsVisible="{Binding IsLoadingCovers}"
-                     Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
         </Grid>
       </Border>
     </Grid>

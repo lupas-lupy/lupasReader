@@ -928,6 +928,9 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         _priorityQueue.Enqueue(item);
     }
 
+    private string CoverCaption(int done, int total) =>
+        _loc.Translate("explorer.coversProgress", ("done", done), ("total", total), ("percent", total > 0 ? Math.Min(100, done * 100 / total) : 100));
+
     private void StartBackgroundCoverLoading()
     {
         CancelCoverLoading();
@@ -946,7 +949,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         int total = items.Count;
         int done = 0;
         IsLoadingCovers = true;
-        CoverProgressText = _loc.Translate("explorer.coversProgress", ("done", 0), ("total", total));
+        CoverProgressText = CoverCaption(0, total);
 
         _ = Task.Run(async () =>
         {
@@ -972,7 +975,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                         if (!ct.IsCancellationRequested)
                         {
                             if (bmp is not null) item.CoverImage = bmp;
-                            CoverProgressText = _loc.Translate("explorer.coversProgress", ("done", currentDone), ("total", total));
+                            CoverProgressText = CoverCaption(currentDone, total);
                         }
                     });
                 }
@@ -1051,7 +1054,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                         {
                             target.IsLoadingCover = false;
                             if (finalBmp is not null) target.CoverImage = finalBmp;
-                            CoverProgressText = _loc.Translate("explorer.coversProgress", ("done", currentDone), ("total", total));
+                            CoverProgressText = CoverCaption(currentDone, total);
                         }
                     });
                 }
@@ -1084,13 +1087,25 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         }
     }
 
+    [ObservableProperty] private string _folderProgressText = "";
+    partial void OnFolderProgressTextChanged(string value) { OnPropertyChanged(nameof(ToolbarProgressText)); OnPropertyChanged(nameof(HasToolbarProgress)); }
+    partial void OnCoverProgressTextChanged(string value) { OnPropertyChanged(nameof(ToolbarProgressText)); OnPropertyChanged(nameof(HasToolbarProgress)); }
+    public bool HasToolbarProgress => !string.IsNullOrEmpty(CoverProgressText) || !string.IsNullOrEmpty(FolderProgressText);
+    public string ToolbarProgressText => string.Join("  ·  ", new[] { FolderProgressText, CoverProgressText }.Where(s => !string.IsNullOrEmpty(s)));
+
+    private string FolderCaption(int done, int total) =>
+        _loc.Translate("explorer.foldersProgress", ("done", done), ("total", total), ("percent", total > 0 ? Math.Min(100, done * 100 / total) : 100));
+
     private void StartFolderPreviewsLoading()
     {
         CancelFolderPreviewsLoading();
         var folders = FilteredFolders.ToList();
-        if (folders.Count == 0) return;
+        if (folders.Count == 0) { FolderProgressText = ""; return; }
 
         int filter = FilterIndex;
+        int totalFolders = folders.Count;
+        int doneFolders = 0;
+        FolderProgressText = FolderCaption(0, totalFolders);
         var cts = new CancellationTokenSource();
         _folderPreviewCts = cts;
         var ct = cts.Token;
@@ -1104,9 +1119,12 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
         _ = Task.Run(async () =>
         {
+            try {
             foreach (var folder in folders)
             {
                 if (ct.IsCancellationRequested) break;
+                int doneNow = Interlocked.Increment(ref doneFolders);
+                Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested) FolderProgressText = FolderCaption(doneNow - 1, totalFolders); });
 
                 List<FileInfo> topFiles;
                 try
@@ -1163,11 +1181,16 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     });
                 }
             }
+            } finally
+            {
+                Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested) FolderProgressText = ""; });
+            }
         }, ct);
     }
 
     private void CancelFolderPreviewsLoading()
     {
+        FolderProgressText = "";
         if (_folderPreviewCts is not null)
         {
             try { _folderPreviewCts.Cancel(); } catch { }
