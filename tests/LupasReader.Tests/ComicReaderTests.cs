@@ -1020,6 +1020,12 @@ public sealed class ComicReaderTests : IDisposable
         using (var fs = File.OpenRead(outPath)) fs.ReadExactly(head);
         Assert.Equal("%PDF-", System.Text.Encoding.ASCII.GetString(head));
 
+        // Incrustación sin pérdida (FlateDecode) y metadatos Info en UTF-16BE hexadecimal
+        string pdfText = System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(outPath));
+        Assert.Contains("/FlateDecode", pdfText);
+        string titleHex = string.Concat("Mi Cómic PDF".Select(ch => ((int)ch).ToString("X4")));
+        Assert.Contains("FEFF" + titleHex, pdfText, StringComparison.OrdinalIgnoreCase);
+
         // Una página por imagen, con las dimensiones de cada imagen (renderizado con PDFtoImage)
         var pdfBytes = File.ReadAllBytes(outPath);
         Assert.Equal(2, PDFtoImage.Conversion.GetPageCount(pdfBytes));
@@ -1027,12 +1033,72 @@ public sealed class ComicReaderTests : IDisposable
         {
             Assert.Equal(40, bmp!.Width);
             Assert.Equal(60, bmp.Height);
+            var avg0 = AverageColor(bmp);
+            Assert.True(Math.Abs(avg0.R - 200) <= 10 && Math.Abs(avg0.G - 40) <= 10 && Math.Abs(avg0.B - 40) <= 10,
+                $"Página 0: color medio inesperado {avg0}");
         }
         using (var bmp = PDFtoImage.Conversion.ToImage(pdfBytes, page: 1, options: new PDFtoImage.RenderOptions(Dpi: 72)))
         {
             Assert.Equal(80, bmp!.Width);
             Assert.Equal(60, bmp.Height);
+            var avg1 = AverageColor(bmp);
+            Assert.True(Math.Abs(avg1.R - 40) <= 10 && Math.Abs(avg1.G - 200) <= 10 && Math.Abs(avg1.B - 40) <= 10,
+                $"Página 1: color medio inesperado {avg1}");
         }
+    }
+
+    [Fact]
+    public async Task PdfExportService_JpegFormat_EmbedsOriginalJpegWithoutRecompression()
+    {
+        var inputCbz = Path.Combine(_tempDir, "pdf_jpg_src.cbz");
+        var outPath = Path.Combine(_tempDir, "exported_jpg.pdf");
+
+        using (var fs = File.Create(inputCbz))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            var e1 = zip.CreateEntry("01.png");
+            using (var s = e1.Open()) s.Write(CreateTestPngBytes(40, 60, new SKColor(200, 40, 40)));
+        }
+
+        using var source = ComicSourceFactory.Open(inputCbz);
+        var svc = new PdfExportService(new ImageProcessingService());
+        await svc.ExportAsync(source, new ExportOptions
+        {
+            OutputPath = outPath,
+            Format = "jpg",
+            Quality = 90,
+            ScaleMode = "original",
+            Threads = 1
+        }, progress: null, ct: CancellationToken.None);
+
+        var pdfBytes = File.ReadAllBytes(outPath);
+        string pdfText = System.Text.Encoding.Latin1.GetString(pdfBytes);
+        // El JPEG generado por ProcessForExport se incrusta tal cual, sin re-codificación
+        Assert.Contains("/DCTDecode", pdfText);
+
+        Assert.Equal(1, PDFtoImage.Conversion.GetPageCount(pdfBytes));
+        using var bmp = PDFtoImage.Conversion.ToImage(pdfBytes, page: 0, options: new PDFtoImage.RenderOptions(Dpi: 72));
+        Assert.Equal(40, bmp!.Width);
+        Assert.Equal(60, bmp.Height);
+        var avg = AverageColor(bmp);
+        Assert.True(Math.Abs(avg.R - 200) <= 12 && Math.Abs(avg.G - 40) <= 12 && Math.Abs(avg.B - 40) <= 12,
+            $"Color medio inesperado {avg}");
+    }
+
+    private static (int R, int G, int B) AverageColor(SKBitmap bmp)
+    {
+        long r = 0, g = 0, b = 0;
+        int count = 0;
+        for (int y = 0; y < bmp.Height; y += 2)
+        {
+            for (int x = 0; x < bmp.Width; x += 2)
+            {
+                var c = bmp.GetPixel(x, y);
+                r += c.Red; g += c.Green; b += c.Blue;
+                count++;
+            }
+        }
+        return ((int)(r / count), (int)(g / count), (int)(b / count));
     }
 
 

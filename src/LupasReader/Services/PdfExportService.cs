@@ -1,3 +1,7 @@
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using LupasReader.Models;
 using LupasReader.Services.Sources;
 using SkiaSharp;
@@ -5,10 +9,12 @@ using SkiaSharp;
 namespace LupasReader.Services;
 
 /// <summary>
-/// Exporta un cómic a PDF mediante SKDocument (SkiaSharp), donde cada imagen
-/// del cómic ocupa una página con las dimensiones de la propia imagen.
-/// Si el origen contiene ComicInfo.xml, sus metadatos se usan para el título,
-/// los autores y la sinopsis del PDF.
+/// Exporta un cómic a PDF mediante un escritor PDF mínimo y determinista: cada
+/// imagen ocupa una página completa con sus propias dimensiones (1 px = 1 pt).
+/// Las imágenes JPG se incrustan tal cual (/DCTDecode, sin re-codificación) y las
+/// WebP/PNG se decodifican a RGB y se incrustan sin pérdida (/FlateDecode).
+/// Si el origen contiene ComicInfo.xml, sus metadatos se escriben en el
+/// diccionario Info del PDF (título, autores, sinopsis).
 /// </summary>
 public sealed class PdfExportService
 {
@@ -29,6 +35,8 @@ public sealed class PdfExportService
             throw new ArgumentException("Ruta de salida inválida.", nameof(options));
         if (source.Pages.Count == 0)
             throw new InvalidOperationException("El cómic no tiene páginas.");
+
+        bool useJpeg = options.Format.ToLowerInvariant() is "jpg" or "jpeg";
 
         // Índices de páginas en el orden natural del cómic, ignorando metadatos de macOS (__MACOSX / ._)
         var pageIndexes = new List<int>(source.Pages.Count);
@@ -55,24 +63,28 @@ public sealed class PdfExportService
             .Where(s => !string.IsNullOrWhiteSpace(s)));
 
         int total = pageIndexes.Count;
-        int completed = 0;
-        int written = 0;
+        int pagesObj = 3 * total + 1;
+        int catalogObj = 3 * total + 2;
+        int infoObj = 3 * total + 3;
+        var offsets = new long[infoObj + 1];
+        Array.Fill(offsets, -1L);
+        var kids = new List<int>();
 
+        int completed = 0;
         try
         {
-            var pdfMeta = new SKDocumentPdfMetadata
-            {
-                Title = title,
-                Author = author,
-                Subject = meta?.Summary ?? ""
-            };
-            using var document = SKDocument.CreatePdf(options.OutputPath, pdfMeta);
+            using var fs = new FileStream(options.OutputPath, FileMode.Create, FileAccess.Write, FileShare.None);
 
-            foreach (int pageIndex in pageIndexes)
+            // Cabecera + comentario binario (recomendado por la especificación)
+            WriteAscii(fs, "%PDF-1.4\n");
+            fs.Write(new byte[] { 0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A });
+
+            for (int i = 0; i < total; i++)
             {
                 ct.ThrowIfCancellationRequested();
 
-                byte[]? rawBytes = await source.GetPageBytesAsync(pageIndex, ct).ConfigureAwait(false);
+                byte[]? rawBytes = await source.GetPageBytesAsync(pageIndexes[i], ct).ConfigureAwait(false);
+                (byte[] ImageBytes, string Filter, int Width, int Height)? payload = null;
                 if (ComicSourceHelpers.IsValidImageBytes(rawBytes))
                 {
                     byte[] converted;
@@ -86,26 +98,47 @@ public sealed class PdfExportService
                     }
 
                     if (converted.Length > 0)
-                    {
-                        using var bitmap = SKBitmap.Decode(converted);
-                        if (bitmap is not null && bitmap.Width > 0 && bitmap.Height > 0)
-                        {
-                            using var image = SKImage.FromBitmap(bitmap);
-                            // En SkiaSharp 3 el canvas pertenece al documento; no debe liberarse aquí
-                            var canvas = document.BeginPage(bitmap.Width, bitmap.Height);
-                            canvas.DrawImage(image, 0, 0);
-                            document.EndPage();
-                            written++;
-                        }
-                    }
+                        payload = BuildImagePayload(converted, useJpeg);
+                }
+
+                if (payload is not null)
+                {
+                    int pageObj = 1 + i * 3;
+                    WriteObject(fs, offsets, pageObj,
+                        $"<< /Type /Page /Parent {pagesObj} 0 R /MediaBox [0 0 {payload.Value.Width} {payload.Value.Height}] " +
+                        $"/Resources << /XObject << /Im0 {pageObj + 2} 0 R >> >> /Contents {pageObj + 1} 0 R >>");
+
+                    byte[] content = Encoding.ASCII.GetBytes(
+                        $"q\n{payload.Value.Width} 0 0 {payload.Value.Height} 0 0 cm\n/Im0 Do\nQ\n");
+                    WriteStreamObject(fs, offsets, pageObj + 1, $"<< /Length {content.Length} >>", content);
+
+                    WriteStreamObject(fs, offsets, pageObj + 2,
+                        $"<< /Type /XObject /Subtype /Image /Width {payload.Value.Width} /Height {payload.Value.Height} " +
+                        $"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /{payload.Value.Filter} /Length {payload.Value.ImageBytes.Length} >>",
+                        payload.Value.ImageBytes);
+
+                    kids.Add(pageObj);
                 }
 
                 completed++;
                 progress?.Report((completed, total));
             }
 
-            if (written == 0)
+            if (kids.Count == 0)
                 throw new InvalidOperationException("El cómic no tiene páginas de imagen válidas.");
+
+            WriteObject(fs, offsets, pagesObj,
+                $"<< /Type /Pages /Count {kids.Count} /Kids [{string.Join(" ", kids.Select(k => $"{k} 0 R"))}] >>");
+            WriteObject(fs, offsets, catalogObj, $"<< /Type /Catalog /Pages {pagesObj} 0 R >>");
+
+            var info = new StringBuilder("<<");
+            if (!string.IsNullOrWhiteSpace(title)) info.Append($" /Title {PdfHexString(title)}");
+            if (!string.IsNullOrWhiteSpace(author)) info.Append($" /Author {PdfHexString(author)}");
+            if (!string.IsNullOrWhiteSpace(meta?.Summary)) info.Append($" /Subject {PdfHexString(meta!.Summary!)}");
+            info.Append(" /Producer (LupasReader) >>");
+            WriteObject(fs, offsets, infoObj, info.ToString());
+
+            WriteXrefAndTrailer(fs, offsets, infoObj, catalogObj, infoObj, title, options.OutputPath);
         }
         catch
         {
@@ -118,5 +151,162 @@ public sealed class PdfExportService
             catch { }
             throw;
         }
+    }
+
+    /// <summary>
+    /// Construye el payload del XObject de imagen: el JPG se incrusta tal cual
+    /// (DCTDecode) y el resto se decodifica a RGB sin pérdida y se comprime con
+    /// zlib (FlateDecode).
+    /// </summary>
+    private static (byte[] ImageBytes, string Filter, int Width, int Height)? BuildImagePayload(byte[] converted, bool useJpeg)
+    {
+        if (useJpeg)
+        {
+            var bounds = SKBitmap.DecodeBounds(converted);
+            if (bounds.Width <= 0 || bounds.Height <= 0) return null;
+            return (converted, "DCTDecode", bounds.Width, bounds.Height);
+        }
+
+        using var bmp = SKBitmap.Decode(converted);
+        if (bmp is null || bmp.Width <= 0 || bmp.Height <= 0) return null;
+
+        int w = bmp.Width, h = bmp.Height;
+        long size = (long)w * h * 3;
+        if (size > int.MaxValue) return null;
+
+        // Composición sobre blanco en BGRA (las transparencias se vuelven opacas)
+        using var bgra = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using (var canvas = new SKCanvas(bgra))
+        {
+            canvas.Clear(SKColors.White);
+            canvas.DrawBitmap(bmp, 0, 0);
+        }
+
+        byte[] src = new byte[(long)bgra.RowBytes * h];
+        Marshal.Copy(bgra.GetPixels(), src, 0, src.Length);
+
+        // Conversión manual BGRA (32 bpp) → RGB (24 bpp), des-premultiplicando si hace falta
+        byte[] pixels = new byte[size];
+        int rowBytes = bgra.RowBytes;
+        for (int y = 0; y < h; y++)
+        {
+            int sRow = y * rowBytes;
+            int dRow = y * w * 3;
+            for (int x = 0; x < w; x++)
+            {
+                int s = sRow + x * 4;
+                int d = dRow + x * 3;
+                byte a = src[s + 3];
+                if (a == 255)
+                {
+                    pixels[d] = src[s + 2];
+                    pixels[d + 1] = src[s + 1];
+                    pixels[d + 2] = src[s];
+                }
+                else if (a == 0)
+                {
+                    pixels[d] = 255;
+                    pixels[d + 1] = 255;
+                    pixels[d + 2] = 255;
+                }
+                else
+                {
+                    pixels[d] = (byte)(src[s + 2] * 255 / a);
+                    pixels[d + 1] = (byte)(src[s + 1] * 255 / a);
+                    pixels[d + 2] = (byte)(src[s] * 255 / a);
+                }
+            }
+        }
+
+        return (DeflateZlib(pixels), "FlateDecode", w, h);
+    }
+
+    /// <summary>Comprime con deflate y añade la cabecera zlib y el checksum Adler-32 (FlateDecode).</summary>
+    private static byte[] DeflateZlib(byte[] data)
+    {
+        using var ms = new MemoryStream();
+        ms.WriteByte(0x78); // CMF: deflate, ventana de 32K
+        ms.WriteByte(0x9C); // FLG: nivel de compresión por defecto
+        using (var ds = new DeflateStream(ms, CompressionLevel.Optimal, leaveOpen: true))
+            ds.Write(data, 0, data.Length);
+        uint adler = Adler32(data);
+        ms.WriteByte((byte)((adler >> 24) & 0xFF));
+        ms.WriteByte((byte)((adler >> 16) & 0xFF));
+        ms.WriteByte((byte)((adler >> 8) & 0xFF));
+        ms.WriteByte((byte)(adler & 0xFF));
+        return ms.ToArray();
+    }
+
+    private static uint Adler32(byte[] data)
+    {
+        uint a = 1, b = 0;
+        const uint mod = 65521;
+        foreach (byte x in data)
+        {
+            a += x;
+            if (a >= mod) a -= mod;
+            b += a;
+            if (b >= mod) b -= mod;
+        }
+        return (b << 16) | a;
+    }
+
+    private static void WriteObject(FileStream fs, long[] offsets, int num, string dict)
+    {
+        offsets[num] = fs.Position;
+        WriteAscii(fs, $"{num} 0 obj\n{dict}\nendobj\n");
+    }
+
+    private static void WriteStreamObject(FileStream fs, long[] offsets, int num, string dict, byte[] data)
+    {
+        offsets[num] = fs.Position;
+        WriteAscii(fs, $"{num} 0 obj\n{dict}\nstream\n");
+        fs.Write(data, 0, data.Length);
+        WriteAscii(fs, "\nendstream\nendobj\n");
+    }
+
+    private static void WriteAscii(FileStream fs, string text)
+    {
+        byte[] bytes = Encoding.ASCII.GetBytes(text);
+        fs.Write(bytes, 0, bytes.Length);
+    }
+
+    /// <summary>Cadena hexadecimal PDF en UTF-16BE (con BOM) para textos Unicode.</summary>
+    private static string PdfHexString(string text)
+    {
+        var sb = new StringBuilder("<FEFF");
+        foreach (char c in text)
+            sb.Append(((int)c).ToString("X4"));
+        sb.Append('>');
+        return sb.ToString();
+    }
+
+    private static void WriteXrefAndTrailer(FileStream fs, long[] offsets, int maxObj, int catalogObj, int infoObj, string title, string outputPath)
+    {
+        // Cadena de objetos libres (números reservados de páginas omitidas por error)
+        var nextFree = new int[offsets.Length];
+        int head = 0;
+        for (int obj = maxObj; obj >= 1; obj--)
+        {
+            if (offsets[obj] < 0)
+            {
+                nextFree[obj] = head;
+                head = obj;
+            }
+        }
+
+        long xrefPos = fs.Position;
+        WriteAscii(fs, $"xref\n0 {maxObj + 1}\n");
+        WriteAscii(fs, $"{head:D10} 65535 f \n");
+        for (int obj = 1; obj <= maxObj; obj++)
+        {
+            if (offsets[obj] < 0)
+                WriteAscii(fs, $"{nextFree[obj]:D10} 65535 f \n");
+            else
+                WriteAscii(fs, $"{offsets[obj]:D10} 00000 n \n");
+        }
+
+        string idHex = Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes($"{title}|{outputPath}|{Guid.NewGuid():N}")));
+        WriteAscii(fs, $"trailer\n<< /Size {maxObj + 1} /Root {catalogObj} 0 R /Info {infoObj} 0 R /ID [<{idHex}><{idHex}>] >>\nstartxref\n{xrefPos}\n%%EOF\n");
     }
 }
