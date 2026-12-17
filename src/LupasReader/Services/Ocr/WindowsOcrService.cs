@@ -238,7 +238,7 @@ public sealed class WindowsOcrService : IOcrService
     {
         result = IntPtr.Zero;
         Guid iidAsyncInfo = IID_IAsyncInfo;
-        if (Marshal.QueryInterface(asyncOp, ref iidAsyncInfo, out IntPtr asyncInfo) < 0 || asyncInfo == IntPtr.Zero)
+        if (Marshal.QueryInterface(asyncOp, in iidAsyncInfo, out IntPtr asyncInfo) < 0 || asyncInfo == IntPtr.Zero)
             return 3;
 
         try
@@ -519,7 +519,7 @@ public sealed class WindowsOcrService : IOcrService
 
             // Query IBufferByteAccess
             Guid iidByteAccess = IID_IBufferByteAccess;
-            if (Marshal.QueryInterface(buffer, ref iidByteAccess, out IntPtr byteAccess) < 0 || byteAccess == IntPtr.Zero)
+            if (Marshal.QueryInterface(buffer, in iidByteAccess, out IntPtr byteAccess) < 0 || byteAccess == IntPtr.Zero)
                 return IntPtr.Zero;
 
             try
