@@ -4,6 +4,20 @@ Registro cronológico de funcionalidades, mejoras y correcciones realizadas en e
 
 ---
 
+## 2026-12-17 — Exportación a EPUB/PDF, progreso de portadas en el Explorador y mejoras varias
+
+- **Exportación de cómics a EPUB y PDF**:
+  - Nuevo `EpubExportService` (EPUB de maquetación fija) y `PdfExportService` (con incrustación sin pérdida de JPEG cuando es posible), integrados en `ExportDialogViewModel` / `ExportDialog.axaml` con botones *Exportar EPUB…* y *Exportar PDF…* junto a *Exportar CBZ…*.
+  - El botón de exportación de la toolbar pasa a llamarse *Exportar cómic…*; añadidas pruebas en `ComicReaderTests` y textos en los 6 idiomas.
+- **Progreso de creación de portadas en el Explorador**:
+  - Nuevo caption alineado a la derecha en la toolbar de filtros mientras se generan portadas, con porcentaje y ocultación automática al terminar.
+  - Procesos separados con textos distintos: *Creando portadas de cómics... N%* y *Creando portadas de carpetas... N%* (se muestran juntos si coinciden). Eliminado el contador antiguo de la barra de estado inferior. Traducido a es, en, ca, fr, it y pt (`explorer.coversProgress`, `explorer.foldersProgress`).
+- **Explorador**: la fecha de modificación se muestra junto al tamaño en las tarjetas y solo es visible si *Mostrar tamaño de archivo* está activo.
+- **Lector**: nuevo botón `📁` (*Abrir carpeta en el explorador interno*) en la toolbar de `ReaderView` y `EpubReaderView`.
+- **Mantenimiento**: actualizado el framework a `net10.0` y paquetes; `WindowsOcrService` usa `in` en las llamadas a `QueryInterface`; carpeta `ocr/` ignorada en `.gitignore` y eliminados modelos OCR inválidos del repositorio.
+
+---
+
 ## 2026-12-16 — Reorganización de Plugins, catálogo de voces/traducción, TTS neuronal y apertura sin biblioteca
 
 - **Reorganización y diseño de *Ajustes → Plugins***:
