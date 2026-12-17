@@ -1,6 +1,6 @@
 # LupasReader — Diseño técnico
 
-> Documento derivado del código fuente en `src/LupasReader` (net8.0, Avalonia 11.2.3, CommunityToolkit.Mvvm 8.3.2).
+> Documento derivado del código fuente en `src/LupasReader` (net10.0, Avalonia 11.2.3, CommunityToolkit.Mvvm 8.3.2).
 > Las referencias de línea son aproximadas a la revisión analizada.
 
 ## 1. Visión general
