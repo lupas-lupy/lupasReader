@@ -591,6 +591,7 @@
     "library.noFilterResults": "Cap element coincideix amb els filtres",
     "library.pickItemCoverTitle": "Triar portada de la col·lecció",
     "explorer.ctxAddFolderToCollection": "Afegir a la biblioteca a la col·lecció",
+    "explorer.collectionExistsPrompt": "Ja existeix una col·lecció anomenada «{name}». Vols afegir els elements de la carpeta a aquesta col·lecció existent?",
     "library.collectionSubCount": "{count} col·leccions",
     "library.collectionSubCountOne": "1 col·lecció",
     "library.moveToRoot": "Inici (Arrel)",

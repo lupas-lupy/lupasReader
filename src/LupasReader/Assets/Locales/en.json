@@ -591,6 +591,7 @@
     "library.noFilterResults": "No items match the current filters",
     "library.pickItemCoverTitle": "Choose collection cover",
     "explorer.ctxAddFolderToCollection": "Add to library in collection",
+    "explorer.collectionExistsPrompt": "A collection named \"{name}\" already exists. Do you want to add the folder's items to that existing collection?",
     "library.collectionSubCount": "{count} collections",
     "library.collectionSubCountOne": "1 collection",
     "library.moveToRoot": "Home (Root)",

@@ -591,6 +591,7 @@
     "library.noFilterResults": "Nessun elemento corrisponde ai filtri",
     "library.pickItemCoverTitle": "Scegli copertina della raccolta",
     "explorer.ctxAddFolderToCollection": "Aggiungi alla libreria nella raccolta",
+    "explorer.collectionExistsPrompt": "Esiste già una raccolta denominata «{name}». Vuoi aggiungere gli elementi della cartella a quella raccolta esistente?",
     "library.collectionSubCount": "{count} raccolte",
     "library.collectionSubCountOne": "1 raccolta",
     "library.moveToRoot": "Home (Radice)",

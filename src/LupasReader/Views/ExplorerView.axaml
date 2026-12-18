@@ -1009,5 +1009,24 @@
         </StackPanel>
       </Border>
     </Grid>
+    <!-- MODAL: YA EXISTE UNA COLECCIÓN CON ESE NOMBRE -->
+    <Grid Background="#99000000" IsVisible="{Binding IsCollectionExistsDialogOpen}" ZIndex="57">
+      <Border Width="440" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+              CornerRadius="12" Padding="24"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="16">
+          <TextBlock Text="{Binding CollectionExistsPromptText}" TextWrapping="Wrap"
+                     FontSize="14" TextAlignment="Center"
+                     Foreground="{DynamicResource TextPrimaryBrush}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12">
+            <Button Classes="primary-btn" Command="{Binding ConfirmCollectionExistsDialogCommand}"
+                    Content="{Binding Loc[common.yes]}" />
+            <Button Classes="secondary-btn" Command="{Binding CancelCollectionExistsDialogCommand}"
+                    Content="{Binding Loc[common.no]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
   </Grid>
 </UserControl>

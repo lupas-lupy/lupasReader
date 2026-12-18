@@ -591,6 +591,7 @@
     "library.noFilterResults": "No hay elementos que coincidan con los filtros",
     "library.pickItemCoverTitle": "Elegir portada de la colección",
     "explorer.ctxAddFolderToCollection": "Añadir a la biblioteca en la colección",
+    "explorer.collectionExistsPrompt": "Ya existe una colección llamada «{name}». ¿Quieres añadir los elementos de la carpeta a esa colección existente?",
     "library.collectionSubCount": "{count} colecciones",
     "library.collectionSubCountOne": "1 colección",
     "library.moveToRoot": "Inicio (Raíz)",

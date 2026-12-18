@@ -265,6 +265,12 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     private ExplorerFolderItemViewModel? _pendingCollectionFolder;
     private List<ExplorerFileItemViewModel>? _pendingCollectionFiles;
 
+    // Diálogo de colección duplicada al añadir una carpeta
+    [ObservableProperty] private bool _isCollectionExistsDialogOpen;
+    [ObservableProperty] private string _collectionExistsPromptText = "";
+    private ExplorerFolderItemViewModel? _pendingExistingCollectionFolder;
+    private long? _pendingExistingCollectionId;
+
     private string _typeAheadBuffer = "";
     private DateTime _lastTypeAheadUtc = DateTime.MinValue;
     private static readonly TimeSpan TypeAheadTimeout = TimeSpan.FromMilliseconds(900);
@@ -1728,6 +1734,61 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         IsNewCollectionDialogOpen = false;
         _pendingCollectionFolder = null;
         _pendingCollectionFiles = null;
+    }
+
+    /// <summary>
+    /// Añade una carpeta a la biblioteca creando en la raíz una colección con su nombre.
+    /// Si ya existe una colección con ese nombre, pregunta al usuario si quiere usarla.
+    /// </summary>
+    public Task AddFolderToLibraryAsCollectionAsync(ExplorerFolderItemViewModel? folder)
+        => AddFolderToCollectionInternalAsync(folder, parentCollectionId: null);
+
+    /// <summary>
+    /// Añade una carpeta creando dentro de la colección indicada una sub-colección con su nombre.
+    /// Si ya existe en la biblioteca una colección con ese nombre, pregunta al usuario si quiere usarla.
+    /// </summary>
+    public Task AddFolderToCollectionAsync(ExplorerFolderItemViewModel? folder, long parentCollectionId)
+        => AddFolderToCollectionInternalAsync(folder, parentCollectionId);
+
+    private async Task AddFolderToCollectionInternalAsync(ExplorerFolderItemViewModel? folder, long? parentCollectionId)
+    {
+        if (folder is null || folder.IsParentEntry || !Directory.Exists(folder.FullPath)) return;
+
+        string name = folder.Name.Trim();
+        var existing = _libraryRepo.GetAllCollections().FirstOrDefault(c =>
+            string.Equals(c.Name.Trim(), name, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+        {
+            _pendingExistingCollectionFolder = folder;
+            _pendingExistingCollectionId = existing.Id;
+            CollectionExistsPromptText = _loc.Translate("explorer.collectionExistsPrompt", ("name", existing.Name));
+            IsCollectionExistsDialogOpen = true;
+            return;
+        }
+
+        var created = _libraryRepo.CreateCollection(name, parentCollectionId);
+        await AddFolderToLibraryAsync(folder, created.Id);
+    }
+
+    [RelayCommand]
+    public async Task ConfirmCollectionExistsDialogAsync()
+    {
+        var folder = _pendingExistingCollectionFolder;
+        var collectionId = _pendingExistingCollectionId;
+        IsCollectionExistsDialogOpen = false;
+        _pendingExistingCollectionFolder = null;
+        _pendingExistingCollectionId = null;
+
+        if (folder is not null && collectionId.HasValue)
+            await AddFolderToLibraryAsync(folder, collectionId.Value);
+    }
+
+    [RelayCommand]
+    public void CancelCollectionExistsDialog()
+    {
+        IsCollectionExistsDialogOpen = false;
+        _pendingExistingCollectionFolder = null;
+        _pendingExistingCollectionId = null;
     }
 
     public async Task AddFolderToLibraryAsync(ExplorerFolderItemViewModel? folder, long? collectionId = null)

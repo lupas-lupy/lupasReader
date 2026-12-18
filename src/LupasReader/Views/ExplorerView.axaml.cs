@@ -332,7 +332,7 @@ public partial class ExplorerView : UserControl
         items.Add(new Separator());
 
         var addToLibraryItem = new MenuItem { Header = loc["explorer.ctxAddToLibrary"] };
-        addToLibraryItem.Click += (_, _) => _ = vm.AddFolderToLibraryAsync(folder, null);
+        addToLibraryItem.Click += (_, _) => _ = vm.AddFolderToLibraryAsCollectionAsync(folder);
         items.Add(addToLibraryItem);
 
         items.Add(new MenuItem
@@ -341,7 +341,7 @@ public partial class ExplorerView : UserControl
             ItemsSource = BuildCollectionSubItems(vm, cid =>
             {
                 if (cid is null) vm.BeginAddFolderToNewCollection(folder);
-                else _ = vm.AddFolderToLibraryAsync(folder, cid.Value);
+                else _ = vm.AddFolderToCollectionAsync(folder, cid.Value);
             })
         });
 
@@ -570,6 +570,16 @@ public partial class ExplorerView : UserControl
             return false;
         }
         if (_vm.IsBookmarkDialogOpen || _vm.IsMissingBookmarkDialogOpen || _vm.IsPropertiesDialogOpen) return false;
+        if (_vm.IsCollectionExistsDialogOpen)
+        {
+            if (e.Key == Key.Escape)
+            {
+                _vm.CancelCollectionExistsDialogCommand.Execute(null);
+                e.Handled = true;
+                return true;
+            }
+            return false;
+        }
         if (_vm.IsEditingPath || e.Source is TextBox) return false;
         if (e.KeyModifiers.HasFlag(KeyModifiers.Alt)) return false;
 
@@ -660,7 +670,8 @@ public partial class ExplorerView : UserControl
     {
         if (_vm is null) return false;
         if (_vm.IsNewCollectionDialogOpen || _vm.IsBookmarkDialogOpen ||
-            _vm.IsMissingBookmarkDialogOpen || _vm.IsPropertiesDialogOpen)
+            _vm.IsMissingBookmarkDialogOpen || _vm.IsPropertiesDialogOpen ||
+            _vm.IsCollectionExistsDialogOpen)
             return false;
         if (_vm.IsEditingPath || e.Source is TextBox)
             return false;

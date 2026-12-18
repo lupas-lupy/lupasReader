@@ -591,6 +591,7 @@
     "library.noFilterResults": "Aucun élément ne correspond aux filtres",
     "library.pickItemCoverTitle": "Choisir la couverture de la collection",
     "explorer.ctxAddFolderToCollection": "Ajouter à la bibliothèque dans la collection",
+    "explorer.collectionExistsPrompt": "Une collection nommée « {name} » existe déjà. Voulez-vous ajouter les éléments du dossier à cette collection existante ?",
     "library.collectionSubCount": "{count} collections",
     "library.collectionSubCountOne": "1 collection",
     "library.moveToRoot": "Accueil (Racine)",
