@@ -748,6 +748,8 @@ public partial class ReaderView : UserControl
 
     private bool _isDraggingOcr;
     private Point _ocrDragStart;
+    private bool _isPanningOcrMiddle;
+    private Point _ocrPanStart;
 
     private void PageInputBox_KeyDown(object? sender, KeyEventArgs e)
     {
@@ -772,6 +774,15 @@ public partial class ReaderView : UserControl
             return;
         }
 
+        if (props.IsMiddleButtonPressed)
+        {
+            _isPanningOcrMiddle = true;
+            _ocrPanStart = e.GetPosition(OcrSelectionOverlay);
+            e.Pointer.Capture(OcrSelectionOverlay);
+            e.Handled = true;
+            return;
+        }
+
         if (!props.IsLeftButtonPressed) return;
         _isDraggingOcr = true;
         _ocrDragStart = e.GetPosition(OcrSelectionOverlay);
@@ -781,14 +792,34 @@ public partial class ReaderView : UserControl
         e.Handled = true;
     }
 
+
     private void OcrOverlay_PointerMoved(object? sender, PointerEventArgs e)
     {
+        if (_isPanningOcrMiddle)
+        {
+            var pos = e.GetPosition(OcrSelectionOverlay);
+            double dx = pos.X - _ocrPanStart.X;
+            double dy = pos.Y - _ocrPanStart.Y;
+            CanvasControl?.NudgePan(dx, dy);
+            _ocrPanStart = pos;
+            e.Handled = true;
+            return;
+        }
+
         if (!_isDraggingOcr) return;
         UpdateOcrSelectionRect(_ocrDragStart, e.GetPosition(OcrSelectionOverlay));
     }
 
     private async void OcrOverlay_PointerReleased(object? sender, PointerReleasedEventArgs e)
     {
+        if (_isPanningOcrMiddle)
+        {
+            _isPanningOcrMiddle = false;
+            e.Pointer.Capture(null);
+            e.Handled = true;
+            return;
+        }
+
         if (!_isDraggingOcr) return;
         _isDraggingOcr = false;
         e.Pointer.Capture(null);
