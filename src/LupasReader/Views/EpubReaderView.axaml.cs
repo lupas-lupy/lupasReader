@@ -56,6 +56,9 @@ public partial class EpubReaderView : UserControl
     private Point _translationResizeStartPointer;
     private Size _translationResizeStartSize;
     private readonly DispatcherTimer _bottomHideTimer;
+    private double _topToolbarOriginalHeight = 44;
+    private double _bottomBarOriginalHeight = double.NaN;
+    private bool _barHeightsSaved = false;
     private readonly Dictionary<string, Size?> _imageSizeCache = new(StringComparer.OrdinalIgnoreCase);
 
     private (int ChapterBlockIndex, int StartChar, int EndChar, string SelectedText)? _pendingSelection;
@@ -103,8 +106,8 @@ public partial class EpubReaderView : UserControl
                 RenderBlocks();
         };
 
-        AddHandler(PointerMovedEvent, OnRootPointerMoved, RoutingStrategies.Tunnel);
-        PointerExited += OnRootPointerExited;
+        AddHandler(PointerMovedEvent, OnRootPointerMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerExitedEvent, OnRootPointerExited, RoutingStrategies.Tunnel, handledEventsToo: true);
         ReadingHost.AddHandler(PointerPressedEvent, (_, args) =>
         {
             if (SelectionToolbar.IsPointerOver)
@@ -142,6 +145,7 @@ public partial class EpubReaderView : UserControl
             _vm.UpdateViewportSize(ReadingHost.Bounds.Width, ReadingHost.Bounds.Height);
             RenderBlocks();
             UpdateFullscreenBarsOverlay();
+            ApplyBarsLayoutMode();
         }
         else
         {
@@ -156,6 +160,7 @@ public partial class EpubReaderView : UserControl
         if (e.PropertyName is nameof(EpubReaderViewModel.ShowBars) or nameof(EpubReaderViewModel.IsFullscreen))
         {
             Dispatcher.UIThread.Post(UpdateFullscreenBarsOverlay);
+                ApplyBarsLayoutMode();
         }
         else if (e.PropertyName == nameof(EpubReaderViewModel.IsOptionsOpen) && !_vm.IsOptionsOpen)
         {
@@ -1431,8 +1436,10 @@ public partial class EpubReaderView : UserControl
         {
             TopToolbar.Opacity = 1;
             TopToolbar.IsHitTestVisible = true;
+            TopToolbar.Height = _topToolbarOriginalHeight;
             BottomBar.Opacity = 1;
             BottomBar.IsHitTestVisible = true;
+            BottomBar.Height = _bottomBarOriginalHeight;
         }
         else
         {
@@ -1458,6 +1465,7 @@ public partial class EpubReaderView : UserControl
             _topHideTimer.Stop();
             TopToolbar.Opacity = 1;
             TopToolbar.IsHitTestVisible = true;
+            TopToolbar.Height = _topToolbarOriginalHeight;
         }
         else if (TopToolbar.IsHitTestVisible && !_topHideTimer.IsEnabled)
         {
@@ -1469,6 +1477,7 @@ public partial class EpubReaderView : UserControl
             _bottomHideTimer.Stop();
             BottomBar.Opacity = 1;
             BottomBar.IsHitTestVisible = true;
+            BottomBar.Height = _bottomBarOriginalHeight;
         }
         else if (BottomBar.IsHitTestVisible && !_bottomHideTimer.IsEnabled)
         {
@@ -1492,6 +1501,7 @@ public partial class EpubReaderView : UserControl
         var bar = isTop ? TopToolbar : BottomBar;
         bar.Opacity = 0;
         bar.IsHitTestVisible = false;
+        bar.Height = 0;
     }
 
     private void TocTree_SelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -2158,5 +2168,26 @@ public partial class EpubReaderView : UserControl
 
         _translationTransform.X = Math.Clamp(x, margin, Math.Max(margin, rootW - panelW - margin));
         _translationTransform.Y = Math.Clamp(y, margin, Math.Max(margin, rootH - panelH - margin));
+    }
+    private void ApplyBarsLayoutMode()
+    {
+        if (_vm is null) return;
+        if (!_barHeightsSaved)
+        {
+            _barHeightsSaved = true;
+            _topToolbarOriginalHeight = TopToolbar.Height;
+            _bottomBarOriginalHeight = BottomBar.Height;
+        }
+
+        if (_vm.ShowBars)
+        {
+            TopToolbar.Height = _topToolbarOriginalHeight;
+            BottomBar.Height = _bottomBarOriginalHeight;
+        }
+        else
+        {
+            TopToolbar.Height = 0;
+            BottomBar.Height = 0;
+        }
     }
 }

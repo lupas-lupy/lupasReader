@@ -179,7 +179,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public bool IsScrollMode => ReadingMode == EpubReadingMode.Scroll;
     public bool IsPaginatedMode => ReadingMode == EpubReadingMode.Paginated;
     public bool IsCustomTheme => ThemeIndex == 3;
-    public bool ShowBars => !IsFullscreen;
+    public bool ShowBars => !IsFullscreen && !BarsHidden;
 
     public IReadOnlyList<EpubContentBlock> VisibleBlocks { get; private set; } = [];
     public Func<IReadOnlyList<EpubContentBlock>, double>? PageHeightMeasurer { get; set; }
@@ -301,6 +301,12 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     {
         IsFullscreen = isFullscreen;
         BarsHidden = false;
+        OnPropertyChanged(nameof(ShowBars));
+    }
+
+    public void ToggleBarsVisibility()
+    {
+        BarsHidden = !BarsHidden;
         OnPropertyChanged(nameof(ShowBars));
     }
 

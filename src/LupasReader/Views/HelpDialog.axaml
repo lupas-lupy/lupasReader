@@ -47,6 +47,7 @@
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.prevComic]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="Ctrl + ←" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.webtoonArrows]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="↑ / ↓" /></Border></Grid>
               <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.webtoonPageStep]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="RePág / AvPág" /></Border></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Loc[sc.bars]}" VerticalAlignment="Center" /><Border Grid.Column="1" Classes="kbd-badge"><TextBlock Text="K" /></Border></Grid>
             </StackPanel>
 
             <!-- Vista y Zoom -->

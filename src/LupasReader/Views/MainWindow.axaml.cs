@@ -921,7 +921,14 @@ public partial class MainWindow : Window
                 break;
 
             case Key.H when _vm.IsAnyReaderActive && !_vm.IsFullscreen:
-                _vm.ToggleBarsVisibility();
+                if (reader is not null)
+                {
+                    reader.ToggleBarsVisibility();
+                }
+                else if (epub is not null)
+                {
+                    epub.ToggleBarsVisibility();
+                }
                 e.Handled = true;
                 break;
 

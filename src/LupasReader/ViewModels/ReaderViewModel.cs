@@ -428,7 +428,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isFullscreen;
     [ObservableProperty] private bool _barsHidden;
 
-    public bool ShowBars => !IsFullscreen;
+    public bool ShowBars => !IsFullscreen && !BarsHidden;
     public bool IsWebtoonMode => ViewMode == ViewMode.Webtoon;
     public bool IsSingleMode => ViewMode == ViewMode.Single;
     public bool IsDoubleMode => ViewMode == ViewMode.Double;
@@ -853,6 +853,12 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     {
         IsFullscreen = isFullscreen;
         BarsHidden = false;
+        OnPropertyChanged(nameof(ShowBars));
+    }
+
+    public void ToggleBarsVisibility()
+    {
+        BarsHidden = !BarsHidden;
         OnPropertyChanged(nameof(ShowBars));
     }
 
