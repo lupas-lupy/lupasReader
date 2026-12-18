@@ -307,6 +307,15 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public string ComicTitle { get; }
     public ComicImageSettings ComicImage { get; private set; }
 
+    /// <summary>
+    /// True cuando el cómic proviene de una imagen del portapapeles (ruta virtual
+    /// clipboard://). Desactiva todo lo que persiste o asume un archivo real.
+    /// </summary>
+    public bool IsFromClipboard { get; }
+
+    /// <summary>Botón de añadir a biblioteca: visible solo para cómics externos con archivo real.</summary>
+    public bool ShowAddToLibraryButton => IsNotInLibrary && !IsFromClipboard;
+
     [ObservableProperty] private int _currentIndex;
     [ObservableProperty] private int _totalPages;
     [ObservableProperty] private string _pageInputText = "1";
@@ -378,7 +387,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private Color _readerBgColor = Color.Parse("#0d0d16");
     [ObservableProperty] private bool _isEffectsOpen;
     [ObservableProperty] private bool _isMetadataOpen;
-    [ObservableProperty] private bool _isNotInLibrary;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowAddToLibraryButton))]
+    private bool _isNotInLibrary;
     [ObservableProperty] private int _comicReaderBgIndex;
     [ObservableProperty] private Color _comicReaderBgColor = Color.Parse("#0d0d16");
     private bool _suppressEffectsSync;
@@ -559,7 +570,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         IOcrService? ocrService = null,
         ITtsService? ttsService = null,
         ITranslationService? translationService = null,
-        bool isNotInLibrary = false)
+        bool isNotInLibrary = false,
+        bool isFromClipboard = false)
     {
         _source = source;
         _imgProc = imgProc;
@@ -572,6 +584,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _annotationRepo = annotationRepo;
         _settingsRepo = settingsRepo;
         _isNotInLibrary = isNotInLibrary;
+        IsFromClipboard = isFromClipboard;
         _ocr = ocrService ?? OcrServiceFactory.Create();
         _ocrTts = ttsService ?? TtsServiceFactory.Create();
         _translationService = translationService;
@@ -587,9 +600,11 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         Effects.CloseRequested += CloseEffects;
 
         _cache = new PageCacheManager(source, imgProc);
-        ComicTitle = Directory.Exists(source.FilePath)
-            ? Path.GetFileName(source.FilePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-            : Path.GetFileNameWithoutExtension(source.FilePath);
+        ComicTitle = isFromClipboard
+            ? _loc["clipboard.tabTitle"]
+            : Directory.Exists(source.FilePath)
+                ? Path.GetFileName(source.FilePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                : Path.GetFileNameWithoutExtension(source.FilePath);
         ComicImage = comicImage;
         TotalPages = source.Pages.Count;
         CurrentIndex = TotalPages > 0 ? Math.Clamp(initialPage, 0, TotalPages - 1) : 0;
@@ -1412,7 +1427,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void ToggleBookmarkCurrentPage()
     {
-        if (_annotationRepo is null || TotalPages == 0) return;
+        if (_annotationRepo is null || TotalPages == 0 || IsFromClipboard) return;
         var existing = Bookmarks.FirstOrDefault(b => b.PageIndex == CurrentIndex);
         if (existing is not null)
         {
@@ -3673,7 +3688,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void AddToLibrary()
     {
-        if (!IsNotInLibrary) return;
+        if (!IsNotInLibrary || IsFromClipboard) return;
         _libraryRepo.TouchOpened(ComicPath, TotalPages, ComicImage, _source.Metadata);
         _libraryRepo.UpdateProgress(ComicPath, CurrentIndex, TotalPages);
         if (ComicImage is not null)

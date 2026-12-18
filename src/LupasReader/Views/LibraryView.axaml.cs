@@ -324,6 +324,10 @@ public partial class LibraryView : UserControl
         deleteItem.Click += (_, _) => lib.RequestDeleteCollection(col.Id);
         items.Add(deleteItem);
 
+        var deleteWithItemsItem = new MenuItem { Header = loc["library.deleteWithItems"] };
+        deleteWithItemsItem.Click += (_, _) => lib.RequestDeleteCollectionWithItems(col.Id);
+        items.Add(deleteWithItemsItem);
+
         return new ContextMenu { ItemsSource = items };
     }
 
@@ -495,6 +499,13 @@ public partial class LibraryView : UserControl
         if (ctrl && e.Key == Key.A)
         {
             lib.SelectAll();
+            return true;
+        }
+
+        // Ctrl+V / Shift+Insert: abrir la imagen del portapapeles como cómic efímero
+        if ((ctrl && e.Key == Key.V) || (shift && e.Key == Key.Insert))
+        {
+            _ = vm.OpenClipboardComicAsync();
             return true;
         }
 

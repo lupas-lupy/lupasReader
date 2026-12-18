@@ -357,6 +357,10 @@ public sealed partial class LibraryViewModel : ViewModelBase
     [ObservableProperty] private bool _isCollectionNameDialogOpen;
     [ObservableProperty] private string _collectionNameDialogTitle = "";
     [ObservableProperty] private string _collectionNameInput = "";
+    [ObservableProperty] private string _collectionNameErrorText = "";
+    public bool HasCollectionNameError => !string.IsNullOrEmpty(CollectionNameErrorText);
+
+    partial void OnCollectionNameErrorTextChanged(string value) => OnPropertyChanged(nameof(HasCollectionNameError));
 
     // Modal: Confirmar borrado de colección
     [ObservableProperty] private bool _isDeleteCollectionDialogOpen;
@@ -1078,6 +1082,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
         _pendingMoveCollectionId = null;
         CollectionNameDialogTitle = _loc["library.newCollectionTitle"];
         CollectionNameInput = "";
+        CollectionNameErrorText = "";
         IsCollectionNameDialogOpen = true;
     }
 
@@ -1089,6 +1094,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
         _pendingMoveCollectionId = null;
         CollectionNameDialogTitle = _loc["library.newCollectionTitle"];
         CollectionNameInput = "";
+        CollectionNameErrorText = "";
         IsCollectionNameDialogOpen = true;
     }
 
@@ -1100,6 +1106,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
         _pendingMoveCollectionId = collectionId;
         CollectionNameDialogTitle = _loc["library.newCollectionTitle"];
         CollectionNameInput = "";
+        CollectionNameErrorText = "";
         IsCollectionNameDialogOpen = true;
     }
 
@@ -1113,6 +1120,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
         _pendingMoveCollectionId = null;
         CollectionNameDialogTitle = _loc["library.renameCollection"];
         CollectionNameInput = col.Name;
+        CollectionNameErrorText = "";
         IsCollectionNameDialogOpen = true;
     }
 
@@ -1121,6 +1129,18 @@ public sealed partial class LibraryViewModel : ViewModelBase
     {
         string name = CollectionNameInput.Trim();
         if (string.IsNullOrWhiteSpace(name)) return;
+
+        // No se permite crear/renombrar si ya existe otra colección con ese nombre.
+        var duplicate = _allCollections.FirstOrDefault(c =>
+            string.Equals(c.Name.Trim(), name, StringComparison.OrdinalIgnoreCase) &&
+            c.Id != _editingCollectionId);
+        if (duplicate is not null)
+        {
+            CollectionNameErrorText = _loc.Translate("library.collectionExists",
+                ("name", name), ("path", GetCollectionLocationPath(duplicate)));
+            return;
+        }
+        CollectionNameErrorText = "";
 
         if (_editingCollectionId.HasValue)
         {
@@ -1143,6 +1163,24 @@ public sealed partial class LibraryViewModel : ViewModelBase
         Refresh();
     }
 
+    /// <summary>
+    /// Ruta de ubicación de una colección, p. ej. "Biblioteca / Manga / Shonen"
+    /// (sin incluir el nombre de la propia colección).
+    /// </summary>
+    private string GetCollectionLocationPath(LibraryCollection col)
+    {
+        var byId = _allCollections.ToDictionary(c => c.Id);
+        var parts = new List<string> { _loc["library.rootPathLabel"] };
+        long? cursor = col.ParentCollectionId;
+        var visited = new HashSet<long>();
+        while (cursor.HasValue && visited.Add(cursor.Value) && byId.TryGetValue(cursor.Value, out var parent))
+        {
+            parts.Add(parent.Name);
+            cursor = parent.ParentCollectionId;
+        }
+        return string.Join(" / ", parts);
+    }
+
     public void MoveCollectionToParent(long collectionId, long? newParentId)
     {
         _libraryRepo.MoveCollection(collectionId, newParentId);
@@ -1153,6 +1191,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
     public void CancelCollectionName()
     {
         IsCollectionNameDialogOpen = false;
+        CollectionNameErrorText = "";
         _editingCollectionId = null;
         _pendingCollectionMovePaths = null;
         _pendingMoveCollectionId = null;
@@ -1162,6 +1201,17 @@ public sealed partial class LibraryViewModel : ViewModelBase
     {
         var col = _allCollections.FirstOrDefault(c => c.Id == collectionId);
         if (col is null) return;
+
+        // Sin elementos dentro: eliminar directamente sin preguntar.
+        if (_libraryRepo.GetCollectionItemCount(collectionId) == 0)
+        {
+            if (CurrentCollectionId == collectionId)
+                CurrentCollectionId = col.ParentCollectionId;
+            _libraryRepo.DeleteCollection(collectionId);
+            Refresh();
+            return;
+        }
+
         _deletingCollectionId = collectionId;
         DeleteCollectionPrompt = _loc.Translate("library.deleteCollectionConfirm", ("name", col.Name));
         IsDeleteCollectionDialogOpen = true;
@@ -1189,6 +1239,104 @@ public sealed partial class LibraryViewModel : ViewModelBase
     {
         IsDeleteCollectionDialogOpen = false;
         _deletingCollectionId = null;
+    }
+
+    // ── Eliminar colección con todos sus elementos ──
+
+    private long? _deletingWithItemsCollectionId;
+
+    [ObservableProperty] private bool _isDeleteWithItemsDialogOpen;
+    [ObservableProperty] private string _deleteWithItemsPrompt = "";
+    [ObservableProperty] private bool _isDeleteWithItemsFinalDialogOpen;
+    [ObservableProperty] private string _deleteWithItemsFinalPrompt = "";
+
+    /// <summary>
+    /// Elimina una colección junto con todo su contenido (colecciones internas
+    /// y elementos). Si la colección está vacía se elimina directamente; si no,
+    /// se muestra el recuento total y una doble confirmación.
+    /// </summary>
+    public void RequestDeleteCollectionWithItems(long collectionId)
+    {
+        var col = _allCollections.FirstOrDefault(c => c.Id == collectionId);
+        if (col is null) return;
+
+        var (cols, items) = _libraryRepo.GetCollectionSubtreeCounts(collectionId);
+        if (cols == 0 && items == 0)
+        {
+            // Colección vacía: eliminar sin preguntar.
+            DeleteCollectionWithContentsNow(collectionId);
+            return;
+        }
+
+        var contents = new List<string>();
+        if (cols > 0)
+            contents.Add(cols == 1
+                ? _loc["library.delSubColsOne"]
+                : _loc.Translate("library.delSubCols", ("count", cols)));
+        if (items > 0)
+            contents.Add(items == 1
+                ? _loc["library.delItemsOne"]
+                : _loc.Translate("library.delItems", ("count", items)));
+
+        _deletingWithItemsCollectionId = collectionId;
+        DeleteWithItemsPrompt = _loc.Translate("library.deleteWithItemsConfirm",
+            ("name", col.Name), ("contents", string.Join(" ", contents)));
+        IsDeleteWithItemsDialogOpen = true;
+    }
+
+    [RelayCommand]
+    public void ConfirmDeleteWithItems()
+    {
+        IsDeleteWithItemsDialogOpen = false;
+        if (!_deletingWithItemsCollectionId.HasValue) return;
+        DeleteWithItemsFinalPrompt = _loc["library.deleteWithItemsFinalConfirm"];
+        IsDeleteWithItemsFinalDialogOpen = true;
+    }
+
+    [RelayCommand]
+    public void CancelDeleteWithItems()
+    {
+        IsDeleteWithItemsDialogOpen = false;
+        _deletingWithItemsCollectionId = null;
+    }
+
+    [RelayCommand]
+    public void ConfirmDeleteWithItemsFinal()
+    {
+        IsDeleteWithItemsFinalDialogOpen = false;
+        if (_deletingWithItemsCollectionId.HasValue)
+            DeleteCollectionWithContentsNow(_deletingWithItemsCollectionId.Value);
+        _deletingWithItemsCollectionId = null;
+    }
+
+    [RelayCommand]
+    public void CancelDeleteWithItemsFinal()
+    {
+        IsDeleteWithItemsFinalDialogOpen = false;
+        _deletingWithItemsCollectionId = null;
+    }
+
+    private void DeleteCollectionWithContentsNow(long collectionId)
+    {
+        // Si estamos dentro del subárbol eliminado, volver a la raíz.
+        if (IsInsideSubtree(collectionId))
+            CurrentCollectionId = null;
+
+        _libraryRepo.DeleteCollectionWithContents(collectionId);
+        Refresh();
+    }
+
+    private bool IsInsideSubtree(long rootId)
+    {
+        long? current = CurrentCollectionId;
+        if (!current.HasValue) return false;
+        var byId = _allCollections.ToDictionary(c => c.Id);
+        while (current.HasValue && byId.TryGetValue(current.Value, out var col))
+        {
+            if (col.Id == rootId) return true;
+            current = col.ParentCollectionId;
+        }
+        return false;
     }
 
     public void SetCollectionCoverFromBytes(long collectionId, byte[]? coverBytes)

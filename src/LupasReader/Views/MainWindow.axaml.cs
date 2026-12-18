@@ -6,6 +6,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using LupasReader.Models;
+using LupasReader.Services;
 using LupasReader.Services.Sources;
 using LupasReader.ViewModels;
 
@@ -74,6 +75,8 @@ public partial class MainWindow : Window
     {
         _vm.RequestOpenFilePathAsync = PickComicFileAsync;
         _vm.RequestOpenFolderPathAsync = PickComicFolderAsync;
+        _vm.RequestSaveLibraryFileAsync = PickLibrarySaveFileAsync;
+        _vm.RequestOpenLibraryFileAsync = PickLibraryOpenFileAsync;
         _vm.ExportVm.RequestSaveFilePathAsync = PickSaveComicFileAsync;
         _vm.SettingsVm.RequestPickExportFolderAsync = () => PickExportFolderAsync();
         _vm.SettingsVm.RequestPickLogFileAsync = PickLogFileAsync;
@@ -101,6 +104,7 @@ public partial class MainWindow : Window
         _vm.CloseWindowRequested += Close;
         _vm.FullscreenToggleRequested += ToggleFullscreen;
         _vm.CopyTextToClipboard = text => { _ = TopLevel.GetTopLevel(this)?.Clipboard?.SetTextAsync(text); };
+        _vm.RequestClipboardImageAsync = () => PlatformService.GetClipboardImagePngAsync(TopLevel.GetTopLevel(this));
 
         PositionChanged += (_, _) => TrackNormalBounds();
         SizeChanged += (_, _) => TrackNormalBounds();
@@ -336,6 +340,38 @@ public partial class MainWindow : Window
         return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
     }
 
+    private async Task<string?> PickLibrarySaveFileAsync()
+    {
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = _vm.Loc["library.saveTooltip"],
+            SuggestedFileName = "lupasreader-library",
+            DefaultExtension = "json",
+            FileTypeChoices =
+            [
+                new FilePickerFileType("JSON") { Patterns = ["*.json"] }
+            ]
+        });
+
+        return file?.TryGetLocalPath();
+    }
+
+    private async Task<string?> PickLibraryOpenFileAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = _vm.Loc["library.loadTooltip"],
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("JSON") { Patterns = ["*.json"] },
+                FilePickerFileTypes.All
+            ]
+        });
+
+        return files.Count > 0 ? files[0].TryGetLocalPath() : null;
+    }
+
     private async Task<string?> PickLogFileAsync(string currentPath)
     {
         IStorageFolder? startFolder = null;
@@ -515,8 +551,10 @@ public partial class MainWindow : Window
         }
     }
 
-    protected override void OnKeyDown(KeyEventArgs e)
-    {
+    private void NewTabFlyout_Opening(object? sender, EventArgs e)
+        => _ = _vm?.RefreshClipboardImageStateAsync();
+
+    protected override void OnKeyDown(KeyEventArgs e)    {
         base.OnKeyDown(e);
         if (e.Handled) return;
 

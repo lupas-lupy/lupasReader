@@ -660,6 +660,126 @@ public sealed class LibraryRepository
         }
     }
 
+    /// <summary>
+    /// Cuenta cuántos elementos tiene directamente dentro una colección
+    /// (sin contar los de sus subcolecciones).
+    /// </summary>
+    public int GetCollectionItemCount(long collectionId)
+    {
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM Library WHERE CollectionId = $id;";
+            cmd.Parameters.AddWithValue("$id", collectionId);
+            return Convert.ToInt32(cmd.ExecuteScalar() ?? 0L);
+        }
+    }
+
+    /// <summary>
+    /// Cuenta cuántas colecciones internas (recursivas, sin contar la propia)
+    /// y cuántos elementos tiene el subárbol de una colección.
+    /// </summary>
+    public (int Collections, int Items) GetCollectionSubtreeCounts(long collectionId)
+    {
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            var ids = GetSubtreeIds(conn, collectionId);
+            int items = 0;
+            foreach (var id in ids)
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*) FROM Library WHERE CollectionId = $id;";
+                cmd.Parameters.AddWithValue("$id", id);
+                items += Convert.ToInt32(cmd.ExecuteScalar() ?? 0L);
+            }
+            return (ids.Count - 1, items);
+        }
+    }
+
+    /// <summary>
+    /// Elimina una colección junto con todas sus colecciones internas y todos
+    /// sus elementos (elementos, etiquetas, miniaturas y anotaciones).
+    /// </summary>
+    public void DeleteCollectionWithContents(long collectionId)
+    {
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            using var tx = conn.BeginTransaction();
+
+            // 1. Subárbol completo de colecciones (la propia + descendientes)
+            var ids = GetSubtreeIds(conn, collectionId);
+
+            // 2. Rutas de los elementos del subárbol
+            var paths = new List<string>();
+            foreach (var id in ids)
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "SELECT FilePath FROM Library WHERE CollectionId = $id;";
+                cmd.Parameters.AddWithValue("$id", id);
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                    paths.Add(r.GetString(0));
+            }
+
+            // 3. Eliminar los elementos con todos sus datos asociados
+            foreach (var fp in paths)
+            {
+                using (var cmd = conn.CreateCommand())
+                {
+                    cmd.Transaction = tx;
+                    cmd.CommandText = $"""
+                        DELETE FROM EbookBookmarks {PathWhereClause};
+                        DELETE FROM ComicBookmarks {PathWhereClause};
+                        DELETE FROM EbookHighlights {PathWhereClause};
+                        DELETE FROM LibraryItemTags {PathWhereClause};
+                        DELETE FROM ThumbnailCache WHERE FilePath = $fp;
+                        DELETE FROM Library {PathWhereClause};
+                        """;
+                    cmd.Parameters.AddWithValue("$fp", fp);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+
+            // 4. Eliminar las colecciones del subárbol
+            foreach (var id in ids)
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "DELETE FROM LibraryCollections WHERE Id = $id;";
+                cmd.Parameters.AddWithValue("$id", id);
+                cmd.ExecuteNonQuery();
+            }
+
+            tx.Commit();
+        }
+    }
+
+    private static List<long> GetSubtreeIds(SqliteConnection conn, long collectionId)
+    {
+        var ids = new List<long> { collectionId };
+        var frontier = new List<long> { collectionId };
+        while (frontier.Count > 0)
+        {
+            var next = new List<long>();
+            foreach (var id in frontier)
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT Id FROM LibraryCollections WHERE ParentCollectionId = $id;";
+                cmd.Parameters.AddWithValue("$id", id);
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                    next.Add(r.GetInt64(0));
+            }
+            ids.AddRange(next);
+            frontier = next;
+        }
+        return ids;
+    }
+
     public void SetItemCollection(string filePath, long? collectionId) => SetItemsCollection([filePath], collectionId);
 
     public void SetItemsCollection(IEnumerable<string> filePaths, long? collectionId)

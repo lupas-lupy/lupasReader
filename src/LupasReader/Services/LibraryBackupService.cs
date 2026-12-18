@@ -1,0 +1,615 @@
+using System.Globalization;
+using System.Text.Json;
+using LupasReader.Data;
+using LupasReader.Models;
+using LupasReader.Services.Epub;
+using LupasReader.Services.Sources;
+using Microsoft.Data.Sqlite;
+
+namespace LupasReader.Services;
+
+// ═══════════════════════════════════════════════════════════════════
+// Modelos del JSON de copia de seguridad de la librería
+// (sin portadas: se regeneran desde los ficheros al importar)
+// ═══════════════════════════════════════════════════════════════════
+
+public sealed class LibraryBackupData
+{
+    public int Version { get; set; } = 1;
+    public DateTime ExportedUtc { get; set; } = DateTime.UtcNow;
+    public List<LibraryBackupCollection> Collections { get; set; } = [];
+    public List<LibraryBackupItem> Items { get; set; } = [];
+}
+
+public sealed class LibraryBackupCollection
+{
+    public long Id { get; set; }
+    public long? ParentId { get; set; }
+    public string Name { get; set; } = "";
+}
+
+public sealed class LibraryBackupItem
+{
+    public string FilePath { get; set; } = "";
+    public int CurrentPage { get; set; }
+    public int TotalPages { get; set; }
+    public DateTime LastOpenedUtc { get; set; } = DateTime.UtcNow;
+    public bool IsFavorite { get; set; }
+    public int ReadingState { get; set; }
+    public long? CollectionId { get; set; }
+    public List<string> Tags { get; set; } = [];
+    public ComicImageSettings? ImageSettings { get; set; }
+    public EbookReaderSettings? EbookSettings { get; set; }
+    public ComicMetadata? Metadata { get; set; }
+    public List<LibraryBackupComicBookmark> ComicBookmarks { get; set; } = [];
+    public List<LibraryBackupEbookBookmark> EbookBookmarks { get; set; } = [];
+    public List<LibraryBackupHighlight> Highlights { get; set; } = [];
+}
+
+public sealed class LibraryBackupComicBookmark
+{
+    public int PageIndex { get; set; }
+    public string Title { get; set; } = "";
+    public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class LibraryBackupEbookBookmark
+{
+    public int ChapterIndex { get; set; }
+    public int PageInChapter { get; set; }
+    public string Title { get; set; } = "";
+    public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class LibraryBackupHighlight
+{
+    public int ChapterIndex { get; set; }
+    public int BlockIndex { get; set; }
+    public int StartChar { get; set; }
+    public int EndChar { get; set; }
+    public string ColorHex { get; set; } = "#FFFF00";
+    public string SelectedText { get; set; } = "";
+    public string Note { get; set; } = "";
+    public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed record LibraryImportStats(int Added, int Skipped, IReadOnlyList<string> AddedPaths);
+
+/// <summary>
+/// Exporta e importa la librería completa a/desde un fichero JSON:
+/// elementos, progreso, favoritos, estado de lectura, colecciones (carpetas),
+/// etiquetas y anotaciones (marcadores y resaltados). Las portadas no se
+/// exportan: se regeneran desde los ficheros originales al importar.
+/// </summary>
+public sealed class LibraryBackupService
+{
+    private const int BackupVersion = 1;
+
+    private readonly AppDatabase _db;
+    private readonly LibraryRepository _libraryRepo;
+    private readonly ImageProcessingService _imgProc;
+
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase
+        : StringComparer.Ordinal;
+
+    public LibraryBackupService(AppDatabase db, LibraryRepository libraryRepo, ImageProcessingService imgProc)
+    {
+        _db = db;
+        _libraryRepo = libraryRepo;
+        _imgProc = imgProc;
+    }
+
+    private static string NowStr => DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+
+    // ═══════════════════════════════════════════════════════════════
+    // EXPORTAR
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>Exporta la librería completa al fichero indicado. Devuelve el número de elementos exportados.</summary>
+    public int Export(string jsonPath)
+    {
+        var data = BuildBackupData();
+        var options = new JsonSerializerOptions { WriteIndented = true };
+        string dir = Path.GetDirectoryName(Path.GetFullPath(jsonPath));
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        File.WriteAllText(jsonPath, JsonSerializer.Serialize(data, options));
+        return data.Items.Count;
+    }
+
+    public LibraryBackupData BuildBackupData()
+    {
+        var data = new LibraryBackupData { ExportedUtc = DateTime.UtcNow };
+
+        using (var conn = _db.CreateConnection())
+        {
+            // Colecciones
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT Id, Name, ParentCollectionId
+                    FROM LibraryCollections
+                    ORDER BY Id ASC;
+                    """;
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    data.Collections.Add(new LibraryBackupCollection
+                    {
+                        Id = r.GetInt64(0),
+                        Name = r.GetString(1),
+                        ParentId = r.IsDBNull(2) ? null : r.GetInt64(2)
+                    });
+                }
+            }
+
+            // Elementos (sin límite, a diferencia de GetAll)
+            var items = new Dictionary<string, LibraryBackupItem>(PathComparer);
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT FilePath, CurrentPage, TotalPages, ImageSettingsJson, EbookSettingsJson,
+                           MetadataJson, LastOpenedUtc, IsFavorite, ReadingState, CollectionId
+                    FROM Library
+                    ORDER BY FilePath COLLATE NOCASE ASC;
+                    """;
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    var fp = r.GetString(0);
+                    var item = new LibraryBackupItem
+                    {
+                        FilePath = fp,
+                        CurrentPage = r.GetInt32(1),
+                        TotalPages = r.GetInt32(2),
+                        ImageSettings = Deserialize<ComicImageSettings>(r.IsDBNull(3) ? null : r.GetString(3)),
+                        EbookSettings = Deserialize<EbookReaderSettings>(r.IsDBNull(4) ? null : r.GetString(4)),
+                        Metadata = Deserialize<ComicMetadata>(r.IsDBNull(5) ? null : r.GetString(5)),
+                        LastOpenedUtc = DateTime.TryParse(r.GetString(6), CultureInfo.InvariantCulture,
+                            DateTimeStyles.RoundtripKind, out var dt) ? dt : DateTime.UtcNow,
+                        IsFavorite = r.GetInt32(7) != 0,
+                        ReadingState = r.GetInt32(8),
+                        CollectionId = r.IsDBNull(9) ? null : r.GetInt64(9)
+                    };
+                    items[fp] = item;
+                }
+            }
+
+            // Etiquetas por elemento
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT it.FilePath, t.Name
+                    FROM LibraryItemTags it
+                    INNER JOIN LibraryTags t ON t.Id = it.TagId
+                    ORDER BY t.Name COLLATE NOCASE ASC;
+                    """;
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    var fp = r.GetString(0);
+                    if (items.TryGetValue(fp, out var item))
+                        item.Tags.Add(r.GetString(1));
+                }
+            }
+
+            // Marcadores de cómic
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT FilePath, PageIndex, Title, CreatedUtc
+                    FROM ComicBookmarks
+                    ORDER BY FilePath, PageIndex ASC, Id ASC;
+                    """;
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    if (items.TryGetValue(r.GetString(0), out var item))
+                        item.ComicBookmarks.Add(new LibraryBackupComicBookmark
+                        {
+                            PageIndex = r.GetInt32(1),
+                            Title = r.GetString(2),
+                            CreatedUtc = ParseDate(r.GetString(3))
+                        });
+                }
+            }
+
+            // Marcadores de ebook
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT FilePath, ChapterIndex, PageInChapter, Title, CreatedUtc
+                    FROM EbookBookmarks
+                    ORDER BY FilePath, ChapterIndex ASC, PageInChapter ASC, Id ASC;
+                    """;
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    if (items.TryGetValue(r.GetString(0), out var item))
+                        item.EbookBookmarks.Add(new LibraryBackupEbookBookmark
+                        {
+                            ChapterIndex = r.GetInt32(1),
+                            PageInChapter = r.GetInt32(2),
+                            Title = r.GetString(3),
+                            CreatedUtc = ParseDate(r.GetString(4))
+                        });
+                }
+            }
+
+            // Resaltados / notas de ebook
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT FilePath, ChapterIndex, BlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc
+                    FROM EbookHighlights
+                    ORDER BY FilePath, ChapterIndex ASC, BlockIndex ASC, Id ASC;
+                    """;
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    if (items.TryGetValue(r.GetString(0), out var item))
+                        item.Highlights.Add(new LibraryBackupHighlight
+                        {
+                            ChapterIndex = r.GetInt32(1),
+                            BlockIndex = r.GetInt32(2),
+                            StartChar = r.GetInt32(3),
+                            EndChar = r.GetInt32(4),
+                            ColorHex = r.GetString(5),
+                            SelectedText = r.GetString(6),
+                            Note = r.GetString(7),
+                            CreatedUtc = ParseDate(r.GetString(8))
+                        });
+                }
+            }
+
+            data.Items = items.Values.OrderBy(i => i.FilePath, PathComparer).ToList();
+        }
+
+        return data;
+    }
+
+    /// <summary>Lee y valida un fichero de copia de seguridad. Devuelve null si no es válido.</summary>
+    public LibraryBackupData? ReadBackup(string jsonPath)
+    {
+        if (!File.Exists(jsonPath)) return null;
+        string json = File.ReadAllText(jsonPath);
+        var data = JsonSerializer.Deserialize<LibraryBackupData>(json);
+        if (data is null || data.Version > BackupVersion) return null;
+        data.Items.RemoveAll(i => string.IsNullOrWhiteSpace(i.FilePath));
+        return data;
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // IMPORTAR
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Importa la librería desde los datos indicados.
+    /// replace = true: borra la librería actual y la recrea con los datos del JSON.
+    /// replace = false: combina con la librería actual sin duplicar elementos;
+    /// en los elementos ya existentes solo se añaden sus etiquetas (sin duplicar).
+    /// </summary>
+    public LibraryImportStats Import(LibraryBackupData data, bool replace)
+    {
+        int added = 0, skipped = 0;
+        var addedPaths = new List<string>();
+
+        using (var conn = _db.CreateConnection())
+        using (var tx = conn.BeginTransaction())
+        {
+            if (replace)
+            {
+                foreach (var sql in new[]
+                {
+                    "DELETE FROM Library;",
+                    "DELETE FROM LibraryItemTags;",
+                    "DELETE FROM LibraryTags;",
+                    "DELETE FROM LibraryCollections;",
+                    "DELETE FROM ThumbnailCache;",
+                    "DELETE FROM EbookBookmarks;",
+                    "DELETE FROM ComicBookmarks;",
+                    "DELETE FROM EbookHighlights;"
+                })
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = sql;
+                    cmd.ExecuteNonQuery();
+                }
+            }
+
+            // Mapa de elementos existentes (ruta tal cual está en la BD)
+            var existingPaths = new Dictionary<string, string>(PathComparer);
+            if (!replace)
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "SELECT FilePath FROM Library;";
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                    existingPaths[r.GetString(0)] = r.GetString(0);
+            }
+
+            // ── Colecciones (padres primero) ──
+            var collectionMap = new Dictionary<long, long>();
+            var pending = new List<LibraryBackupCollection>(data.Collections);
+            while (pending.Count > 0)
+            {
+                int before = pending.Count;
+                for (int i = pending.Count - 1; i >= 0; i--)
+                {
+                    var c = pending[i];
+                    long? newParent = null;
+                    if (c.ParentId.HasValue)
+                    {
+                        if (!collectionMap.TryGetValue(c.ParentId.Value, out var mappedParent))
+                            continue; // el padre aún no está creado
+                        newParent = mappedParent;
+                    }
+                    long newId = InsertCollection(conn, tx, c.Name, newParent);
+                    collectionMap[c.Id] = newId;
+                    pending.RemoveAt(i);
+                }
+                if (pending.Count == before)
+                {
+                    // Jerarquía rota (padre inexistente o ciclo): crear el resto en la raíz.
+                    foreach (var c in pending)
+                        collectionMap[c.Id] = InsertCollection(conn, tx, c.Name, null);
+                    pending.Clear();
+                }
+            }
+
+            // ── Elementos ──
+            foreach (var item in data.Items)
+            {
+                if (!replace && existingPaths.ContainsKey(item.FilePath))
+                {
+                    // Ya existe: no se toca el elemento, solo se añaden sus etiquetas
+                    // (INSERT OR IGNORE evita duplicados).
+                    string canonical = existingPaths[item.FilePath];
+                    foreach (var tag in CleanTags(item.Tags))
+                        AddTagToItem(conn, tx, canonical, tag);
+                    skipped++;
+                    continue;
+                }
+
+                long? newCollectionId = null;
+                if (item.CollectionId.HasValue &&
+                    collectionMap.TryGetValue(item.CollectionId.Value, out var mapped))
+                    newCollectionId = mapped;
+
+                InsertLibraryItem(conn, tx, item, newCollectionId);
+
+                foreach (var tag in CleanTags(item.Tags))
+                    AddTagToItem(conn, tx, item.FilePath, tag);
+
+                InsertAnnotations(conn, tx, item);
+
+                added++;
+                addedPaths.Add(item.FilePath);
+            }
+
+            tx.Commit();
+        }
+
+        return new LibraryImportStats(added, skipped, addedPaths);
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // REGENERAR PORTADAS
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Recrea las portadas de los elementos indicados abriendo cada fichero
+    /// y extrayendo su primera página (o la portada del libro). Devuelve
+    /// cuántas portadas se han generado.
+    /// </summary>
+    public int RegenerateCovers(IEnumerable<string> paths)
+    {
+        int generated = 0;
+        foreach (var path in paths)
+        {
+            try
+            {
+                if (!File.Exists(path) && !Directory.Exists(path)) continue;
+                byte[]? cover = GenerateCoverBytes(path);
+                if (cover is { Length: > 0 })
+                {
+                    _libraryRepo.UpdateCover(path, cover);
+                    generated++;
+                }
+            }
+            catch
+            {
+                // Fichero dañado o formato no soportado: sin portada, se ignora.
+            }
+        }
+        return generated;
+    }
+
+    private byte[]? GenerateCoverBytes(string path)
+    {
+        // Libros (EPUB/FB2/TXT/MD no tipo cómic): portada propia del libro.
+        if (ComicSourceHelpers.IsEbookFile(path))
+        {
+            using var book = EpubBook.OpenDocument(path);
+            if (!book.IsComicLike)
+                return book.GetOrRenderCoverBytes();
+        }
+
+        // Cómics y carpetas: primera página.
+        using var source = ComicSourceFactory.Open(path);
+        if (source.Pages.Count == 0) return null;
+        byte[]? raw = source.GetPageBytesAsync(0, CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
+        if (raw is not { Length: > 0 }) return null;
+
+        using var bmp = ComicSourceHelpers.DecodeBitmap(raw);
+        return bmp is null ? null : _imgProc.CreateCoverJpeg(bmp, 540, 720, 85);
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // SQL auxiliar
+    // ═══════════════════════════════════════════════════════════════
+
+    private long InsertCollection(SqliteConnection conn, SqliteTransaction tx, string name, long? parentId)
+    {
+        string clean = name.Trim();
+
+        // Si ya existe una colección con el mismo nombre bajo el mismo padre
+        // (índice único UX_LibraryCollections_Parent_Name), se reutiliza.
+        using (var find = conn.CreateCommand())
+        {
+            find.Transaction = tx;
+            find.CommandText = """
+                SELECT Id FROM LibraryCollections
+                WHERE COALESCE(ParentCollectionId, 0) = COALESCE($pid, 0) AND Name = $name COLLATE NOCASE
+                LIMIT 1;
+                """;
+            find.Parameters.AddWithValue("$pid", parentId.HasValue ? parentId.Value : DBNull.Value);
+            find.Parameters.AddWithValue("$name", clean);
+            if (find.ExecuteScalar() is long existingId)
+                return existingId;
+        }
+
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO LibraryCollections (Name, ParentCollectionId, CreatedUtc, UpdatedUtc)
+            VALUES ($name, $pid, $now, $now);
+            SELECT last_insert_rowid();
+            """;
+        cmd.Parameters.AddWithValue("$name", clean);
+        cmd.Parameters.AddWithValue("$pid", parentId.HasValue ? parentId.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("$now", NowStr);
+        return (long)(cmd.ExecuteScalar() ?? 0L);
+    }
+
+    private static void InsertLibraryItem(SqliteConnection conn, SqliteTransaction tx, LibraryBackupItem item, long? collectionId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT OR REPLACE INTO Library
+                (FilePath, CurrentPage, TotalPages, CoverBlob, ImageSettingsJson,
+                 EbookSettingsJson, MetadataJson, IsFavorite, ReadingState, CollectionId, LastOpenedUtc)
+            VALUES
+                ($fp, $page, $total, NULL, $img, $ebook, $meta, $fav, $state, $coll, $last);
+            """;
+        cmd.Parameters.AddWithValue("$fp", item.FilePath);
+        cmd.Parameters.AddWithValue("$page", item.CurrentPage);
+        cmd.Parameters.AddWithValue("$total", item.TotalPages);
+        cmd.Parameters.AddWithValue("$img", item.ImageSettings is null ? DBNull.Value : JsonSerializer.Serialize(item.ImageSettings));
+        cmd.Parameters.AddWithValue("$ebook", item.EbookSettings is null ? DBNull.Value : JsonSerializer.Serialize(item.EbookSettings));
+        cmd.Parameters.AddWithValue("$meta", item.Metadata is null ? DBNull.Value : JsonSerializer.Serialize(item.Metadata));
+        cmd.Parameters.AddWithValue("$fav", item.IsFavorite ? 1 : 0);
+        cmd.Parameters.AddWithValue("$state", item.ReadingState);
+        cmd.Parameters.AddWithValue("$coll", collectionId.HasValue ? collectionId.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("$last", item.LastOpenedUtc == default
+            ? NowStr
+            : item.LastOpenedUtc.ToString("O", CultureInfo.InvariantCulture));
+        cmd.ExecuteNonQuery();
+    }
+
+    private static void AddTagToItem(SqliteConnection conn, SqliteTransaction tx, string filePath, string tagName)
+    {
+        long tagId = GetOrCreateTagId(conn, tx, tagName);
+        using var ins = conn.CreateCommand();
+        ins.Transaction = tx;
+        ins.CommandText = "INSERT OR IGNORE INTO LibraryItemTags (FilePath, TagId) VALUES ($fp, $tid);";
+        ins.Parameters.AddWithValue("$fp", filePath);
+        ins.Parameters.AddWithValue("$tid", tagId);
+        ins.ExecuteNonQuery();
+    }
+
+    private static long GetOrCreateTagId(SqliteConnection conn, SqliteTransaction tx, string tagName)
+    {
+        using (var find = conn.CreateCommand())
+        {
+            find.Transaction = tx;
+            find.CommandText = "SELECT Id FROM LibraryTags WHERE Name = $name COLLATE NOCASE LIMIT 1;";
+            find.Parameters.AddWithValue("$name", tagName);
+            if (find.ExecuteScalar() is long id) return id;
+        }
+
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "INSERT INTO LibraryTags (Name) VALUES ($name); SELECT last_insert_rowid();";
+        cmd.Parameters.AddWithValue("$name", tagName);
+        return (long)(cmd.ExecuteScalar() ?? 0L);
+    }
+
+    private static void InsertAnnotations(SqliteConnection conn, SqliteTransaction tx, LibraryBackupItem item)
+    {
+        foreach (var b in item.ComicBookmarks)
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO ComicBookmarks (FilePath, PageIndex, Title, CreatedUtc)
+                VALUES ($fp, $pi, $title, $now);
+                """;
+            cmd.Parameters.AddWithValue("$fp", item.FilePath);
+            cmd.Parameters.AddWithValue("$pi", b.PageIndex);
+            cmd.Parameters.AddWithValue("$title", b.Title ?? "");
+            cmd.Parameters.AddWithValue("$now", b.CreatedUtc == default ? NowStr : b.CreatedUtc.ToString("O", CultureInfo.InvariantCulture));
+            cmd.ExecuteNonQuery();
+        }
+
+        foreach (var b in item.EbookBookmarks)
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO EbookBookmarks (FilePath, ChapterIndex, PageInChapter, Title, CreatedUtc)
+                VALUES ($fp, $ch, $pg, $title, $now);
+                """;
+            cmd.Parameters.AddWithValue("$fp", item.FilePath);
+            cmd.Parameters.AddWithValue("$ch", b.ChapterIndex);
+            cmd.Parameters.AddWithValue("$pg", b.PageInChapter);
+            cmd.Parameters.AddWithValue("$title", b.Title ?? "");
+            cmd.Parameters.AddWithValue("$now", b.CreatedUtc == default ? NowStr : b.CreatedUtc.ToString("O", CultureInfo.InvariantCulture));
+            cmd.ExecuteNonQuery();
+        }
+
+        foreach (var h in item.Highlights)
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO EbookHighlights (FilePath, ChapterIndex, BlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc)
+                VALUES ($fp, $ch, $blk, $s, $e, $col, $txt, $note, $now);
+                """;
+            cmd.Parameters.AddWithValue("$fp", item.FilePath);
+            cmd.Parameters.AddWithValue("$ch", h.ChapterIndex);
+            cmd.Parameters.AddWithValue("$blk", h.BlockIndex);
+            cmd.Parameters.AddWithValue("$s", h.StartChar);
+            cmd.Parameters.AddWithValue("$e", h.EndChar);
+            cmd.Parameters.AddWithValue("$col", string.IsNullOrWhiteSpace(h.ColorHex) ? "#FFFF00" : h.ColorHex);
+            cmd.Parameters.AddWithValue("$txt", h.SelectedText ?? "");
+            cmd.Parameters.AddWithValue("$note", h.Note ?? "");
+            cmd.Parameters.AddWithValue("$now", h.CreatedUtc == default ? NowStr : h.CreatedUtc.ToString("O", CultureInfo.InvariantCulture));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // Utilidades
+    // ═══════════════════════════════════════════════════════════════
+
+    private static List<string> CleanTags(IEnumerable<string>? tags) => tags?
+        .Select(t => t.Trim())
+        .Where(t => !string.IsNullOrEmpty(t))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToList() ?? [];
+
+    private static DateTime ParseDate(string s)
+        => DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)
+            ? dt : DateTime.UtcNow;
+
+    private static T? Deserialize<T>(string? json) where T : class
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<T>(json); }
+        catch { return null; }
+    }
+}

@@ -533,6 +533,10 @@ Cachea tamaños y bitmaps ya procesados (auto-niveles/auto-recorte), invalida el
 
 `StarDictService`/`DictionaryService` leen `.ifo/.idx/.dict(.dz)/.syn` de `dictionaries/`.
 
+### 13.7 Cómic efímero del portapapeles
+
+`ClipboardComicSource` (`Services/Sources/`) implementa `IComicSource` con una única página decodificada en memoria y ruta virtual `clipboard://{guid}`. `PlatformService.GetClipboardImagePngAsync` lee la imagen: en Windows por Win32 (formato registrado `PNG` → `CF_DIBV5`/`CF_DIB` con conversión de DIB en `DibToSKBitmap` → `CF_HDROP` para archivos de imagen copiados) y, como alternativa, formatos de imagen vía `IClipboard`. Entradas: **Ctrl+V / Shift+Ins en la Biblioteca** (`HandleLibraryKeyDown`) y el item del flyout del botón «+» (`OpenClipboardComicCommand`, habilitado dinámicamente en `MenuFlyout.Opening` vía `RefreshClipboardImageStateAsync`). `MainWindowViewModel.OpenClipboardInTabAsync` crea el `ReaderViewModel` con `isFromClipboard: true` e `isNotInLibrary: true` directamente, sin overlay de progreso. En ese modo se ocultan ➕ añadir a biblioteca (`ShowAddToLibraryButton`), ★ marcapáginas y 📁 abrir carpeta, se bloquea la navegación a cómic adyacente (`HandleComicBoundary`/`OpenAdjacentComicAsync`) y la pestaña se excluye del guardado de sesión (`PersistSession`). Sin ✕ de metadatos: no hay `ComicInfo.xml` y `HasMetadata` es false.
+
 ## 14. Persistencia (SQLite)
 
 `AppDatabase` crea la conexión (`CreateConnection`), el esquema (`Initialize`) y migraciones incrementales (`EnsureColumnExists`, `MigrateLibraryCollectionsIfNeeded`). Repositorios:

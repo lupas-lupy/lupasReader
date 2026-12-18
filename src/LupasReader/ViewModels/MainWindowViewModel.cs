@@ -9,6 +9,7 @@ using LupasReader.Services.Epub;
 using LupasReader.Services.Ocr;
 using LupasReader.Services.Sources;
 using LupasReader.Services.Translation;
+using SkiaSharp;
 
 namespace LupasReader.ViewModels;
 
@@ -16,6 +17,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 {
     private readonly SettingsRepository _settingsRepo;
     private readonly LibraryRepository _libraryRepo;
+    private readonly LibraryBackupService _libraryBackup;
     private readonly ThumbnailCacheRepository _thumbCacheRepo;
     private readonly SessionRepository _sessionRepo;
     private readonly EbookAnnotationRepository _annotationRepo;
@@ -66,6 +68,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     [ObservableProperty] private bool _isClearLibraryDialogOpen;
 
+    [ObservableProperty] private bool _isImportLibraryDialogOpen;
+
     [ObservableProperty] private bool _isMissingFileDialogOpen;
     [ObservableProperty] private string _missingFilePromptText = "";
     private string? _pendingMissingFilePath;
@@ -108,7 +112,15 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     public Func<Task<string?>>? RequestOpenFilePathAsync { get; set; }
     public Func<Task<string?>>? RequestOpenFolderPathAsync { get; set; }
+    public Func<Task<string?>>? RequestSaveLibraryFileAsync { get; set; }
+    public Func<Task<string?>>? RequestOpenLibraryFileAsync { get; set; }
     public Action<string>? CopyTextToClipboard { get; set; }
+
+    /// <summary>Lee la imagen del portapapeles (bytes PNG) o null si no hay imagen. Lo instala la vista.</summary>
+    public Func<Task<byte[]?>>? RequestClipboardImageAsync { get; set; }
+
+    /// <summary>Habilita el item de menú "abrir imagen del portapapeles"; se actualiza al abrir el flyout.</summary>
+    [ObservableProperty] private bool _canOpenClipboardImage;
     public event Action<string>? ThemeApplyRequested;
     public event Action? FullscreenToggleRequested;
     public event Action? MinimizeRequested;
@@ -118,6 +130,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public MainWindowViewModel(
         SettingsRepository settingsRepo,
         LibraryRepository libraryRepo,
+        AppDatabase db,
         ThumbnailCacheRepository thumbCacheRepo,
         SessionRepository sessionRepo,
         EbookAnnotationRepository annotationRepo,
@@ -139,6 +152,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     {
         _settingsRepo = settingsRepo;
         _libraryRepo = libraryRepo;
+        _libraryBackup = new LibraryBackupService(db, libraryRepo, imgProc);
         _thumbCacheRepo = thumbCacheRepo;
         _sessionRepo = sessionRepo;
         _annotationRepo = annotationRepo;
@@ -509,9 +523,110 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             await OpenComicAsync(folder, addToLibrary: _settings.AddToLibraryFromExternal);
     }
 
+    /// <summary>
+    /// Refresca el estado del item de menú "abrir imagen del portapapeles".
+    /// Se invoca cada vez que se abre el flyout del botón de nueva pestaña.
+    /// </summary>
+    public async Task RefreshClipboardImageStateAsync()
+    {
+        if (!PlatformService.ClipboardHasImage())
+        {
+            CanOpenClipboardImage = false;
+            return;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            // La comprobación Win32 ya es fiable.
+            CanOpenClipboardImage = true;
+            return;
+        }
+
+        byte[]? bytes = RequestClipboardImageAsync is null ? null : await RequestClipboardImageAsync();
+        CanOpenClipboardImage = bytes is { Length: > 0 };
+    }
+
+    /// <summary>
+    /// Abre la imagen del portapapeles como un cómic efímero de una sola página en
+    /// una pestaña nueva. No se añade a la biblioteca ni guarda progreso, y el
+    /// lector se abre directamente, sin overlay de progreso.
+    /// </summary>
+    [RelayCommand]
+    public async Task OpenClipboardComicAsync()
+    {
+        byte[]? bytes = RequestClipboardImageAsync is null ? null : await RequestClipboardImageAsync();
+        if (bytes is not { Length: > 0 })
+        {
+            ShowAlert(_loc["clipboard.noImage"]);
+            return;
+        }
+
+        bool decodable = await Task.Run(() =>
+        {
+            try
+            {
+                using var bmp = SKBitmap.Decode(bytes);
+                return bmp is not null && bmp.Width > 0 && bmp.Height > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        });
+        if (!decodable)
+        {
+            ShowAlert(_loc["clipboard.noImage"]);
+            return;
+        }
+
+        NewTab();
+        if (ActiveTab is not { } tab) return;
+        await OpenClipboardInTabAsync(bytes, tab);
+    }
+
+    private async Task<bool> OpenClipboardInTabAsync(byte[] pngBytes, TabViewModel targetTab)
+    {
+        if (!Tabs.Contains(targetTab)) return false;
+
+        var source = new ClipboardComicSource(pngBytes);
+        var comicImg = ComicImageSettings.FromDefaults(_settings);
+        var reader = new ReaderViewModel(
+            source,
+            _imgProc,
+            _libraryRepo,
+            _thumbCacheRepo,
+            _settings,
+            _loc,
+            comicImg,
+            0,
+            PersistSession,
+            _logService,
+            _annotationRepo,
+            _settingsRepo,
+            _presetRepo,
+            _ocrService,
+            _ttsService,
+            _translationService,
+            isNotInLibrary: true,
+            isFromClipboard: true);
+
+        AttachReaderEvents(reader);
+        targetTab.SetReader(reader);
+        PersistSession();
+
+        if (ReferenceEquals(ActiveTab, targetTab))
+            RefreshActiveTabView(renderComic: false);
+        else
+            ActivateTab(targetTab);
+
+        await reader.RenderCurrentPageAsync();
+        return true;
+    }
+
     public async Task OpenAdjacentComicAsync(int delta)
     {
         if (ActiveTab?.Reader is not { } reader) return;
+        if (reader.IsFromClipboard) return;
         var nextPath = ComicSourceHelpers.FindSiblingComic(reader.ComicPath, delta);
         if (string.IsNullOrEmpty(nextPath))
         {
@@ -534,6 +649,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public async Task<bool> OpenComicAsync(string filePath, bool openInNewTabIfReading = true, bool? addToLibrary = null)
     {
         bool shouldAdd = addToLibrary ?? _settings.AddToLibraryFromExternal;
+        // Si el elemento se abre desde una pestaña de Biblioteca, recordarla para poder
+        // cerrarla después cuando existan más pestañas de tipo Biblioteca.
+        TabViewModel? sourceLibraryTab = ActiveTab is { } active && !active.IsAnyReaderMode ? active : null;
+
         var existing = Tabs.FirstOrDefault(t =>
             (t.IsReaderMode && string.Equals(t.Reader?.ComicPath, filePath, StringComparison.OrdinalIgnoreCase)) ||
             (t.IsEpubMode && string.Equals(t.EpubReader?.BookPath, filePath, StringComparison.OrdinalIgnoreCase)) ||
@@ -541,6 +660,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (existing is not null)
         {
             ActivateTab(existing);
+            TryCloseRedundantLibraryTab(sourceLibraryTab, excludeTab: existing);
             return true;
         }
 
@@ -553,9 +673,63 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         var tab = ActiveTab ?? Tabs[0];
         bool ok = await OpenComicInTabAsync(filePath, tab, addToLibrary: shouldAdd);
-        if (!ok && createdNewTab && Tabs.Count > 1 && Tabs.Contains(tab))
+        if (ok)
+        {
+            TryCloseRedundantLibraryTab(sourceLibraryTab, excludeTab: tab);
+        }
+        else if (createdNewTab && Tabs.Count > 1 && Tabs.Contains(tab))
+        {
             CloseTab(tab);
+        }
         return ok;
+    }
+
+    private void AttachReaderEvents(ReaderViewModel reader)
+    {
+        reader.ExportRequested += () =>
+        {
+            if (ActiveTab?.Reader is { } r)
+                ExportVm.OpenForComic(r.Source, r.ComicTitle, r.ComicImage);
+        };
+        reader.SettingsRequested += () => SettingsVm.Toggle();
+        reader.HelpRequested += () => HelpVm.Open();
+        reader.FullscreenRequested += ToggleFullscreen;
+        reader.OpenFolderInExplorerRequested += ShowFolderInExplorer;
+        reader.ThumbSettingsChanged += () =>
+        {
+            _settingsRepo.Set(nameof(AppSettings.ThumbSize), _settings.ThumbSize);
+            _settingsRepo.Set(nameof(AppSettings.ThumbPanelWidth), _settings.ThumbPanelWidth);
+            SettingsVm.LoadFromAppSettings();
+        };
+        reader.BoundaryReached += delta => HandleComicBoundary(reader, delta);
+        reader.CoverUpdated += () => Library.Refresh();
+        reader.AddedToLibrary += () =>
+        {
+            if (_libraryLoadedOnce) Library.Refresh();
+            PersistSession();
+        };
+    }
+
+    /// <summary>
+    /// Cierra la pestaña de Biblioteca desde la que se abrió un elemento, pero solo
+    /// si había más pestañas de tipo Biblioteca además de ella. Si era la única,
+    /// se queda abierta como hasta ahora.
+    /// </summary>
+    private void TryCloseRedundantLibraryTab(TabViewModel? sourceTab, TabViewModel excludeTab)
+    {
+        if (sourceTab is null ||
+            ReferenceEquals(sourceTab, excludeTab) ||
+            !Tabs.Contains(sourceTab))
+        {
+            return;
+        }
+
+        bool hasOtherLibraryTab = Tabs.Any(t =>
+            !ReferenceEquals(t, sourceTab) &&
+            !ReferenceEquals(t, excludeTab) &&
+            !t.IsAnyReaderMode);
+        if (hasOtherLibraryTab)
+            CloseTab(sourceTab);
     }
 
     private async Task<bool> OpenComicInTabAsync(
@@ -668,28 +842,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             _translationService,
             isNotInLibrary);
 
-        reader.ExportRequested += () =>
-        {
-            if (ActiveTab?.Reader is { } r)
-                ExportVm.OpenForComic(r.Source, r.ComicTitle, r.ComicImage);
-        };
-        reader.SettingsRequested += () => SettingsVm.Toggle();
-        reader.HelpRequested += () => HelpVm.Open();
-        reader.FullscreenRequested += ToggleFullscreen;
-        reader.OpenFolderInExplorerRequested += ShowFolderInExplorer;
-        reader.ThumbSettingsChanged += () =>
-        {
-            _settingsRepo.Set(nameof(AppSettings.ThumbSize), _settings.ThumbSize);
-            _settingsRepo.Set(nameof(AppSettings.ThumbPanelWidth), _settings.ThumbPanelWidth);
-            SettingsVm.LoadFromAppSettings();
-        };
-        reader.BoundaryReached += delta => HandleComicBoundary(reader, delta);
-        reader.CoverUpdated += () => Library.Refresh();
-        reader.AddedToLibrary += () =>
-        {
-            if (_libraryLoadedOnce) Library.Refresh();
-            PersistSession();
-        };
+        AttachReaderEvents(reader);
 
         targetTab.SetReader(reader);
         PersistSession();
@@ -829,6 +982,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     private void HandleComicBoundary(ReaderViewModel reader, int delta)
     {
+        if (reader.IsFromClipboard) return;
         if (_settings.EndOfComicAction == EndOfComicBehavior.None)
             return;
         if (IsAdjacentComicDialogOpen || IsContinueDialogOpen || IsAlertOpen || IsLoading)
@@ -997,6 +1151,127 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     private void CancelClearLibrary() => IsClearLibraryDialogOpen = false;
 
+    // ═══════════════════════════════════════════════════════════════
+    // GUARDAR / CARGAR LIBRERÍA (JSON)
+    // ═══════════════════════════════════════════════════════════════
+
+    [RelayCommand]
+    private async Task SaveLibraryAsync()
+    {
+        if (IsLoading) return;
+        string? path = await RequestSaveLibraryFileAsync?.Invoke();
+        if (string.IsNullOrWhiteSpace(path)) return;
+
+        try
+        {
+            LoadingMessage = _loc["library.exporting"];
+            IsLoading = true;
+            int count = await Task.Run(() => _libraryBackup.Export(path));
+            ShowAlert(_loc.Translate("library.exportDone", ("count", count)));
+        }
+        catch (Exception ex)
+        {
+            _logService.Error("LibraryBackup", $"Error al guardar la librería en '{path}'", ex);
+            ShowAlert(_loc.Translate("err.open", ("error", ex.Message)));
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task RequestLoadLibraryAsync()
+    {
+        if (IsLoading) return;
+        string? path = await RequestOpenLibraryFileAsync?.Invoke();
+        if (string.IsNullOrWhiteSpace(path)) return;
+
+        LibraryBackupData? data;
+        try
+        {
+            data = await Task.Run(() => _libraryBackup.ReadBackup(path));
+        }
+        catch (Exception ex)
+        {
+            _logService.Error("LibraryBackup", $"Error al leer '{path}'", ex);
+            data = null;
+        }
+
+        if (data is null || (data.Items.Count == 0 && data.Collections.Count == 0))
+        {
+            ShowAlert(_loc["library.importInvalid"]);
+            return;
+        }
+
+        if (Library.IsEmpty)
+        {
+            // Librería vacía: no hay nada que preguntar, importar directamente.
+            await ImportLibraryCoreAsync(path, replace: true);
+        }
+        else
+        {
+            _pendingImportPath = path;
+            IsImportLibraryDialogOpen = true;
+        }
+    }
+
+    [RelayCommand]
+    private async Task ConfirmImportKeepLibraryAsync()
+    {
+        IsImportLibraryDialogOpen = false;
+        await ImportLibraryCoreAsync(_pendingImportPath, replace: false);
+    }
+
+    [RelayCommand]
+    private async Task ConfirmImportReplaceLibraryAsync()
+    {
+        IsImportLibraryDialogOpen = false;
+        await ImportLibraryCoreAsync(_pendingImportPath, replace: true);
+    }
+
+    [RelayCommand]
+    private void CancelImportLibrary()
+    {
+        IsImportLibraryDialogOpen = false;
+        _pendingImportPath = null;
+    }
+
+    private async Task ImportLibraryCoreAsync(string? path, bool replace)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            LoadingMessage = _loc["library.importing"];
+            IsLoading = true;
+
+            var data = _libraryBackup.ReadBackup(path)
+                ?? throw new InvalidOperationException(_loc["library.importInvalid"]);
+
+            var stats = await Task.Run(() => _libraryBackup.Import(data, replace));
+
+            // Recrear las portadas desde los ficheros originales.
+            LoadingMessage = _loc["library.regenCovers"];
+            var paths = replace ? data.Items.Select(i => i.FilePath).ToList() : stats.AddedPaths;
+            await Task.Run(() => _libraryBackup.RegenerateCovers(paths));
+
+            Library.Refresh();
+            ShowAlert(_loc.Translate("library.importDone", ("added", stats.Added), ("skipped", stats.Skipped)));
+        }
+        catch (Exception ex)
+        {
+            _logService.Error("LibraryBackup", $"Error al cargar la librería desde '{path}'", ex);
+            ShowAlert(_loc.Translate("err.open", ("error", ex.Message)));
+        }
+        finally
+        {
+            IsLoading = false;
+            _pendingImportPath = null;
+        }
+    }
+
+    private string? _pendingImportPath;
+
     [RelayCommand]
     private void ConfirmRemoveMissing()
     {
@@ -1059,6 +1334,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             }
             else if (t.IsReaderMode && t.Reader is not null)
             {
+                // Las pestañas de portapapeles son efímeras: no se restauran entre sesiones.
+                if (t.Reader.IsFromClipboard)
+                    continue;
+
                 list.Add(new SessionTabEntry
                 {
                     OrderIndex = order++,

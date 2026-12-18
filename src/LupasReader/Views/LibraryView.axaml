@@ -76,6 +76,16 @@
                   Content="📦" Margin="0,0,6,0" />
 
           <Button Classes="icon-btn"
+                  Command="{Binding SaveLibraryCommand}"
+                  ToolTip.Tip="{Binding Loc[library.saveTooltip]}"
+                  Content="📤" Margin="0,0,6,0" />
+
+          <Button Classes="icon-btn"
+                  Command="{Binding RequestLoadLibraryCommand}"
+                  ToolTip.Tip="{Binding Loc[library.loadTooltip]}"
+                  Content="📥" Margin="0,0,6,0" />
+
+          <Button Classes="icon-btn"
                   Command="{Binding RequestClearLibraryCommand}"
                   IsVisible="{Binding !Library.IsEmpty}"
                   ToolTip.Tip="{Binding Loc[library.clearAllTooltip]}"
@@ -480,6 +490,10 @@
                    Text="{Binding Library.CollectionNameInput}"
                    Watermark="{Binding Loc[library.collectionNamePlaceholder]}"
                    KeyDown="CollectionNameTextBox_KeyDown" />
+          <TextBlock Text="{Binding Library.CollectionNameErrorText}"
+                     FontSize="12" TextWrapping="Wrap"
+                     Foreground="#E5484D"
+                     IsVisible="{Binding Library.HasCollectionNameError}" />
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
             <Button Classes="secondary-btn" Command="{Binding Library.CancelCollectionNameCommand}"
                     Content="{Binding Loc[common.cancel]}" />
@@ -505,6 +519,46 @@
                     Content="{Binding Loc[common.cancel]}" />
             <Button Classes="primary-btn" Command="{Binding Library.ConfirmDeleteCollectionCommand}"
                     Content="{Binding Loc[library.deleteCollection]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Panel>
+
+    <!-- MODAL: ELIMINAR COLECCIÓN CON ELEMENTOS (PASO 1: RECUENTO) -->
+    <Panel Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding Library.IsDeleteWithItemsDialogOpen}" ZIndex="50">
+      <Border Background="#66000000" />
+      <Border Width="440" Padding="20" CornerRadius="12"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+        <StackPanel Spacing="16">
+          <TextBlock Text="{Binding Library.DeleteWithItemsPrompt}" FontSize="14" TextWrapping="Wrap"
+                     Foreground="{DynamicResource TextPrimaryBrush}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Classes="secondary-btn" Command="{Binding Library.CancelDeleteWithItemsCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+            <Button Classes="primary-btn" Command="{Binding Library.ConfirmDeleteWithItemsCommand}"
+                    Content="{Binding Loc[library.deleteWithItemsContinue]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Panel>
+
+    <!-- MODAL: ELIMINAR COLECCIÓN CON ELEMENTOS (PASO 2: CONFIRMACIÓN FINAL) -->
+    <Panel Grid.Row="0" Grid.RowSpan="3" IsVisible="{Binding Library.IsDeleteWithItemsFinalDialogOpen}" ZIndex="50">
+      <Border Background="#66000000" />
+      <Border Width="440" Padding="20" CornerRadius="12"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+        <StackPanel Spacing="16">
+          <TextBlock Text="{Binding Library.DeleteWithItemsFinalPrompt}" FontSize="14" TextWrapping="Wrap"
+                     Foreground="{DynamicResource TextPrimaryBrush}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Classes="secondary-btn" Command="{Binding Library.CancelDeleteWithItemsFinalCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+            <Button Classes="primary-btn" Command="{Binding Library.ConfirmDeleteWithItemsFinalCommand}"
+                    Content="{Binding Loc[library.deleteWithItemsDelete]}" />
           </StackPanel>
         </StackPanel>
       </Border>

@@ -116,6 +116,7 @@
                   ToolTip.Tip="{Binding Loc[toolbar.effects]}" Content="🎨" />
           <Button Classes="tb-icon" Classes.active="{Binding IsCurrentPageBookmarked}"
                   Command="{Binding ToggleBookmarkCurrentPageCommand}"
+                  IsVisible="{Binding !IsFromClipboard}"
                   ToolTip.Tip="{Binding Loc[epub.bookmarkPage]}" Content="★" />
           <Button Classes="tb-icon" Classes.active="{Binding ClickToTurnPage}"
                   Command="{Binding ToggleClickToTurnPageCommand}"
@@ -139,11 +140,12 @@
                      Foreground="{DynamicResource TextSecondaryBrush}"
                      FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0" />
           <Button Classes="tb-icon" Command="{Binding AddToLibraryCommand}"
-                  IsVisible="{Binding IsNotInLibrary}"
+                  IsVisible="{Binding ShowAddToLibraryButton}"
                   ToolTip.Tip="{Binding Loc[reader.addToLibrary]}" Content="➕" />
           <Button Classes="tb-icon" Command="{Binding RequestExportCommand}"
                   ToolTip.Tip="{Binding Loc[toolbar.export]}" Content="💾" />
           <Button Classes="tb-icon" Command="{Binding OpenFolderInExplorerCommand}"
+                  IsVisible="{Binding !IsFromClipboard}"
                   ToolTip.Tip="{Binding Loc[toolbar.openFolder]}" Content="📁" />
           <Button Classes="tb-icon" Classes.active="{Binding NightFilter}"
                   Click="NightBtn_Click"
