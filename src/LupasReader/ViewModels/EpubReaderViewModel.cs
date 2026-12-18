@@ -185,7 +185,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public Func<IReadOnlyList<EpubContentBlock>, double>? PageHeightMeasurer { get; set; }
 
     public event Action? ContentUpdated;
-    public event Action<int>? ScrollToBlockRequested;
+    public event Action<int, string?, int>? ScrollToBlockRequested;
     public event Action? SettingsRequested;
     public event Action? HelpRequested;
     public event Action? FullscreenRequested;
@@ -448,6 +448,9 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
         return -1;
     }
+
+    internal string? GetChapterBlockPlainText(int blockIndex)
+        => blockIndex >= 0 && blockIndex < _chapterBlocks.Count ? ExtractPlainText(_chapterBlocks[blockIndex]) : null;
 
     private void LoadChapter(int index, bool goToLastPage)
     {
@@ -1262,7 +1265,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     private void GoToHighlight(EbookHighlightEntry? entry)
     {
         if (entry is null) return;
-        NavigateToChapterBlock(entry.ChapterIndex, entry.BlockIndex, entry.SelectedText);
+        NavigateToChapterBlock(entry.ChapterIndex, entry.BlockIndex, entry.SelectedText, entry.StartChar, forceRender: false);
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -1356,54 +1359,77 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     private void NavigateToSearchMatch(EpubSearchMatch match)
     {
-        NavigateToChapterBlock(match.ChapterIndex, match.BlockIndex, SearchQuery);
+        NavigateToChapterBlock(match.ChapterIndex, match.BlockIndex, SearchQuery, match.StartChar, forceRender: true);
     }
 
-    private void NavigateToChapterBlock(int chapterIndex, int blockIndex, string? fallbackText)
+    private void NavigateToChapterBlock(int chapterIndex, int blockIndex, string? fallbackText, int startChar = -1, bool forceRender = true)
     {
-        if (chapterIndex != CurrentChapterIndex)
+        bool chapterChanged = chapterIndex != CurrentChapterIndex;
+        if (chapterChanged)
             GoToChapter(chapterIndex);
 
-        if (IsPaginatedMode && blockIndex >= 0 && blockIndex < _chapterBlocks.Count)
+        if (IsPaginatedMode)
         {
-            var targetBlock = _chapterBlocks[blockIndex];
-            string targetText = !string.IsNullOrEmpty(fallbackText) ? fallbackText : ExtractPlainText(targetBlock);
-            var comparison = SearchCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-
-            int foundPage = -1;
-            for (int p = 0; p < _paginatedPages.Count; p++)
+            if (blockIndex >= 0 && blockIndex < _chapterBlocks.Count)
             {
-                if (_paginatedPages[p].Any(b => ReferenceEquals(b, targetBlock)))
-                {
-                    foundPage = p;
-                    break;
-                }
-            }
+                var targetBlock = _chapterBlocks[blockIndex];
+                string targetText = !string.IsNullOrEmpty(fallbackText) ? fallbackText : ExtractPlainText(targetBlock);
+                var comparison = SearchCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
-            if (foundPage < 0 && !string.IsNullOrEmpty(targetText))
-            {
+                int foundPage = -1;
                 for (int p = 0; p < _paginatedPages.Count; p++)
                 {
-                    if (_paginatedPages[p].Any(b => ExtractPlainText(b).Contains(targetText, comparison)))
+                    if (_paginatedPages[p].Any(b => ReferenceEquals(b, targetBlock)))
                     {
                         foundPage = p;
                         break;
                     }
                 }
+
+                if (foundPage < 0 && !string.IsNullOrEmpty(targetText))
+                {
+                    for (int p = 0; p < _paginatedPages.Count; p++)
+                    {
+                        if (_paginatedPages[p].Any(b => ExtractPlainText(b).Contains(targetText, comparison)))
+                        {
+                            foundPage = p;
+                            break;
+                        }
+                    }
+                }
+
+                if (foundPage >= 0 && foundPage < TotalPagesInChapter)
+                {
+                    CurrentPageInChapter = foundPage;
+                    VisibleBlocks = _paginatedPages[CurrentPageInChapter];
+                    UpdateStatus();
+                    NotifyLayoutMetricsChanged();
+                }
             }
 
-            if (foundPage >= 0 && foundPage < TotalPagesInChapter)
+            if (!chapterChanged || forceRender)
+                ContentUpdated?.Invoke();
+            return;
+        }
+
+        int resolvedBlockIndex = blockIndex;
+        if ((resolvedBlockIndex < 0 || resolvedBlockIndex >= _chapterBlocks.Count) && !string.IsNullOrWhiteSpace(fallbackText))
+        {
+            for (int i = 0; i < _chapterBlocks.Count; i++)
             {
-                CurrentPageInChapter = foundPage;
-                VisibleBlocks = _paginatedPages[CurrentPageInChapter];
-                UpdateStatus();
-                NotifyLayoutMetricsChanged();
+                if (ExtractPlainText(_chapterBlocks[i]).Contains(fallbackText, StringComparison.OrdinalIgnoreCase))
+                {
+                    resolvedBlockIndex = i;
+                    break;
+                }
             }
         }
 
-        ContentUpdated?.Invoke();
-        if (!IsPaginatedMode && blockIndex >= 0)
-            ScrollToBlockRequested?.Invoke(blockIndex);
+        if (!chapterChanged && forceRender)
+            ContentUpdated?.Invoke();
+
+        if (resolvedBlockIndex >= 0)
+            ScrollToBlockRequested?.Invoke(resolvedBlockIndex, fallbackText, startChar);
     }
 
     public static string ExtractPlainText(EpubContentBlock block)

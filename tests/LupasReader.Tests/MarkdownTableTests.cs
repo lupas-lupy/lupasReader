@@ -1,5 +1,6 @@
 using LupasReader.Services.Epub;
 using LupasReader.ViewModels;
+using LupasReader.Views;
 using Xunit;
 
 namespace LupasReader.Tests;
@@ -172,5 +173,122 @@ public sealed class MarkdownTableTests
         Assert.Equal(15, allDataRows.Count);
         for (int i = 1; i <= 15; i++)
             Assert.Equal($"Fila {i}", allDataRows[i - 1]);
+    }
+
+    [Fact]
+    public void ComputeTableColumnWidths_MixedShortAndLongColumns_SumsExactlyAndFitsShortColumn()
+    {
+        int[] maxLens = [15, 8, 120];
+        double?[] shortNatural = [null, 52.3, null];
+        double totalWidth = 700.7;
+        int paddingH = 20;
+
+        var widths = EpubReaderView.ComputeTableColumnWidths(maxLens, shortNatural, totalWidth, paddingH);
+
+        Assert.Equal(3, widths.Length);
+        Assert.All(widths, w => Assert.Equal(Math.Floor(w), w));
+        Assert.All(widths, w => Assert.True(w > 0));
+        Assert.Equal(700, widths.Sum());
+        // Short column (c=1): ceil(52.3) + 20 + 1 + 4 = 78
+        Assert.Equal(78, widths[1]);
+        // Longer column gets more width than medium column
+        Assert.True(widths[2] > widths[0]);
+    }
+
+    [Fact]
+    public void ComputeTableColumnWidths_NarrowWidthWithMultipleShortColumns_DoesNotStarveWideColumns()
+    {
+        int[] maxLens = [10, 10, 10, 150];
+        double?[] shortNatural = [90.0, 90.0, 90.0, null];
+        double totalWidth = 400.0;
+        int paddingH = 20;
+
+        var widths = EpubReaderView.ComputeTableColumnWidths(maxLens, shortNatural, totalWidth, paddingH);
+
+        Assert.Equal(4, widths.Length);
+        Assert.All(widths, w => Assert.Equal(Math.Floor(w), w));
+        Assert.Equal(400, widths.Sum());
+        // Wide column should get at least its protected budget (~90px+)
+        Assert.True(widths[3] >= 90, $"Expected wide column >= 90, got {widths[3]}");
+    }
+
+    [Fact]
+    public void ComputeTableColumnWidths_AllShortColumns_SumsExactlyToTotalWidth()
+    {
+        int[] maxLens = [5, 8, 10];
+        double?[] shortNatural = [30.2, 48.7, 60.1];
+        double totalWidth = 500.9;
+        int paddingH = 20;
+
+        var widths = EpubReaderView.ComputeTableColumnWidths(maxLens, shortNatural, totalWidth, paddingH);
+
+        Assert.Equal(3, widths.Length);
+        Assert.All(widths, w => Assert.Equal(Math.Floor(w), w));
+        Assert.All(widths, w => Assert.True(w > 0));
+        Assert.Equal(500, widths.Sum());
+    }
+
+    [Fact]
+    public void ComputeTableColumnWidths_SingleColumn_ReturnsFlooredTotalWidth()
+    {
+        int[] maxLens = [80];
+        double?[] shortNatural = [null];
+
+        var widths = EpubReaderView.ComputeTableColumnWidths(maxLens, shortNatural, 640.8, 20);
+
+        Assert.Single(widths);
+        Assert.Equal(640, widths[0]);
+    }
+
+    [Fact]
+    public void ComputeScrollOffsetToShowTarget_TargetBelowViewport_ScrollsDownWithContextMargin()
+    {
+        double offset = EpubReaderView.ComputeScrollOffsetToShowTarget(
+            targetTop: 1400,
+            targetHeight: 80,
+            currentOffsetY: 200,
+            viewportHeight: 600,
+            extentHeight: 3000);
+
+        Assert.Equal(1280, offset);
+    }
+
+    [Fact]
+    public void ComputeScrollOffsetToShowTarget_TargetAboveViewport_ScrollsUpClampedToZero()
+    {
+        double offset = EpubReaderView.ComputeScrollOffsetToShowTarget(
+            targetTop: 80,
+            targetHeight: 60,
+            currentOffsetY: 900,
+            viewportHeight: 600,
+            extentHeight: 3000);
+
+        Assert.Equal(0, offset);
+    }
+
+    [Fact]
+    public void ComputeScrollOffsetToShowTarget_TargetAlreadyVisible_KeepsCurrentOffset()
+    {
+        double offset = EpubReaderView.ComputeScrollOffsetToShowTarget(
+            targetTop: 500,
+            targetHeight: 80,
+            currentOffsetY: 300,
+            viewportHeight: 600,
+            extentHeight: 3000);
+
+        Assert.Equal(300, offset);
+    }
+
+    [Fact]
+    public void ComputeScrollOffsetToShowTarget_TargetNearBottom_ClampsToMaxOffset()
+    {
+        double offset = EpubReaderView.ComputeScrollOffsetToShowTarget(
+            targetTop: 2850,
+            targetHeight: 100,
+            currentOffsetY: 100,
+            viewportHeight: 600,
+            extentHeight: 3000);
+
+        Assert.Equal(2400, offset);
     }
 }

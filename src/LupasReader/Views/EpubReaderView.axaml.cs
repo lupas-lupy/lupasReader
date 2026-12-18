@@ -63,7 +63,8 @@ public partial class EpubReaderView : UserControl
     private int _lastRenderedChapter = -1;
     private int _lastRenderedPage = -1;
     private bool _preserveSelectionOnNextRender;
-    private int? _pendingScrollToBlockIndex;
+    private (int BlockIndex, string? TargetText, int StartChar)? _pendingScrollTarget;
+    private bool _contentUpdatePending;
     private Control? _activeTtsControl;
 
     public EpubReaderView()
@@ -130,6 +131,8 @@ public partial class EpubReaderView : UserControl
 
         _vm = vm;
         _imageSizeCache.Clear();
+        _pendingScrollTarget = null;
+        _contentUpdatePending = false;
         if (_vm is not null)
         {
             _vm.ContentUpdated += OnContentUpdated;
@@ -199,39 +202,113 @@ public partial class EpubReaderView : UserControl
         }
     }
 
-    private void OnScrollToBlockRequested(int blockIndex)
+    private void OnScrollToBlockRequested(int blockIndex, string? targetText, int startChar)
     {
-        _pendingScrollToBlockIndex = blockIndex;
-        Dispatcher.UIThread.Post(ScrollToPendingBlock, DispatcherPriority.Loaded);
+        _pendingScrollTarget = (blockIndex, targetText, startChar);
+        if (!_contentUpdatePending)
+            Dispatcher.UIThread.Post(ScrollToPendingBlock, DispatcherPriority.Background);
+    }
+
+    internal static double ComputeScrollOffsetToShowTarget(
+        double targetTop,
+        double targetHeight,
+        double currentOffsetY,
+        double viewportHeight,
+        double extentHeight)
+    {
+        double maxOffset = Math.Max(0, extentHeight - viewportHeight);
+        if (maxOffset <= 0 || viewportHeight <= 0)
+            return 0;
+
+        double targetBottom = targetTop + Math.Max(0, targetHeight);
+        double margin = Math.Min(48.0, viewportHeight * 0.15);
+        if (targetTop >= currentOffsetY + margin && targetBottom <= currentOffsetY + viewportHeight - margin)
+            return Math.Clamp(currentOffsetY, 0, maxOffset);
+
+        return Math.Clamp(targetTop - Math.Min(120.0, viewportHeight * 0.25), 0, maxOffset);
+    }
+
+    private Control? FindScrollTargetControl(int blockIndex, string? targetText)
+    {
+        Control? firstMatch = null;
+        bool hasTargetText = !string.IsNullOrWhiteSpace(targetText);
+
+        foreach (var ctrl in ScrollBlocksPanel.GetVisualDescendants().OfType<Control>())
+        {
+            if (ctrl.Tag is not int idx || idx != blockIndex)
+                continue;
+
+            firstMatch ??= ctrl;
+            if (!hasTargetText)
+                return ctrl;
+
+            if (ctrl is SelectableTextBlock stb)
+            {
+                string plain = stb.Inlines is { Count: > 0 }
+                    ? string.Concat(stb.Inlines.OfType<Run>().Select(r => r.Text))
+                    : (stb.Text ?? "");
+                if (plain.Contains(targetText!, StringComparison.OrdinalIgnoreCase))
+                    return ctrl;
+            }
+        }
+
+        return firstMatch;
     }
 
     private void ScrollToPendingBlock()
     {
-        if (_pendingScrollToBlockIndex is not { } targetIdx || _vm?.IsScrollMode != true) return;
-        _pendingScrollToBlockIndex = null;
-        foreach (var ctrl in ScrollBlocksPanel.GetVisualDescendants().OfType<Control>())
+        if (_pendingScrollTarget is not { } target || _vm?.IsScrollMode != true) return;
+        _pendingScrollTarget = null;
+
+        ChapterScroll.UpdateLayout();
+
+        var matched = FindScrollTargetControl(target.BlockIndex, target.TargetText);
+        if (matched is null) return;
+
+        var pos = matched.TranslatePoint(new Point(0, 0), ScrollBlocksPanel);
+        if (pos.HasValue && ChapterScroll.Viewport.Height > 0 && ChapterScroll.Extent.Height > ChapterScroll.Viewport.Height)
         {
-            if (ctrl.Tag is int idx && idx == targetIdx)
+            double targetY = pos.Value.Y;
+            double targetH = matched.Bounds.Height;
+            if (targetH > ChapterScroll.Viewport.Height * 0.75 && target.StartChar > 0)
             {
-                ctrl.BringIntoView();
-                return;
+                string? blockText = _vm.GetChapterBlockPlainText(target.BlockIndex);
+                if (!string.IsNullOrEmpty(blockText))
+                {
+                    double ratio = Math.Clamp((double)target.StartChar / blockText.Length, 0.0, 1.0);
+                    targetY += targetH * ratio;
+                    targetH = Math.Min(targetH, ChapterScroll.Viewport.Height * 0.3);
+                }
             }
+
+            double desiredY = ComputeScrollOffsetToShowTarget(
+                targetY,
+                Math.Min(targetH, ChapterScroll.Viewport.Height),
+                ChapterScroll.Offset.Y,
+                ChapterScroll.Viewport.Height,
+                ChapterScroll.Extent.Height);
+            ChapterScroll.Offset = new Vector(ChapterScroll.Offset.X, desiredY);
+            return;
         }
+
+        matched.BringIntoView();
     }
 
     private void OnContentUpdated()
     {
+        _contentUpdatePending = true;
         Dispatcher.UIThread.Post(() =>
         {
+            _contentUpdatePending = false;
             RenderBlocks();
             if (_vm?.IsScrollMode == true)
             {
-                if (_pendingScrollToBlockIndex is not null)
-                    Dispatcher.UIThread.Post(ScrollToPendingBlock, DispatcherPriority.Loaded);
+                if (_pendingScrollTarget is not null)
+                    Dispatcher.UIThread.Post(ScrollToPendingBlock, DispatcherPriority.Background);
                 else if (_vm.IsTtsPlaying)
                 {
                     if (_vm.TtsAutoScroll && _activeTtsControl is { } ttsCtrl)
-                        Dispatcher.UIThread.Post(() => ttsCtrl.BringIntoView(), DispatcherPriority.Loaded);
+                        Dispatcher.UIThread.Post(() => ttsCtrl.BringIntoView(), DispatcherPriority.Background);
                 }
                 else
                     ChapterScroll.Offset = new Vector(0, 0);
@@ -628,7 +705,7 @@ public partial class EpubReaderView : UserControl
             bool isTtsActive = vm.TtsHighlightParagraph && isCurrentTtsBlock;
             int chapterBlockIndex = vm.GetChapterBlockIndex(block);
 
-            bool hasChapterHighlights = vm.ShowHighlights && vm.Highlights.Any(h => h.ChapterIndex == vm.CurrentChapterIndex);
+            bool hasChapterHighlights = vm.Highlights.Any(h => h.ChapterIndex == vm.CurrentChapterIndex);
             if (vm.JustifyText ||
                 !string.IsNullOrWhiteSpace(vm.SearchQuery) ||
                 isCurrentTtsBlock ||
@@ -889,6 +966,145 @@ public partial class EpubReaderView : UserControl
         }
     }
 
+    internal static double[] ComputeTableColumnWidths(
+        int[] maxLens,
+        double?[] shortNaturalWidths,
+        double totalTableWidth,
+        int cellPaddingH)
+    {
+        int colCount = maxLens.Length;
+        if (colCount == 0) return [];
+
+        double total = Math.Floor(Math.Max(colCount * 32.0, totalTableWidth));
+        if (colCount == 1) return [total];
+
+        double minColWidth = Math.Min(36.0, Math.Floor(total / colCount));
+        var isShort = new bool[colCount];
+        var desired = new double[colCount];
+        int starCount = 0;
+
+        for (int c = 0; c < colCount; c++)
+        {
+            if (maxLens[c] <= 12 && shortNaturalWidths[c].HasValue)
+            {
+                isShort[c] = true;
+                double borderLeft = c > 0 ? 1 : 0;
+                desired[c] = Math.Ceiling(shortNaturalWidths[c]!.Value) + cellPaddingH + borderLeft + 4;
+            }
+            else
+            {
+                starCount++;
+            }
+        }
+
+        var widths = new double[colCount];
+
+        if (starCount == 0)
+        {
+            double sumDesired = desired.Sum();
+            if (sumDesired <= total)
+            {
+                double extra = total - sumDesired;
+                double perCol = Math.Floor(extra / colCount);
+                for (int c = 0; c < colCount; c++)
+                    widths[c] = Math.Max(minColWidth, Math.Floor(desired[c]) + perCol);
+            }
+            else
+            {
+                for (int c = 0; c < colCount; c++)
+                    widths[c] = Math.Max(minColWidth, Math.Floor(total * (desired[c] / sumDesired)));
+            }
+        }
+        else
+        {
+            double shortCap = Math.Floor(total * 0.35);
+            double sumShort = 0;
+            for (int c = 0; c < colCount; c++)
+            {
+                if (!isShort[c]) continue;
+                desired[c] = Math.Clamp(Math.Floor(desired[c]), minColWidth, Math.Max(minColWidth, shortCap));
+                sumShort += desired[c];
+            }
+
+            double minStarBudget = Math.Min(total * 0.60, starCount * 90.0);
+            double maxShortBudget = Math.Max(0, total - minStarBudget);
+            if (sumShort > maxShortBudget && sumShort > 0)
+            {
+                double scale = maxShortBudget / sumShort;
+                sumShort = 0;
+                for (int c = 0; c < colCount; c++)
+                {
+                    if (!isShort[c]) continue;
+                    desired[c] = Math.Max(minColWidth, Math.Floor(desired[c] * scale));
+                    sumShort += desired[c];
+                }
+            }
+
+            for (int c = 0; c < colCount; c++)
+            {
+                if (isShort[c])
+                    widths[c] = desired[c];
+            }
+
+            double remaining = Math.Max(starCount * minColWidth, total - sumShort);
+            var weights = new double[colCount];
+            double sumWeights = 0;
+            for (int c = 0; c < colCount; c++)
+            {
+                if (isShort[c]) continue;
+                weights[c] = Math.Clamp(Math.Sqrt(Math.Max(1, maxLens[c])), 1.0, 6.0);
+                sumWeights += weights[c];
+            }
+
+            for (int c = 0; c < colCount; c++)
+            {
+                if (isShort[c]) continue;
+                double w = sumWeights > 0 ? weights[c] / sumWeights : 1.0 / starCount;
+                widths[c] = Math.Max(minColWidth, Math.Floor(remaining * w));
+            }
+        }
+
+        // Normalize to exact integer sum == total.
+        for (int c = 0; c < colCount; c++)
+            widths[c] = Math.Max(minColWidth, Math.Floor(widths[c]));
+
+        double currentSum = widths.Sum();
+        if (currentSum < total)
+        {
+            var order = Enumerable.Range(0, colCount)
+                .OrderByDescending(c => isShort[c] ? -1 : maxLens[c])
+                .ToArray();
+            int idx = 0;
+            while (currentSum < total)
+            {
+                widths[order[idx % colCount]] += 1;
+                currentSum += 1;
+                idx++;
+            }
+        }
+        else if (currentSum > total)
+        {
+            while (currentSum > total)
+            {
+                int widest = -1;
+                double widestVal = minColWidth;
+                for (int c = 0; c < colCount; c++)
+                {
+                    if (widths[c] > widestVal)
+                    {
+                        widestVal = widths[c];
+                        widest = c;
+                    }
+                }
+                if (widest < 0) break;
+                widths[widest] -= 1;
+                currentSum -= 1;
+            }
+        }
+
+        return widths;
+    }
+
     private static Control? BuildTableControl(EpubContentBlock block, EpubReaderViewModel vm, int chapterBlockIndex)
     {
         var rows = block.TableRows;
@@ -897,7 +1113,7 @@ public partial class EpubReaderView : UserControl
         int colCount = rows.Max(r => r.Cells.Count);
         if (colCount == 0) return null;
 
-        // Compute proportional column widths based on max text length per column.
+        // Compute max text length per column.
         var maxLens = new int[colCount];
         foreach (var r in rows)
         {
@@ -908,38 +1124,18 @@ public partial class EpubReaderView : UserControl
             }
         }
 
-        var grid = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
-        bool hasStar = false;
-        for (int c = 0; c < colCount; c++)
-        {
-            if (maxLens[c] <= 12 && colCount > 1)
-            {
-                grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
-            }
-            else
-            {
-                double weight = Math.Clamp(Math.Sqrt(Math.Max(1, maxLens[c])), 1.0, 6.0);
-                grid.ColumnDefinitions.Add(new ColumnDefinition(weight, GridUnitType.Star));
-                hasStar = true;
-            }
-        }
-        if (!hasStar)
-        {
-            grid.ColumnDefinitions.Clear();
-            for (int c = 0; c < colCount; c++)
-                grid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
-        }
-
-        for (int r = 0; r < rows.Count; r++)
-            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-
         Color fgColor = (vm.PageTextBrush as ISolidColorBrush)?.Color ?? Colors.Gray;
         var borderBrush = new SolidColorBrush(Color.FromArgb(65, fgColor.R, fgColor.G, fgColor.B));
         var headerBg = new SolidColorBrush(Color.FromArgb(36, fgColor.R, fgColor.G, fgColor.B));
         var zebraBg = new SolidColorBrush(Color.FromArgb(14, fgColor.R, fgColor.G, fgColor.B));
 
         double cellFontSize = Math.Max(11, vm.FontSize * 0.90);
+        double cellLineHeight = Math.Ceiling(cellFontSize * vm.LineHeight);
+        int padH = colCount >= 6 ? 6 : 10;
+        int cellPaddingH = padH * 2;
+        double totalTableWidth = Math.Floor(Math.Max(200, vm.EffectiveColumnWidth - 2));
 
+        var cellTbs = new SelectableTextBlock[rows.Count, colCount];
         for (int r = 0; r < rows.Count; r++)
         {
             var row = rows[r];
@@ -964,10 +1160,50 @@ public partial class EpubReaderView : UserControl
                     align,
                     double.NaN,
                     highlights: cellHighlights);
+                tb.LineHeight = cellLineHeight;
+                tb.UseLayoutRounding = false;
                 tb.Tag = chapterBlockIndex;
-                tb.Width = double.NaN;
                 tb.HorizontalAlignment = HorizontalAlignment.Stretch;
                 tb.VerticalAlignment = VerticalAlignment.Center;
+                cellTbs[r, c] = tb;
+            }
+        }
+
+        var shortNaturalWidths = new double?[colCount];
+        if (colCount > 1)
+        {
+            for (int c = 0; c < colCount; c++)
+            {
+                if (maxLens[c] > 12) continue;
+                double maxW = 0;
+                for (int r = 0; r < rows.Count; r++)
+                {
+                    cellTbs[r, c].Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                    if (cellTbs[r, c].DesiredSize.Width > maxW)
+                        maxW = cellTbs[r, c].DesiredSize.Width;
+                }
+                shortNaturalWidths[c] = maxW;
+            }
+        }
+
+        var colWidths = ComputeTableColumnWidths(maxLens, shortNaturalWidths, totalTableWidth, cellPaddingH);
+
+        var grid = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
+        for (int c = 0; c < colCount; c++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition(colWidths[c], GridUnitType.Pixel));
+        for (int r = 0; r < rows.Count; r++)
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+
+        for (int r = 0; r < rows.Count; r++)
+        {
+            var row = rows[r];
+            for (int c = 0; c < colCount; c++)
+            {
+                int borderLeft = c > 0 ? 1 : 0;
+                double cellTextWidth = Math.Max(16, colWidths[c] - cellPaddingH - borderLeft);
+                var tb = cellTbs[r, c];
+                tb.Width = cellTextWidth;
+                tb.InvalidateMeasure();
 
                 IBrush? cellBg = row.IsHeader
                     ? headerBg
@@ -977,8 +1213,8 @@ public partial class EpubReaderView : UserControl
                 {
                     Background = cellBg,
                     BorderBrush = borderBrush,
-                    BorderThickness = new Thickness(c > 0 ? 1 : 0, r > 0 ? 1 : 0, 0, 0),
-                    Padding = new Thickness(10, 6),
+                    BorderThickness = new Thickness(borderLeft, r > 0 ? 1 : 0, 0, 0),
+                    Padding = new Thickness(padH, 6),
                     Child = tb
                 };
                 Grid.SetRow(cellBorder, r);
