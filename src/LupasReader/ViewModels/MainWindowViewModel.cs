@@ -1159,7 +1159,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private async Task SaveLibraryAsync()
     {
         if (IsLoading) return;
-        string? path = await RequestSaveLibraryFileAsync?.Invoke();
+        var saveDialog = RequestSaveLibraryFileAsync;
+        string? path = saveDialog is not null ? await saveDialog.Invoke() : null;
         if (string.IsNullOrWhiteSpace(path)) return;
 
         try
@@ -1184,7 +1185,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private async Task RequestLoadLibraryAsync()
     {
         if (IsLoading) return;
-        string? path = await RequestOpenLibraryFileAsync?.Invoke();
+        var openDialog = RequestOpenLibraryFileAsync;
+        string? path = openDialog is not null ? await openDialog.Invoke() : null;
         if (string.IsNullOrWhiteSpace(path)) return;
 
         LibraryBackupData? data;

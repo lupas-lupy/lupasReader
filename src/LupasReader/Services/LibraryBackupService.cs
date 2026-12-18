@@ -111,7 +111,7 @@ public sealed class LibraryBackupService
     {
         var data = BuildBackupData();
         var options = new JsonSerializerOptions { WriteIndented = true };
-        string dir = Path.GetDirectoryName(Path.GetFullPath(jsonPath));
+        string? dir = Path.GetDirectoryName(Path.GetFullPath(jsonPath));
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         File.WriteAllText(jsonPath, JsonSerializer.Serialize(data, options));
         return data.Items.Count;
