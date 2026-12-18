@@ -9,6 +9,7 @@ using LupasReader.Models;
 using LupasReader.Services;
 using LupasReader.Services.Sources;
 using LupasReader.ViewModels;
+using LupasReader.Controls;
 
 namespace LupasReader.Views;
 
@@ -935,6 +936,17 @@ public partial class MainWindow : Window
                 {
                     this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonBy(e.Key == Key.Down ? 180.0 : -180.0);
                     e.Handled = true;
+                }
+                else if (reader is not null)
+                {
+                    // Modo comic (no webtoon): pan vertical con flechas, sin cambiar de página
+                    var canvas = this.FindDescendantOfType<ComicCanvasControl>();
+                    if (canvas is not null)
+                    {
+                        double step = e.Key == Key.Down ? -30.0 : 30.0;
+                        canvas.NudgePan(0, step);
+                        e.Handled = true;
+                    }
                 }
                 break;
 

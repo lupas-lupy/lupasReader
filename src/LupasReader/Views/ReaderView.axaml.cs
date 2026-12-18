@@ -818,6 +818,29 @@ public partial class ReaderView : UserControl
             await _vm.ProcessOcrCropAsync(crop);
     }
 
+    private void OcrOverlay_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (_vm is null) return;
+
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            // Mantener Ctrl+ruedecilla activo para zoom durante la selección OCR.
+            // El overlay captura el puntero, por lo que reenviamos el zoom al canvas.
+            double oldZoom = _vm.ZoomFactor;
+            double factor = e.Delta.Y > 0 ? 1.1 : 0.9;
+            double nextZoom = Math.Clamp(oldZoom * factor, 0.25, 4.0);
+            if (Math.Abs(nextZoom - oldZoom) > 0.001 &&
+                CanvasControl.Bounds.Width > 0 && CanvasControl.Bounds.Height > 0)
+            {
+                var pos = e.GetPosition(CanvasControl);
+                CanvasControl.ZoomAtPoint(pos, oldZoom, nextZoom);
+                _vm.ZoomFactor = nextZoom;
+                _vm.ShowHud(_vm.Loc.Translate("hud.zoom", ("pct", Math.Round(nextZoom * 100))));
+            }
+            e.Handled = true;
+            return;
+        }
+    }
     private void UpdateOcrSelectionRect(Point a, Point b)
     {
         var r = MakeNormalizedRect(a, b);

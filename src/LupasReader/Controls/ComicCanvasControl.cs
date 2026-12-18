@@ -679,6 +679,34 @@ public sealed class ComicCanvasControl : Control
             return;
         }
 
+        // Si la página es más alta que la ventana, hacer pan vertical primero.
+        // Solo al llegar al límite superior/inferior se cambia de página.
+        var (_, _, contentH) = ComputeLayout(Bounds.Size);
+        if (contentH > Bounds.Height)
+        {
+            double maxPanY = Math.Max(0, (contentH - Bounds.Height) / 2.0);
+            double panStep = deltaY * 25.0;
+            double oldPanY = _panY;
+
+            _panY += panStep;
+            ClampPan();
+            InvalidateVisual();
+
+            // Llegó al tope (arriba) intentando ir más arriba -> página anterior
+            if (deltaY > 0 && oldPanY < maxPanY && _panY >= maxPanY - 0.5)
+            {
+                PageTurnRequested?.Invoke(-1);
+            }
+            // Llegó al fondo (abajo) intentando ir más abajo -> página siguiente
+            else if (deltaY < 0 && oldPanY > -maxPanY && _panY <= -maxPanY + 0.5)
+            {
+                PageTurnRequested?.Invoke(1);
+            }
+
+            e.Handled = true;
+            return;
+        }
+
         PageTurnRequested?.Invoke(deltaY < 0 ? 1 : -1);
         e.Handled = true;
     }

@@ -362,7 +362,8 @@
                Cursor="Cross"
                PointerPressed="OcrOverlay_PointerPressed"
                PointerMoved="OcrOverlay_PointerMoved"
-               PointerReleased="OcrOverlay_PointerReleased">
+                PointerReleased="OcrOverlay_PointerReleased"
+               PointerWheelChanged="OcrOverlay_PointerWheelChanged">
           <Canvas IsHitTestVisible="False">
             <Border x:Name="OcrSelectionRect"
                     IsVisible="False"
