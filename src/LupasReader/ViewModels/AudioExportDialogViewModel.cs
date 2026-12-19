@@ -20,25 +20,40 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
     private readonly EpubBook _book;
     private readonly ITtsService _tts;
     private readonly LocalizationService _loc;
-    private readonly string? _voiceId;
-    private readonly string _voiceDisplayName;
-    private readonly int _rate;
-    private readonly int _volume;
-    private readonly int _pitch;
-    private readonly int _paragraphPauseMs;
+    private string? _voiceId;
+    private string _voiceDisplayName;
+    private int _rate;
+    private int _volume;
+    private int _pitch;
+    private int _paragraphPauseMs;
     private readonly int _currentChapterIndex;
+    private readonly string _bookTitle;
 
     private CancellationTokenSource? _cts;
+    private Func<Task>? _openVoiceSettingsAsync;
 
     public LocalizationService Loc => _loc;
     public bool IsWholeBook { get; }
     public string WindowTitle => IsWholeBook ? _loc["epub.audioExportBook"] : _loc["epub.audioExportChapter"];
-    public string SummaryText { get; }
+    [ObservableProperty] private string _summaryText = "";
+
+    public bool HasVoiceSettings => _openVoiceSettingsAsync is not null;
+
+    public Func<Task>? OpenVoiceSettingsAsync
+    {
+        get => _openVoiceSettingsAsync;
+        set
+        {
+            if (_openVoiceSettingsAsync == value) return;
+            _openVoiceSettingsAsync = value;
+            OnPropertyChanged(nameof(HasVoiceSettings));
+        }
+    }
 
     public ObservableCollection<AudioChapterOption> Chapters { get; } = [];
     public ObservableCollection<AudioQualityOption> QualityOptions { get; } = [];
 
-    [ObservableProperty] private int _formatIndex; // 0 = MP3, 1 = WAV
+    [ObservableProperty] private int _formatIndex; // 0 = MP3, 1 = M4B (Audiobook), 2 = WAV
     [ObservableProperty] private int _qualityIndex;
     [ObservableProperty] private string _outputPath = "";
     [ObservableProperty] private int _fromChapterIndex;
@@ -61,10 +76,15 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
     [ObservableProperty] private bool _hasError;
 
     public bool IsMp3Selected => FormatIndex == 0;
-    public bool IsFileTargetMode => !IsWholeBook || MergeIntoSingleFile;
-    public bool ShowDualProgress => IsWholeBook && !MergeIntoSingleFile;
+    public bool IsM4bSelected => FormatIndex == 1;
+    public bool IsWavSelected => FormatIndex == 2;
+    public bool ShowMetadataAndCoverOption => IsMp3Selected || IsM4bSelected;
+    public bool ShowMergeCheckbox => IsWholeBook && !IsM4bSelected;
+    public bool ShowSkipExistingCheckbox => IsWholeBook && !IsM4bSelected && !MergeIntoSingleFile;
+    public bool IsFileTargetMode => !IsWholeBook || MergeIntoSingleFile || IsM4bSelected;
+    public bool ShowDualProgress => IsWholeBook && !IsFileTargetMode;
     public bool ShowSingleProgressOnly => !ShowDualProgress;
-    public bool NeedsFfmpeg => !IsFfmpegAvailable && (IsMp3Selected || (IsWholeBook && MergeIntoSingleFile));
+    public bool NeedsFfmpeg => !IsFfmpegAvailable && (IsMp3Selected || IsM4bSelected || (IsWholeBook && MergeIntoSingleFile));
     public bool CanStartExport => !IsExporting && !IsDownloadingFfmpeg && !NeedsFfmpeg && !string.IsNullOrWhiteSpace(OutputPath);
     public bool CanClickPrimaryButton => !IsExporting && !IsDownloadingFfmpeg && (IsCompleted || CanStartExport);
     public string PrimaryButtonText => IsCompleted ? _loc["common.close"] : _loc["epub.audioExportStart"];
@@ -100,7 +120,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         _paragraphPauseMs = paragraphPauseMs;
 
         IsFfmpegAvailable = !string.IsNullOrEmpty(FfmpegHelper.FindFfmpegPath());
-        _formatIndex = IsFfmpegAvailable ? 0 : 1;
+        _formatIndex = IsFfmpegAvailable ? 0 : 2;
 
         for (int i = 0; i < book.Chapters.Count; i++)
         {
@@ -113,30 +133,72 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         _fromChapterIndex = 0;
         _toChapterIndex = Math.Max(0, Chapters.Count - 1);
 
-        string bookTitle = string.IsNullOrWhiteSpace(book.Title) ? Path.GetFileNameWithoutExtension(book.FilePath) : book.Title;
-        if (isWholeBook)
+        _bookTitle = string.IsNullOrWhiteSpace(book.Title) ? Path.GetFileNameWithoutExtension(book.FilePath) : book.Title;
+        RebuildSummaryText();
+
+        RebuildQualityOptions();
+        OutputPath = BuildDefaultOutputPath();
+    }
+
+    private void RebuildSummaryText()
+    {
+        if (IsWholeBook)
         {
-            SummaryText = string.Format(_loc["epub.audioSummaryBook"], bookTitle, book.Chapters.Count, _voiceDisplayName);
+            SummaryText = string.Format(_loc["epub.audioSummaryBook"], _bookTitle, _book.Chapters.Count, _voiceDisplayName);
         }
         else
         {
             string chTitle = Chapters.Count > 0 ? Chapters[_currentChapterIndex].DisplayName : "1";
-            SummaryText = string.Format(_loc["epub.audioSummaryChapter"], bookTitle, chTitle, _voiceDisplayName);
+            SummaryText = string.Format(_loc["epub.audioSummaryChapter"], _bookTitle, chTitle, _voiceDisplayName);
         }
+    }
 
-        RebuildQualityOptions();
-        OutputPath = BuildDefaultOutputPath();
+    public void UpdateVoiceSettings(
+        string? voiceId,
+        string voiceDisplayName,
+        int rate,
+        int volume,
+        int pitch,
+        int paragraphPauseMs)
+    {
+        _voiceId = voiceId;
+        _voiceDisplayName = string.IsNullOrWhiteSpace(voiceDisplayName) ? "Default" : voiceDisplayName;
+        _rate = rate;
+        _volume = volume;
+        _pitch = pitch;
+        _paragraphPauseMs = paragraphPauseMs;
+        ResetCompleted();
+        RebuildSummaryText();
+    }
+
+    [RelayCommand]
+    private async Task OpenVoiceSettings()
+    {
+        if (IsExporting || _openVoiceSettingsAsync is null) return;
+        await _openVoiceSettingsAsync();
     }
 
     partial void OnFormatIndexChanged(int value)
     {
         ResetCompleted();
         OnPropertyChanged(nameof(IsMp3Selected));
+        OnPropertyChanged(nameof(IsM4bSelected));
+        OnPropertyChanged(nameof(IsWavSelected));
+        OnPropertyChanged(nameof(ShowMetadataAndCoverOption));
+        OnPropertyChanged(nameof(ShowMergeCheckbox));
+        OnPropertyChanged(nameof(ShowSkipExistingCheckbox));
+        OnPropertyChanged(nameof(IsFileTargetMode));
+        OnPropertyChanged(nameof(ShowDualProgress));
+        OnPropertyChanged(nameof(ShowSingleProgressOnly));
+        OnPropertyChanged(nameof(TargetPathLabel));
         OnPropertyChanged(nameof(NeedsFfmpeg));
         OnPropertyChanged(nameof(CanStartExport));
         OnPropertyChanged(nameof(CanClickPrimaryButton));
         RebuildQualityOptions();
-        UpdateOutputExtension();
+        if (IsWholeBook && !MergeIntoSingleFile && (value == 1 || Directory.Exists(OutputPath) || !Path.HasExtension(OutputPath)))
+            OutputPath = BuildDefaultOutputPath();
+        else
+            UpdateOutputExtension();
     }
 
     partial void OnQualityIndexChanged(int value) => ResetCompleted();
@@ -149,6 +211,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
     {
         ResetCompleted();
         OnPropertyChanged(nameof(IsFileTargetMode));
+        OnPropertyChanged(nameof(ShowSkipExistingCheckbox));
         OnPropertyChanged(nameof(ShowDualProgress));
         OnPropertyChanged(nameof(ShowSingleProgressOnly));
         OnPropertyChanged(nameof(NeedsFfmpeg));
@@ -209,6 +272,15 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
             QualityOptions.Add(new AudioQualityOption(320, "320 kbps"));
             QualityIndex = 1; // 128 kbps
         }
+        else if (IsM4bSelected)
+        {
+            QualityOptions.Add(new AudioQualityOption(48, "48 kbps (AAC)"));
+            QualityOptions.Add(new AudioQualityOption(64, "64 kbps (AAC)"));
+            QualityOptions.Add(new AudioQualityOption(96, "96 kbps (AAC)"));
+            QualityOptions.Add(new AudioQualityOption(128, "128 kbps (AAC)"));
+            QualityOptions.Add(new AudioQualityOption(192, "192 kbps (AAC)"));
+            QualityIndex = 1; // 64 kbps
+        }
         else
         {
             QualityOptions.Add(new AudioQualityOption(0, _loc["epub.audioWavNative"]));
@@ -225,7 +297,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
             ?? Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
         string safeBook = AudioExportService.SanitizeFileName(
             string.IsNullOrWhiteSpace(_book.Title) ? Path.GetFileNameWithoutExtension(_book.FilePath) : _book.Title);
-        string ext = IsMp3Selected ? ".mp3" : ".wav";
+        string ext = IsMp3Selected ? ".mp3" : IsM4bSelected ? ".m4b" : ".wav";
 
         if (!IsWholeBook)
         {
@@ -236,7 +308,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
             return Path.Combine(baseDir, $"{safeBook} - {safeCh}{ext}");
         }
 
-        if (MergeIntoSingleFile)
+        if (MergeIntoSingleFile || IsM4bSelected)
             return Path.Combine(baseDir, $"{safeBook}{ext}");
 
         return Path.Combine(baseDir, $"{safeBook} (Audio)");
@@ -245,7 +317,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
     private void UpdateOutputExtension()
     {
         if (!IsFileTargetMode || string.IsNullOrWhiteSpace(OutputPath)) return;
-        string targetExt = IsMp3Selected ? ".mp3" : ".wav";
+        string targetExt = IsMp3Selected ? ".mp3" : IsM4bSelected ? ".m4b" : ".wav";
         try
         {
             OutputPath = Path.ChangeExtension(OutputPath, targetExt);
@@ -257,7 +329,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
     private async Task BrowseAsync()
     {
         if (BrowsePathAsync is null) return;
-        string ext = IsMp3Selected ? "mp3" : "wav";
+        string ext = IsMp3Selected ? "mp3" : IsM4bSelected ? "m4b" : "wav";
         string? picked = await BrowsePathAsync(IsFileTargetMode, OutputPath, ext);
         if (!string.IsNullOrWhiteSpace(picked))
             OutputPath = picked;
@@ -321,18 +393,27 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
             indices.Add(_currentChapterIndex);
         }
 
-        var format = IsMp3Selected ? AudioExportFormat.Mp3 : AudioExportFormat.Wav;
+        var format = IsMp3Selected
+            ? AudioExportFormat.Mp3
+            : IsM4bSelected
+                ? AudioExportFormat.M4b
+                : AudioExportFormat.Wav;
         int qVal = QualityIndex >= 0 && QualityIndex < QualityOptions.Count ? QualityOptions[QualityIndex].Value : 0;
+        bool effectiveMerge = MergeIntoSingleFile || IsM4bSelected;
 
         var options = new AudioExportOptions(
             IsWholeBook: IsWholeBook,
             ChapterIndices: indices,
             Format: format,
-            Mp3BitrateKbps: format == AudioExportFormat.Mp3 ? (qVal > 0 ? qVal : 128) : 128,
+            Mp3BitrateKbps: format == AudioExportFormat.Mp3
+                ? (qVal > 0 ? qVal : 128)
+                : format == AudioExportFormat.M4b
+                    ? (qVal > 0 ? qVal : 64)
+                    : 128,
             WavSampleRate: format == AudioExportFormat.Wav ? qVal : 0,
             OutputPath: OutputPath.Trim(),
-            MergeIntoSingleFile: MergeIntoSingleFile,
-            SkipExisting: IsWholeBook && !MergeIntoSingleFile && SkipExisting,
+            MergeIntoSingleFile: effectiveMerge,
+            SkipExisting: IsWholeBook && !effectiveMerge && SkipExisting,
             EmbedMetadataAndCover: EmbedMetadataAndCover,
             VoiceId: _voiceId,
             Rate: _rate,

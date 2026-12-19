@@ -36,11 +36,13 @@ public sealed partial class EpubBook : IDisposable
     private readonly Dictionary<string, ZipArchiveEntry>? _entryMap;
     private readonly IReadOnlyList<IReadOnlyList<EpubContentBlock>>? _prebuiltChapterBlocks;
     private readonly Func<string, byte[]?>? _resourceResolver;
+    private readonly Dictionary<string, string> _cssTextCache = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
     public string FilePath { get; }
     public string Title { get; }
     public ComicMetadata Metadata { get; }
+    public string? Language { get; }
     public byte[]? CoverBytes { get; }
     public IReadOnlyList<EpubChapterInfo> Chapters { get; }
     public IReadOnlyList<EpubTocItem> Toc { get; }
@@ -59,13 +61,15 @@ public sealed partial class EpubBook : IDisposable
         bool isComicLike,
         IReadOnlyList<string> comicImageEntries,
         IReadOnlyList<IReadOnlyList<EpubContentBlock>>? prebuiltChapterBlocks = null,
-        Func<string, byte[]?>? resourceResolver = null)
+        Func<string, byte[]?>? resourceResolver = null,
+        string? language = null)
     {
         _archive = archive;
         _entryMap = entryMap;
         FilePath = filePath;
         Title = title;
         Metadata = metadata;
+        Language = language;
         CoverBytes = coverBytes;
         Chapters = chapters;
         Toc = toc;
@@ -256,6 +260,10 @@ public sealed partial class EpubBook : IDisposable
                 ? metadata.Title!
                 : Path.GetFileNameWithoutExtension(filePath);
 
+            string? bookLang = metadataEl?.Elements()
+                .FirstOrDefault(e => string.Equals(e.Name.LocalName, "language", StringComparison.OrdinalIgnoreCase))?
+                .Value.Trim();
+
             return new EpubBook(
                 archive,
                 entryMap,
@@ -266,7 +274,8 @@ public sealed partial class EpubBook : IDisposable
                 chapters,
                 toc,
                 isComicLike,
-                comicImages);
+                comicImages,
+                language: bookLang);
         }
         catch
         {
@@ -281,8 +290,62 @@ public sealed partial class EpubBook : IDisposable
             return [];
         if (_prebuiltChapterBlocks is not null)
             return chapterIndex < _prebuiltChapterBlocks.Count ? _prebuiltChapterBlocks[chapterIndex] : [];
-        return EpubHtmlParser.Parse(ReadChapterHtml(chapterIndex), Chapters[chapterIndex].Href);
+
+        string href = Chapters[chapterIndex].Href;
+        string html = ReadChapterHtml(chapterIndex);
+        EpubStylesheet? stylesheet = BuildChapterStylesheet(html, href);
+        return EpubHtmlParser.Parse(html, href, stylesheet);
     }
+
+    private EpubStylesheet? BuildChapterStylesheet(string html, string chapterHref)
+    {
+        if (string.IsNullOrWhiteSpace(html)) return null;
+        EpubStylesheet? sheet = null;
+        foreach (Match m in StylesheetLinkRegex().Matches(html))
+        {
+            string tag = m.Value;
+            if (!tag.Contains("stylesheet", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var hrefMatch = HrefAttrRegex().Match(tag);
+            if (!hrefMatch.Success) continue;
+            string rawHref = WebUtility.HtmlDecode(hrefMatch.Groups[1].Value.Trim());
+            if (string.IsNullOrEmpty(rawHref)) continue;
+
+            string resolved = ResolveRelativePath(chapterHref, rawHref);
+            string css = ReadCachedCss(resolved);
+            if (string.IsNullOrWhiteSpace(css)) continue;
+
+            sheet ??= new EpubStylesheet();
+            sheet.MergeFrom(css);
+        }
+        return sheet;
+    }
+
+    private string ReadCachedCss(string resolvedPath)
+    {
+        lock (_cssTextCache)
+        {
+            if (_cssTextCache.TryGetValue(resolvedPath, out var cached))
+                return cached;
+        }
+
+        string css = "";
+        var bytes = ReadResourceBytes(resolvedPath);
+        if (bytes is { Length: > 0 })
+            css = Encoding.UTF8.GetString(bytes);
+
+        lock (_cssTextCache)
+        {
+            _cssTextCache[resolvedPath] = css;
+        }
+        return css;
+    }
+
+    [GeneratedRegex(@"<link\b[^>]*>", RegexOptions.IgnoreCase)]
+    private static partial Regex StylesheetLinkRegex();
+
+    [GeneratedRegex(@"href\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase)]
+    private static partial Regex HrefAttrRegex();
 
     public byte[]? GetOrRenderCoverBytes()
     {
@@ -299,6 +362,57 @@ public sealed partial class EpubBook : IDisposable
             return "";
         var bytes = ReadResourceBytes(Chapters[chapterIndex].Href);
         return bytes is null ? "" : Encoding.UTF8.GetString(bytes);
+    }
+
+    public int FindChapterIndexByHref(string resolvedHref)
+    {
+        if (string.IsNullOrWhiteSpace(resolvedHref)) return -1;
+        string pathOnly = resolvedHref.Split('#')[0].Replace('\\', '/');
+        for (int i = 0; i < Chapters.Count; i++)
+        {
+            if (string.Equals(Chapters[i].Href.Replace('\\', '/'), pathOnly, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+        // Fallback: filename match if relative path normalization differed
+        string fileName = Path.GetFileName(pathOnly);
+        if (!string.IsNullOrEmpty(fileName))
+        {
+            for (int i = 0; i < Chapters.Count; i++)
+            {
+                if (string.Equals(Path.GetFileName(Chapters[i].Href), fileName, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+        }
+        return -1;
+    }
+
+    public (int ChapterIndex, string? Fragment, string? FootnoteText, bool IsFootnoteTarget) ResolveInternalLink(
+        int currentChapterIndex,
+        string linkHref)
+    {
+        if (string.IsNullOrWhiteSpace(linkHref) || EpubHtmlParser.IsExternalUrl(linkHref))
+            return (-1, null, null, false);
+
+        int hashIdx = linkHref.IndexOf('#');
+        string filePart = hashIdx >= 0 ? linkHref[..hashIdx] : linkHref;
+        string? fragment = hashIdx >= 0 && hashIdx + 1 < linkHref.Length
+            ? linkHref[(hashIdx + 1)..]
+            : null;
+
+        int targetChapter = string.IsNullOrWhiteSpace(filePart)
+            ? currentChapterIndex
+            : FindChapterIndexByHref(filePart);
+
+        if (targetChapter < 0 || targetChapter >= Chapters.Count)
+            return (-1, fragment, null, false);
+
+        if (string.IsNullOrWhiteSpace(fragment))
+            return (targetChapter, null, null, false);
+
+        string html = ReadChapterHtml(targetChapter);
+        var (text, isExplicit) = EpubHtmlParser.ExtractFootnoteText(html, fragment);
+        bool isFootnoteTarget = isExplicit || (!string.IsNullOrWhiteSpace(text) && text.Length <= 2500);
+        return (targetChapter, fragment, text, isFootnoteTarget);
     }
 
     public byte[]? ReadResourceBytes(string normalizedPath)

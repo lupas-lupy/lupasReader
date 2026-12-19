@@ -555,63 +555,79 @@ public partial class MainWindow : Window
     private void NewTabFlyout_Opening(object? sender, EventArgs e)
         => _ = _vm?.RefreshClipboardImageStateAsync();
 
-    protected override void OnKeyDown(KeyEventArgs e)    {
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
         base.OnKeyDown(e);
         if (e.Handled) return;
 
-        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        // Captura de atajo en el diálogo de ayuda (intercepta cualquier tecla antes de ejecutar comandos)
+        if (_vm.HelpVm.IsOpen && _vm.HelpVm.IsCapturingShortcut)
+        {
+            _vm.HelpVm.HandleCapturedKey(e);
+            e.Handled = true;
+            return;
+        }
+        if (_vm.HelpVm.IsOpen && _vm.HelpVm.HasConflict)
+        {
+            if (e.Key == Key.Escape)
+                _vm.HelpVm.CancelConflictCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
+        var sc = _vm.Shortcuts;
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
 
-        if (ctrl && e.Key == Key.O)
+        if (sc.Matches(ShortcutAction.OpenFile, e))
         {
             _ = _vm.OpenFileDialogAsync();
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.T)
+        if (sc.Matches(ShortcutAction.NewTab, e))
         {
             _vm.NewTab();
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.W)
+        if (sc.Matches(ShortcutAction.CloseTab, e))
         {
             _vm.CloseTab(_vm.ActiveTab);
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.Tab)
+        if (sc.Matches(ShortcutAction.SwitchTab, e, allowExtraShift: true))
         {
             _vm.SwitchRelativeTab(shift ? -1 : 1);
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.Right)
+        if (sc.Matches(ShortcutAction.NextComic, e))
         {
             _ = _vm.OpenAdjacentComicAsync(1);
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.Left)
+        if (sc.Matches(ShortcutAction.PrevComic, e))
         {
             _ = _vm.OpenAdjacentComicAsync(-1);
             e.Handled = true;
             return;
         }
-        if (ctrl && (e.Key == Key.C || e.Key == Key.Insert) && _vm.IsEpubActive)
+        if (sc.Matches(ShortcutAction.CopyEbookText, e) && _vm.IsEpubActive)
         {
             if (GetActiveEpubReaderView() is { } ev)
                 _ = ev.TryCopySelectedTextAsync();
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.F && _vm.IsEpubActive && _vm.ActiveTab?.EpubReader is { } epubSearch)
+        if (sc.Matches(ShortcutAction.SearchEbook, e) && _vm.IsEpubActive && _vm.ActiveTab?.EpubReader is { } epubSearch)
         {
             epubSearch.OpenSearchCommand.Execute(null);
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == Key.D)
+        if (sc.Matches(ShortcutAction.ToggleBookmark, e))
         {
             if (_vm.IsEpubActive && _vm.ActiveTab?.EpubReader is { } epubBm)
             {
@@ -626,10 +642,13 @@ public partial class MainWindow : Window
                 return;
             }
         }
-        if (ctrl && !_vm.IsAnyReaderActive && !_vm.SettingsVm.IsOpen && !_vm.HelpVm.IsOpen &&
-            e.Key is Key.OemPlus or Key.Add or Key.OemMinus or Key.Subtract)
+        if (!_vm.IsAnyReaderActive && !_vm.SettingsVm.IsOpen && !_vm.HelpVm.IsOpen &&
+            (sc.Matches(ShortcutAction.CardScaleUp, e) || sc.Matches(ShortcutAction.CardScaleDown, e)))
         {
-            _vm.Library.StepCardScale(e.Key is Key.OemPlus or Key.Add ? 1 : -1);
+            if (_vm.IsExplorerActive)
+                _vm.Explorer.StepCardScale(sc.Matches(ShortcutAction.CardScaleUp, e) ? 1 : -1);
+            else
+                _vm.Library.StepCardScale(sc.Matches(ShortcutAction.CardScaleUp, e) ? 1 : -1);
             e.Handled = true;
             return;
         }
@@ -843,39 +862,38 @@ public partial class MainWindow : Window
         var reader = _vm.ActiveTab?.Reader;
         var epub = _vm.ActiveTab?.EpubReader;
 
-        switch (e.Key)
+        if (sc.Matches(ShortcutAction.ToggleFullscreen, e))
         {
-            case Key.F11:
-                ToggleFullscreen();
-                e.Handled = true;
-                break;
-
-            case Key.F1:
-                if (_vm.HelpVm.IsOpen) _vm.HelpVm.Close();
-                else _vm.HelpVm.OpenTab(_vm.IsAnyReaderActive ? 0 : 4);
-                e.Handled = true;
-                break;
-
-            case Key.S when !_vm.IsExplorerActive || _vm.SettingsVm.IsOpen || _vm.HelpVm.IsOpen:
-                _vm.SettingsVm.Toggle();
-                e.Handled = true;
-                break;
-
-            case Key.L when !_vm.IsExplorerActive && !e.KeyModifiers.HasFlag(KeyModifiers.Control) && !e.KeyModifiers.HasFlag(KeyModifiers.Alt):
-                _vm.OpenExplorerTab();
-                e.Handled = true;
-                break;
-
-            case Key.F5 when _vm.IsExplorerActive:
-                _vm.Explorer.RefreshCommand.Execute(null);
-                e.Handled = true;
-                break;
+            ToggleFullscreen();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.ToggleHelp, e))
+        {
+            if (_vm.HelpVm.IsOpen) _vm.HelpVm.Close();
+            else _vm.HelpVm.OpenTab(_vm.IsAnyReaderActive ? 0 : 4);
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.ToggleSettings, e) &&
+                 (!_vm.IsExplorerActive || _vm.SettingsVm.IsOpen || _vm.HelpVm.IsOpen))
+        {
+            _vm.SettingsVm.Toggle();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.OpenExplorer, e) && !_vm.IsExplorerActive)
+        {
+            _vm.OpenExplorerTab();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.ExplorerRefresh, e) && _vm.IsExplorerActive)
+        {
+            _vm.Explorer.RefreshCommand.Execute(null);
+            e.Handled = true;
         }
 
         if (!e.Handled && _vm.IsExplorerActive &&
             !_vm.SettingsVm.IsOpen && !_vm.HelpVm.IsOpen &&
             this.FindDescendantOfType<ExplorerView>() is { } explorerView &&
-            explorerView.HandleExplorerKeyDown(e))
+            explorerView.HandleExplorerKeyDown(e, sc))
         {
             return;
         }
@@ -891,294 +909,254 @@ public partial class MainWindow : Window
 
         if (e.Handled) return;
 
-        switch (e.Key)
+        if (e.Key == Key.Escape)
         {
+            if (this.FindDescendantOfType<ReaderView>() is { } rv && rv.TryCancelProgressScrub())
+            {
+            }
+            else if (reader is not null && reader.IsOcrSelectionActive)
+            {
+                reader.CancelOcrSelection();
+            }
+            else if (reader is not null && reader.MagnifierActive)
+            {
+                reader.MagnifierActive = false;
+            }
+            else if (_vm.HelpVm.IsOpen) _vm.HelpVm.Close();
+            else if (_vm.SettingsVm.IsOpen) _vm.SettingsVm.Close();
+            else if (reader is not null && reader.IsMetadataOpen) reader.CloseMetadata();
+            else if (reader is not null && reader.IsGuidedViewOptionsOpen) reader.IsGuidedViewOptionsOpen = false;
+            else if (reader is not null && reader.IsEffectsOpen) reader.CloseEffects();
+            else if (reader is not null && reader.ThumbsVisible) reader.ToggleThumbs();
+            else if (epub is not null && epub.IsFootnotePopupOpen) epub.CloseFootnotePopup();
+            else if (epub is not null && epub.IsSearchOpen) epub.CloseSearch();
+            else if (epub is not null && epub.IsTtsSettingsOpen) epub.IsTtsSettingsOpen = false;
+            else if (epub is not null && epub.IsOptionsOpen) epub.IsOptionsOpen = false;
+            else if (_vm.IsFullscreen) ToggleFullscreen();
+            else if (_vm.IsReaderActive) _vm.ReturnActiveTabToLibrary();
+            e.Handled = true;
+            return;
+        }
 
-            case Key.Escape:
-                if (this.FindDescendantOfType<ReaderView>() is { } rv && rv.TryCancelProgressScrub())
-                {
-                }
-                else if (reader is not null && reader.IsOcrSelectionActive)
-                {
-                    reader.CancelOcrSelection();
-                }
-                else if (reader is not null && reader.MagnifierActive)
-                {
-                    reader.MagnifierActive = false;
-                }
-                else if (_vm.HelpVm.IsOpen) _vm.HelpVm.Close();
-                else if (_vm.SettingsVm.IsOpen) _vm.SettingsVm.Close();
-                else if (reader is not null && reader.IsMetadataOpen) reader.CloseMetadata();
-                else if (reader is not null && reader.IsGuidedViewOptionsOpen) reader.IsGuidedViewOptionsOpen = false;
-                else if (reader is not null && reader.IsEffectsOpen) reader.CloseEffects();
-                else if (reader is not null && reader.ThumbsVisible) reader.ToggleThumbs();
-                else if (epub is not null && epub.IsSearchOpen) epub.CloseSearch();
-                else if (epub is not null && epub.IsTtsSettingsOpen) epub.IsTtsSettingsOpen = false;
-                else if (epub is not null && epub.IsOptionsOpen) epub.IsOptionsOpen = false;
-                else if (_vm.IsFullscreen) ToggleFullscreen();
-                else if (_vm.IsReaderActive) _vm.ReturnActiveTabToLibrary();
+        // Atajos con modificadores primero para evitar que coincidan con teclas simples
+        if (sc.Matches(ShortcutAction.SelectAll, e) && _vm.IsExplorerActive)
+        {
+            _vm.Explorer.SelectAllFiles();
+            e.Handled = true;
+            return;
+        }
+        if (sc.Matches(ShortcutAction.ExplorerUp, e) && _vm.IsExplorerActive)
+        {
+            _vm.Explorer.GoUpCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (sc.Matches(ShortcutAction.ExplorerForward, e) && _vm.IsExplorerActive)
+        {
+            _vm.Explorer.GoForwardCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (sc.Matches(ShortcutAction.ExplorerBack, e) && _vm.IsExplorerActive)
+        {
+            _vm.Explorer.GoBackCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Left && e.KeyModifiers == KeyModifiers.Alt && _vm.IsEpubActive && epub is { CanJumpBack: true })
+        {
+            epub.JumpBackCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (sc.Matches(ShortcutAction.RotatePage, e) && reader is not null)
+        {
+            reader.RotatePage90();
+            e.Handled = true;
+            return;
+        }
+
+        // Resto de atajos configurables
+        if (sc.Matches(ShortcutAction.ToggleBars, e) && _vm.IsAnyReaderActive && !_vm.IsFullscreen)
+        {
+            if (reader is not null) reader.ToggleBarsVisibility();
+            else if (epub is not null) epub.ToggleBarsVisibility();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.ScrollDown, e) || sc.Matches(ShortcutAction.ScrollUp, e))
+        {
+            bool isDown = sc.Matches(ShortcutAction.ScrollDown, e);
+            if (reader is { IsWebtoonMode: true })
+            {
+                this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonBy(isDown ? 180.0 : -180.0);
                 e.Handled = true;
-                break;
-
-            case Key.H when _vm.IsAnyReaderActive && !_vm.IsFullscreen:
-                if (reader is not null)
+            }
+            else if (reader is not null)
+            {
+                var canvas = this.FindDescendantOfType<ComicCanvasControl>();
+                if (canvas is not null)
                 {
-                    reader.ToggleBarsVisibility();
+                    canvas.NudgePan(0, isDown ? -30.0 : 30.0);
+                    e.Handled = true;
                 }
-                else if (epub is not null)
-                {
-                    epub.ToggleBarsVisibility();
-                }
+            }
+        }
+        else if (e.Key == Key.PageDown && reader is { IsWebtoonMode: true })
+        {
+            this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonByFraction(1);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.PageUp && reader is { IsWebtoonMode: true })
+        {
+            this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonByFraction(-1);
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.NextPage, e))
+        {
+            if (reader is { IsWebtoonMode: true } && e.Key == Key.PageDown)
+            {
+                this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonByFraction(1);
                 e.Handled = true;
-                break;
-
-            case Key.Down:
-            case Key.Up:
-                if (_vm.IsExplorerActive && e.KeyModifiers.HasFlag(KeyModifiers.Alt))
-                {
-                    _vm.Explorer.GoUpCommand.Execute(null);
-                    e.Handled = true;
-                }
-                else if (reader is { IsWebtoonMode: true })
-                {
-                    this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonBy(e.Key == Key.Down ? 180.0 : -180.0);
-                    e.Handled = true;
-                }
-                else if (reader is not null)
-                {
-                    // Modo comic (no webtoon): pan vertical con flechas, sin cambiar de página
-                    var canvas = this.FindDescendantOfType<ComicCanvasControl>();
-                    if (canvas is not null)
-                    {
-                        double step = e.Key == Key.Down ? -30.0 : 30.0;
-                        canvas.NudgePan(0, step);
-                        e.Handled = true;
-                    }
-                }
-                break;
-
-            case Key.PageDown:
-                if (reader is { IsWebtoonMode: true })
-                {
-                    this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonByFraction(1);
-                    e.Handled = true;
-                }
-                else if (reader is not null)
-                {
-                    if (reader.MangaMode) reader.PrevPage();
-                    else reader.NextPage();
-                    e.Handled = true;
-                }
-                else if (epub is not null)
-                {
-                    epub.NextStep();
-                    e.Handled = true;
-                }
-                break;
-
-            case Key.PageUp:
-                if (reader is { IsWebtoonMode: true })
-                {
-                    this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonByFraction(-1);
-                    e.Handled = true;
-                }
-                else if (reader is not null)
-                {
-                    if (reader.MangaMode) reader.NextPage();
-                    else reader.PrevPage();
-                    e.Handled = true;
-                }
-                else if (epub is not null)
-                {
-                    epub.PrevStep();
-                    e.Handled = true;
-                }
-                break;
-
-            case Key.Right:
-            case Key.Space:
-                if (_vm.IsExplorerActive && e.Key == Key.Right && e.KeyModifiers.HasFlag(KeyModifiers.Alt))
-                {
-                    _vm.Explorer.GoForwardCommand.Execute(null);
-                    e.Handled = true;
-                }
-                else if (reader is not null)
-                {
-                    if (reader.MangaMode) reader.PrevPage();
-                    else reader.NextPage();
-                    e.Handled = true;
-                }
-                else if (epub is not null)
-                {
-                    epub.NextStep();
-                    e.Handled = true;
-                }
-                break;
-
-            case Key.Left:
-            case Key.Back:
-                if (_vm.IsExplorerActive && e.Key == Key.Left && e.KeyModifiers.HasFlag(KeyModifiers.Alt))
-                {
-                    _vm.Explorer.GoBackCommand.Execute(null);
-                    e.Handled = true;
-                }
-                else if (reader is not null)
-                {
-                    if (reader.MangaMode) reader.NextPage();
-                    else reader.PrevPage();
-                    e.Handled = true;
-                }
-                else if (epub is not null)
-                {
-                    epub.PrevStep();
-                    e.Handled = true;
-                }
-                break;
-
-            case Key.Home:
-                if (reader is { IsWebtoonMode: true })
-                {
-                    reader.FirstPage();
-                    this.FindDescendantOfType<ReaderView>()?.ScrollWebtoonToEdge(toEnd: false);
-                    e.Handled = true;
-                }
-                else if (reader is not null) { reader.FirstPage(); e.Handled = true; }
-                else if (epub is not null) { epub.FirstChapter(); e.Handled = true; }
-                break;
-
-            case Key.End:
-                if (reader is { IsWebtoonMode: true })
-                {
-                    reader.LastPage();
-                    this.FindDescendantOfType<ReaderView>()?.ScrollWebtoonToEdge(toEnd: true);
-                    e.Handled = true;
-                }
-                else if (reader is not null) { reader.LastPage(); e.Handled = true; }
-                else if (epub is not null) { epub.LastChapter(); e.Handled = true; }
-                break;
-
-            case Key.T:
-                if (_vm.IsExplorerActive) { _vm.Explorer.ToggleSidebarCommand.Execute(null); e.Handled = true; }
-                else if (reader is not null) { reader.ToggleThumbs(); e.Handled = true; }
-                else if (epub is not null) { epub.ToggleToc(); e.Handled = true; }
-                break;
-
-            case Key.M:
-                reader?.ToggleManga();
-                e.Handled = reader is not null;
-                break;
-
-            case Key.D:
-                reader?.CycleViewMode();
-                e.Handled = reader is not null;
-                break;
-
-            case Key.F:
-                reader?.CycleFitMode();
-                e.Handled = reader is not null;
-                break;
-
-            case Key.W:
-                if (reader is not null)
-                {
-                    reader.SetViewModeCommand.Execute("Webtoon");
-                    reader.ShowHud(_vm.Loc["hud.viewWebtoon"]);
-                    e.Handled = true;
-                }
-                break;
-
-            case Key.A:
-                if (_vm.IsExplorerActive && e.KeyModifiers.HasFlag(KeyModifiers.Control))
-                {
-                    _vm.Explorer.SelectAllFiles();
-                    e.Handled = true;
-                }
-                else
-                {
-                    reader?.ToggleAutoLevels();
-                    e.Handled = reader is not null;
-                }
-                break;
-
-            case Key.E:
-                if (reader is not null) { reader.ToggleEffects(); e.Handled = true; }
-                else if (epub is not null) { epub.ToggleOptions(); e.Handled = true; }
-                break;
-
-            case Key.J:
-                if (epub is not null) { epub.ToggleJustify(); e.Handled = true; }
-                break;
-
-            case Key.R:
-                if (reader is not null)
-                {
-                    if (e.KeyModifiers.HasFlag(KeyModifiers.Shift))
-                        reader.RotatePage90();
-                    else
-                        reader.Rotate90();
-                    e.Handled = true;
-                }
-                break;
-
-            case Key.I:
-                if (reader is not null)
-                {
-                    reader.ToggleMetadata();
-                    e.Handled = true;
-                }
-                break;
-
-            case Key.O:
-                if (reader is not null)
-                {
-                    reader.SetPreviewOriginal(true);
-                    e.Handled = true;
-                }
-                break;
-
-            case Key.OemPlus:
-            case Key.Add:
-                if (_vm.IsExplorerActive && e.KeyModifiers.HasFlag(KeyModifiers.Control)) { _vm.Explorer.StepCardScale(1); e.Handled = true; }
-                else if (reader is not null) { reader.ZoomIn(); e.Handled = true; }
-                else if (epub is not null) { epub.IncreaseFont(); e.Handled = true; }
-                break;
-
-            case Key.OemMinus:
-            case Key.Subtract:
-                if (_vm.IsExplorerActive && e.KeyModifiers.HasFlag(KeyModifiers.Control)) { _vm.Explorer.StepCardScale(-1); e.Handled = true; }
-                else if (reader is not null) { reader.ZoomOut(); e.Handled = true; }
-                else if (epub is not null) { epub.DecreaseFont(); e.Handled = true; }
-                break;
-
-            case Key.D0:
-            case Key.NumPad0:
-                reader?.ResetZoom();
-                e.Handled = reader is not null;
-                break;
-
-            case Key.Z:
-                if (reader is not null && !reader.MagnifierActive)
-                {
-                    reader.MagnifierActive = true;
-                    e.Handled = true;
-                }
-                break;
-
-            case Key.C when !e.KeyModifiers.HasFlag(KeyModifiers.Control) && !e.KeyModifiers.HasFlag(KeyModifiers.Alt):
-                if (reader is not null)
-                {
-                    reader.ToggleOcrSelection();
-                    e.Handled = true;
-                }
-                break;
-
-            case Key.G when !e.KeyModifiers.HasFlag(KeyModifiers.Control) && !e.KeyModifiers.HasFlag(KeyModifiers.Alt):
-                if (reader is not null)
-                {
-                    reader.ToggleGuidedView();
-                    e.Handled = true;
-                }
-                break;
+            }
+            else if (reader is not null)
+            {
+                if (reader.MangaMode) reader.PrevPage();
+                else reader.NextPage();
+                e.Handled = true;
+            }
+            else if (epub is not null)
+            {
+                epub.NextStep();
+                e.Handled = true;
+            }
+        }
+        else if (sc.Matches(ShortcutAction.PrevPage, e))
+        {
+            if (reader is { IsWebtoonMode: true } && e.Key == Key.PageUp)
+            {
+                this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonByFraction(-1);
+                e.Handled = true;
+            }
+            else if (reader is not null)
+            {
+                if (reader.MangaMode) reader.NextPage();
+                else reader.PrevPage();
+                e.Handled = true;
+            }
+            else if (epub is not null)
+            {
+                epub.PrevStep();
+                e.Handled = true;
+            }
+        }
+        else if (sc.Matches(ShortcutAction.FirstPage, e))
+        {
+            if (reader is { IsWebtoonMode: true })
+            {
+                reader.FirstPage();
+                this.FindDescendantOfType<ReaderView>()?.ScrollWebtoonToEdge(toEnd: false);
+                e.Handled = true;
+            }
+            else if (reader is not null) { reader.FirstPage(); e.Handled = true; }
+            else if (epub is not null) { epub.FirstChapter(); e.Handled = true; }
+        }
+        else if (sc.Matches(ShortcutAction.LastPage, e))
+        {
+            if (reader is { IsWebtoonMode: true })
+            {
+                reader.LastPage();
+                this.FindDescendantOfType<ReaderView>()?.ScrollWebtoonToEdge(toEnd: true);
+                e.Handled = true;
+            }
+            else if (reader is not null) { reader.LastPage(); e.Handled = true; }
+            else if (epub is not null) { epub.LastChapter(); e.Handled = true; }
+        }
+        else if (sc.Matches(ShortcutAction.ToggleThumbsOrToc, e))
+        {
+            if (_vm.IsExplorerActive) { _vm.Explorer.ToggleSidebarCommand.Execute(null); e.Handled = true; }
+            else if (reader is not null) { reader.ToggleThumbs(); e.Handled = true; }
+            else if (epub is not null) { epub.ToggleToc(); e.Handled = true; }
+        }
+        else if (sc.Matches(ShortcutAction.MangaMode, e) && reader is not null)
+        {
+            reader.ToggleManga();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.CycleViewMode, e) && reader is not null)
+        {
+            reader.CycleViewMode();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.CycleFitMode, e) && reader is not null)
+        {
+            reader.CycleFitMode();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.WebtoonMode, e) && reader is not null)
+        {
+            reader.SetViewModeCommand.Execute("Webtoon");
+            reader.ShowHud(_vm.Loc["hud.viewWebtoon"]);
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.ToggleAutoLevels, e) && reader is not null)
+        {
+            reader.ToggleAutoLevels();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.ToggleEffectsOrOptions, e))
+        {
+            if (reader is not null) { reader.ToggleEffects(); e.Handled = true; }
+            else if (epub is not null) { epub.ToggleOptions(); e.Handled = true; }
+        }
+        else if (sc.Matches(ShortcutAction.ToggleEbookJustify, e) && epub is not null)
+        {
+            epub.ToggleJustify();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.RotateComic, e) && reader is not null)
+        {
+            reader.Rotate90();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.ToggleMetadata, e) && reader is not null)
+        {
+            reader.ToggleMetadata();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.PreviewOriginal, e) && reader is not null)
+        {
+            reader.SetPreviewOriginal(true);
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.ZoomIn, e))
+        {
+            if (reader is not null) { reader.ZoomIn(); e.Handled = true; }
+            else if (epub is not null) { epub.IncreaseFont(); e.Handled = true; }
+        }
+        else if (sc.Matches(ShortcutAction.ZoomOut, e))
+        {
+            if (reader is not null) { reader.ZoomOut(); e.Handled = true; }
+            else if (epub is not null) { epub.DecreaseFont(); e.Handled = true; }
+        }
+        else if (sc.Matches(ShortcutAction.ZoomReset, e) && reader is not null)
+        {
+            reader.ResetZoom();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.Magnifier, e) && reader is not null && !reader.MagnifierActive)
+        {
+            reader.MagnifierActive = true;
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.ToggleOcr, e) && reader is not null)
+        {
+            reader.ToggleOcrSelection();
+            e.Handled = true;
+        }
+        else if (sc.Matches(ShortcutAction.ToggleGuidedView, e) && reader is not null)
+        {
+            reader.ToggleGuidedView();
+            e.Handled = true;
         }
     }
 
@@ -1266,9 +1244,9 @@ public partial class MainWindow : Window
         base.OnKeyUp(e);
         if (_vm.ActiveTab?.Reader is { } reader)
         {
-            if (e.Key == Key.Z)
+            if (_vm.Shortcuts.MatchesKey(ShortcutAction.Magnifier, e.Key))
                 reader.MagnifierActive = false;
-            else if (e.Key == Key.O)
+            else if (_vm.Shortcuts.MatchesKey(ShortcutAction.PreviewOriginal, e.Key))
                 reader.SetPreviewOriginal(false);
         }
     }

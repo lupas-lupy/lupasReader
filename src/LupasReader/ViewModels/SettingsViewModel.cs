@@ -175,6 +175,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private double _epubMarginLeft = 36;
     [ObservableProperty] private double _epubMarginRight = 36;
     [ObservableProperty] private bool _epubJustify;
+    [ObservableProperty] private double _epubParagraphSpacing = 6;
+    [ObservableProperty] private double _epubFirstLineIndent = 0;
+    [ObservableProperty] private bool _epubHyphenation = true;
+    [ObservableProperty] private bool _epubAvoidWidowsOrphans = true;
+    [ObservableProperty] private bool _epubRespectPublisherCss = false;
 
     [ObservableProperty] private string _databaseSizeText = "";
     [ObservableProperty] private string _databaseStatusMessage = "";
@@ -398,6 +403,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
         EpubMarginLeft = _settings.EpubMarginLeft;
         EpubMarginRight = _settings.EpubMarginRight;
         EpubJustify = _settings.EpubJustify;
+        EpubParagraphSpacing = Math.Clamp(_settings.EpubParagraphSpacing, 0, 24);
+        EpubFirstLineIndent = Math.Clamp(_settings.EpubFirstLineIndent, 0, 3.0);
+        EpubHyphenation = _settings.EpubHyphenation;
+        EpubAvoidWidowsOrphans = _settings.EpubAvoidWidowsOrphans;
+        EpubRespectPublisherCss = _settings.EpubRespectPublisherCss;
 
         ExportFormatIndex = _settings.ExportFormat.ToLowerInvariant() switch
         {
@@ -641,6 +651,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
             case nameof(EpubMarginBottom): EpubMarginBottom = 28; break;
             case nameof(EpubMarginLeft): EpubMarginLeft = 36; break;
             case nameof(EpubMarginRight): EpubMarginRight = 36; break;
+            case nameof(EpubParagraphSpacing): EpubParagraphSpacing = 6; break;
+            case nameof(EpubFirstLineIndent): EpubFirstLineIndent = 0; break;
+            case nameof(EpubHyphenation): EpubHyphenation = true; break;
+            case nameof(EpubAvoidWidowsOrphans): EpubAvoidWidowsOrphans = true; break;
+            case nameof(EpubRespectPublisherCss): EpubRespectPublisherCss = false; break;
         }
     }
 
@@ -917,6 +932,41 @@ public sealed partial class SettingsViewModel : ViewModelBase
         if (_suppressSave) return;
         _settings.EpubJustify = value;
         _settingsRepo.Set(nameof(AppSettings.EpubJustify), value);
+    }
+
+    partial void OnEpubParagraphSpacingChanged(double value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubParagraphSpacing = Math.Round(Math.Clamp(value, 0, 24), 1);
+        _settingsRepo.Set(nameof(AppSettings.EpubParagraphSpacing), _settings.EpubParagraphSpacing);
+    }
+
+    partial void OnEpubFirstLineIndentChanged(double value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubFirstLineIndent = Math.Round(Math.Clamp(value, 0, 3.0), 2);
+        _settingsRepo.Set(nameof(AppSettings.EpubFirstLineIndent), _settings.EpubFirstLineIndent);
+    }
+
+    partial void OnEpubHyphenationChanged(bool value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubHyphenation = value;
+        _settingsRepo.Set(nameof(AppSettings.EpubHyphenation), value);
+    }
+
+    partial void OnEpubAvoidWidowsOrphansChanged(bool value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubAvoidWidowsOrphans = value;
+        _settingsRepo.Set(nameof(AppSettings.EpubAvoidWidowsOrphans), value);
+    }
+
+    partial void OnEpubRespectPublisherCssChanged(bool value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubRespectPublisherCss = value;
+        _settingsRepo.Set(nameof(AppSettings.EpubRespectPublisherCss), value);
     }
 
     public void RefreshDatabaseSize()

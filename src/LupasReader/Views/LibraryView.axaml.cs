@@ -493,23 +493,23 @@ public partial class LibraryView : UserControl
         if (focused is TextBox)
             return false;
 
-        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        var sc = vm.Shortcuts;
 
-        if (ctrl && e.Key == Key.A)
+        if (sc.Matches(ShortcutAction.SelectAll, e))
         {
             lib.SelectAll();
             return true;
         }
 
         // Ctrl+V / Shift+Insert: abrir la imagen del portapapeles como cómic efímero
-        if ((ctrl && e.Key == Key.V) || (shift && e.Key == Key.Insert))
+        if (sc.Matches(ShortcutAction.PasteClipboard, e))
         {
             _ = vm.OpenClipboardComicAsync();
             return true;
         }
 
-        if (e.Key == Key.Back && lib.IsInsideCollection)
+        if (sc.Matches(ShortcutAction.ExplorerUp, e) && lib.IsInsideCollection)
         {
             lib.GoUp();
             return true;
@@ -525,7 +525,7 @@ public partial class LibraryView : UserControl
             return false;
         }
 
-        if (e.Key == Key.Apps || (shift && e.Key == Key.F10))
+        if (sc.Matches(ShortcutAction.ContextMenu, e))
         {
             if (!lib.CanShowContextMenuForSelection())
                 return true;

@@ -203,6 +203,14 @@ public sealed class AppDatabase
                     Comment    TEXT NOT NULL DEFAULT '',
                     CreatedUtc TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS Shortcuts (
+                    ActionId  TEXT NOT NULL,
+                    Slot      INTEGER NOT NULL DEFAULT 0,
+                    Key       TEXT NOT NULL,
+                    Modifiers INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (ActionId, Slot)
+                );
                 """;
             cmd.ExecuteNonQuery();
         }

@@ -33,7 +33,20 @@ public sealed record EpubTableRow(
     IReadOnlyList<EpubTableCell> Cells,
     bool IsHeader = false);
 
-public sealed record EpubInlineSpan(string Text, bool Bold = false, bool Italic = false, bool Code = false, bool Underline = false);
+public sealed record EpubInlineSpan(
+    string Text,
+    bool Bold = false,
+    bool Italic = false,
+    bool Code = false,
+    bool Underline = false,
+    string? ColorHex = null,
+    string? BackgroundHex = null,
+    bool Strikethrough = false,
+    bool SmallCaps = false,
+    double? FontScale = null,
+    string? LinkHref = null,
+    bool IsFootnoteRef = false,
+    bool IsSuperscript = false);
 
 public sealed record EpubContentBlock(
     EpubBlockKind Kind,
@@ -42,7 +55,9 @@ public sealed record EpubContentBlock(
     string? AltText = null,
     bool ContinuesOnNextPage = false,
     IReadOnlyList<string>? AnchorIds = null,
-    IReadOnlyList<EpubTableRow>? TableRows = null);
+    IReadOnlyList<EpubTableRow>? TableRows = null,
+    bool ContinuesFromPreviousPage = false,
+    EpubBlockStyle? Style = null);
 
 public static partial class EpubHtmlParser
 {
@@ -68,7 +83,7 @@ public static partial class EpubHtmlParser
         ["euro"] = "&#8364;"
     };
 
-    public static IReadOnlyList<EpubContentBlock> Parse(string html, string chapterHref)
+    public static IReadOnlyList<EpubContentBlock> Parse(string html, string chapterHref, EpubStylesheet? stylesheet = null)
     {
         if (string.IsNullOrWhiteSpace(html))
             return [];
@@ -76,11 +91,32 @@ public static partial class EpubHtmlParser
         var doc = TryLoadXDocument(html);
         if (doc?.Root is not null)
         {
+            // Merge any inline <style> blocks with the external stylesheet
+            var inlineStyleTexts = doc.Descendants()
+                .Where(e => e.Name.LocalName.Equals("style", StringComparison.OrdinalIgnoreCase))
+                .Select(e => e.Value)
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .ToList();
+
+            EpubStylesheet? effectiveSheet = stylesheet;
+            if (inlineStyleTexts.Count > 0)
+            {
+                if (effectiveSheet is null)
+                {
+                    effectiveSheet = EpubStylesheet.Parse(string.Join("\n", inlineStyleTexts));
+                }
+                else
+                {
+                    effectiveSheet.MergeFrom(string.Join("\n", inlineStyleTexts));
+                }
+            }
+
             var body = doc.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("body", StringComparison.OrdinalIgnoreCase))
                        ?? doc.Root;
             var blocks = new List<EpubContentBlock>();
             var pendingAnchors = new List<string>();
-            ExtractBlocks(body, chapterHref, blocks, inQuote: false, pendingAnchors);
+            var ancestors = new List<XElement>();
+            ExtractBlocks(body, chapterHref, blocks, inQuote: false, pendingAnchors, effectiveSheet, ancestors, inheritedBox: null);
             if (blocks.Count > 0)
                 return blocks;
         }
@@ -105,7 +141,8 @@ public static partial class EpubHtmlParser
         double contentWidth,
         double fontSize,
         double lineHeight,
-        Func<IReadOnlyList<EpubContentBlock>, double>? measurePageHeight = null)
+        Func<IReadOnlyList<EpubContentBlock>, double>? measurePageHeight = null,
+        bool avoidWidowsOrphans = true)
     {
         if (blocks.Count == 0)
             return [[]];
@@ -144,18 +181,36 @@ public static partial class EpubHtmlParser
 
             double curHeight = currentPage.Count > 0 ? MeasurePage(currentPage) : 0;
             double remaining = targetHeight - curHeight;
+            double minSplitRemaining = fontSize * lineHeight * (avoidWidowsOrphans ? 2.1 : 1.4);
             if (block.Kind == EpubBlockKind.Paragraph &&
-                remaining >= fontSize * lineHeight * 1.4 &&
+                remaining >= minSplitRemaining &&
                 TrySplitParagraphToFit(currentPage, block, targetHeight, MeasurePage, out var head, out var tail))
             {
+                // Avoid leaving a tiny 1-line widow on the next page when deferring the whole paragraph works
+                double tailHeight = MeasurePage([tail]);
+                double oneLineThreshold = fontSize * lineHeight * 1.3;
+                if (avoidWidowsOrphans && currentPage.Count > 0 && tailHeight < oneLineThreshold && MeasurePage([block]) <= targetHeight)
+                {
+                    // Defer trailing headings along with the paragraph
+                    var deferred = PopTrailingHeadings(currentPage);
+                    pages.Add(currentPage);
+                    currentPage = [];
+                    var nextQueue = new Queue<EpubContentBlock>();
+                    foreach (var dh in deferred) nextQueue.Enqueue(dh);
+                    nextQueue.Enqueue(block);
+                    while (queue.Count > 0) nextQueue.Enqueue(queue.Dequeue());
+                    queue = nextQueue;
+                    continue;
+                }
+
                 currentPage.Add(head);
                 pages.Add(currentPage);
                 currentPage = [];
 
-                var nextQueue = new Queue<EpubContentBlock>();
-                nextQueue.Enqueue(tail);
-                while (queue.Count > 0) nextQueue.Enqueue(queue.Dequeue());
-                queue = nextQueue;
+                var splitQueue = new Queue<EpubContentBlock>();
+                splitQueue.Enqueue(tail);
+                while (queue.Count > 0) splitQueue.Enqueue(queue.Dequeue());
+                queue = splitQueue;
                 continue;
             }
 
@@ -175,11 +230,21 @@ public static partial class EpubHtmlParser
 
             if (currentPage.Count > 0)
             {
-                pages.Add(currentPage);
-                currentPage = [];
+                var deferredHeadings = avoidWidowsOrphans ? PopTrailingHeadings(currentPage) : [];
+                if (currentPage.Count > 0)
+                {
+                    pages.Add(currentPage);
+                    currentPage = [];
+                }
+
+                if (deferredHeadings.Count > 0)
+                {
+                    foreach (var dh in deferredHeadings)
+                        currentPage.Add(dh);
+                }
 
                 if (block.Kind == EpubBlockKind.Paragraph &&
-                    MeasurePage([block]) > targetHeight &&
+                    MeasurePage([.. currentPage, block]) > targetHeight &&
                     TrySplitParagraphToFit(currentPage, block, targetHeight, MeasurePage, out var pageHead, out var pageTail))
                 {
                     currentPage.Add(pageHead);
@@ -191,7 +256,7 @@ public static partial class EpubHtmlParser
                     queue = nextQueue;
                 }
                 else if (block.Kind == EpubBlockKind.Table &&
-                         MeasurePage([block]) > targetHeight &&
+                         MeasurePage([.. currentPage, block]) > targetHeight &&
                          TrySplitTableToFit(currentPage, block, targetHeight, MeasurePage, out var pageTableHead, out var pageTableTail))
                 {
                     currentPage.Add(pageTableHead);
@@ -282,9 +347,35 @@ public static partial class EpubHtmlParser
         if (hBlock.Inlines.Count == 0 || tBlock.Inlines.Count == 0)
             return false;
 
-        head = hBlock with { ContinuesOnNextPage = true };
-        tail = tBlock;
+        head = hBlock with
+        {
+            ContinuesOnNextPage = true,
+            ContinuesFromPreviousPage = block.ContinuesFromPreviousPage,
+            Style = block.Style
+        };
+        tail = tBlock with
+        {
+            ContinuesFromPreviousPage = true,
+            Style = block.Style
+        };
         return true;
+    }
+
+    private static List<EpubContentBlock> PopTrailingHeadings(List<EpubContentBlock> page)
+    {
+        var result = new List<EpubContentBlock>();
+        while (page.Count > 0 && page[^1].Kind is EpubBlockKind.Heading1 or EpubBlockKind.Heading2 or EpubBlockKind.Heading3)
+        {
+            result.Insert(0, page[^1]);
+            page.RemoveAt(page.Count - 1);
+        }
+        // Only pop if there's content before the heading (otherwise the page would be emptied for no gain)
+        if (page.Count == 0 && result.Count > 0)
+        {
+            page.AddRange(result);
+            result.Clear();
+        }
+        return result;
     }
 
     private static bool TrySplitTableToFit(
@@ -463,17 +554,33 @@ public static partial class EpubHtmlParser
         string chapterHref,
         List<EpubContentBlock> blocks,
         bool inQuote,
-        List<string> pendingAnchors)
+        List<string> pendingAnchors,
+        EpubStylesheet? stylesheet,
+        List<XElement> ancestors,
+        EpubBlockStyle? inheritedBox)
     {
         CollectElementAnchor(parent, pendingAnchors);
         var pendingInlines = new List<EpubInlineSpan>();
 
-        void AddBlock(EpubContentBlock block)
+        void AddBlock(EpubContentBlock block, XElement? sourceEl = null)
         {
             if (pendingAnchors.Count > 0)
             {
                 block = block with { AnchorIds = pendingAnchors.ToArray() };
                 pendingAnchors.Clear();
+            }
+            if (sourceEl is not null)
+            {
+                var decls = stylesheet is not null
+                    ? stylesheet.ResolveElementDeclarations(sourceEl, ancestors)
+                    : EpubStylesheet.ParseDeclarations(sourceEl.Attribute("style")?.Value ?? "");
+                var style = EpubStylesheet.BuildBlockStyle(decls, inheritedBox);
+                if (style is not null)
+                    block = block with { Style = style };
+            }
+            else if (inheritedBox is not null)
+            {
+                block = block with { Style = inheritedBox };
             }
             blocks.Add(block);
         }
@@ -487,116 +594,136 @@ public static partial class EpubHtmlParser
             pendingInlines.Clear();
         }
 
-        foreach (var node in parent.Nodes())
+        ancestors.Add(parent);
+        try
         {
-            if (node is XText txt)
+            foreach (var node in parent.Nodes())
             {
-                var norm = NormalizeInlineText(txt.Value);
-                if (!string.IsNullOrEmpty(norm))
-                    pendingInlines.Add(new EpubInlineSpan(norm));
-                continue;
-            }
-
-            if (node is not XElement el) continue;
-            string name = el.Name.LocalName.ToLowerInvariant();
-
-            switch (name)
-            {
-                case "script":
-                case "style":
-                case "head":
+                if (node is XText txt)
+                {
+                    var norm = NormalizeInlineText(txt.Value);
+                    if (!string.IsNullOrEmpty(norm))
+                        pendingInlines.Add(new EpubInlineSpan(norm));
                     continue;
+                }
 
-                case "h1":
-                case "h2":
-                case "h3":
-                case "h4":
-                case "h5":
-                case "h6":
-                    FlushPending();
-                    CollectSubtreeAnchors(el, pendingAnchors);
-                    var hInlines = CollectInlines(el);
-                    if (hInlines.Count > 0)
-                    {
-                        var kind = name == "h1" ? EpubBlockKind.Heading1
-                            : name == "h2" ? EpubBlockKind.Heading2
-                            : EpubBlockKind.Heading3;
-                        AddBlock(new EpubContentBlock(kind, hInlines));
-                    }
-                    break;
+                if (node is not XElement el) continue;
+                string name = el.Name.LocalName.ToLowerInvariant();
 
-                case "blockquote":
-                    FlushPending();
-                    ExtractBlocks(el, chapterHref, blocks, inQuote: true, pendingAnchors);
-                    break;
+                switch (name)
+                {
+                    case "script":
+                    case "style":
+                    case "head":
+                        continue;
 
-                case "li":
-                    FlushPending();
-                    CollectSubtreeAnchors(el, pendingAnchors);
-                    var liInlines = CollectInlines(el);
-                    if (liInlines.Count > 0)
-                        AddBlock(new EpubContentBlock(EpubBlockKind.ListItem, liInlines));
-                    break;
+                    case "h1":
+                    case "h2":
+                    case "h3":
+                    case "h4":
+                    case "h5":
+                    case "h6":
+                        FlushPending();
+                        CollectSubtreeAnchors(el, pendingAnchors);
+                        var hInlines = CollectInlines(el, stylesheet, ancestors, chapterHref);
+                        if (hInlines.Count > 0)
+                        {
+                            var kind = name == "h1" ? EpubBlockKind.Heading1
+                                : name == "h2" ? EpubBlockKind.Heading2
+                                : EpubBlockKind.Heading3;
+                            AddBlock(new EpubContentBlock(kind, hInlines), el);
+                        }
+                        break;
 
-                case "hr":
-                    FlushPending();
-                    CollectElementAnchor(el, pendingAnchors);
-                    AddBlock(new EpubContentBlock(EpubBlockKind.Divider, []));
-                    break;
+                    case "blockquote":
+                        FlushPending();
+                        var bqDecls = stylesheet is not null
+                            ? stylesheet.ResolveElementDeclarations(el, ancestors)
+                            : EpubStylesheet.ParseDeclarations(el.Attribute("style")?.Value ?? "");
+                        var bqStyle = EpubStylesheet.BuildBlockStyle(bqDecls, inheritedBox);
+                        ExtractBlocks(el, chapterHref, blocks, inQuote: true, pendingAnchors, stylesheet, ancestors, bqStyle);
+                        break;
 
-                case "table":
-                    FlushPending();
-                    CollectElementAnchor(el, pendingAnchors);
-                    var htmlTableRows = ParseHtmlTableRows(el);
-                    if (htmlTableRows.Count > 0)
-                        AddBlock(new EpubContentBlock(EpubBlockKind.Table, [], TableRows: htmlTableRows));
-                    break;
+                    case "li":
+                        FlushPending();
+                        CollectSubtreeAnchors(el, pendingAnchors);
+                        var liInlines = CollectInlines(el, stylesheet, ancestors, chapterHref);
+                        if (liInlines.Count > 0)
+                            AddBlock(new EpubContentBlock(EpubBlockKind.ListItem, liInlines), el);
+                        break;
 
-                case "img":
-                case "image":
-                    FlushPending();
-                    CollectElementAnchor(el, pendingAnchors);
-                    TryAddImageBlock(el, chapterHref, blocks, pendingAnchors);
-                    break;
+                    case "hr":
+                        FlushPending();
+                        CollectElementAnchor(el, pendingAnchors);
+                        AddBlock(new EpubContentBlock(EpubBlockKind.Divider, []), el);
+                        break;
 
-                case "p":
-                    FlushPending();
-                    CollectSubtreeAnchors(el, pendingAnchors);
-                    var pImgs = el.Descendants().Where(d =>
-                        d.Name.LocalName.Equals("img", StringComparison.OrdinalIgnoreCase) ||
-                        d.Name.LocalName.Equals("image", StringComparison.OrdinalIgnoreCase)).ToList();
-                    var pInlines = CollectInlines(el);
-                    if (pInlines.Count > 0)
-                        AddBlock(new EpubContentBlock(inQuote ? EpubBlockKind.Quote : EpubBlockKind.Paragraph, pInlines));
-                    foreach (var imgEl in pImgs)
-                        TryAddImageBlock(imgEl, chapterHref, blocks, pendingAnchors);
-                    break;
+                    case "table":
+                        FlushPending();
+                        CollectElementAnchor(el, pendingAnchors);
+                        var htmlTableRows = ParseHtmlTableRows(el);
+                        if (htmlTableRows.Count > 0)
+                            AddBlock(new EpubContentBlock(EpubBlockKind.Table, [], TableRows: htmlTableRows), el);
+                        break;
 
-                case "div":
-                case "section":
-                case "article":
-                case "main":
-                case "aside":
-                case "ul":
-                case "ol":
-                case "figure":
-                case "figcaption":
-                case "svg":
-                    FlushPending();
-                    ExtractBlocks(el, chapterHref, blocks, inQuote, pendingAnchors);
-                    break;
+                    case "img":
+                    case "image":
+                        FlushPending();
+                        CollectElementAnchor(el, pendingAnchors);
+                        TryAddImageBlock(el, chapterHref, blocks, pendingAnchors);
+                        break;
 
-                default:
-                    // Inline element at block level
-                    CollectSubtreeAnchors(el, pendingAnchors);
-                    var inl = CollectInlines(el);
-                    if (inl.Count > 0)
-                        pendingInlines.AddRange(inl);
-                    break;
+                    case "p":
+                        FlushPending();
+                        CollectSubtreeAnchors(el, pendingAnchors);
+                        var pImgs = el.Descendants().Where(d =>
+                            d.Name.LocalName.Equals("img", StringComparison.OrdinalIgnoreCase) ||
+                            d.Name.LocalName.Equals("image", StringComparison.OrdinalIgnoreCase)).ToList();
+                        var pInlines = CollectInlines(el, stylesheet, ancestors, chapterHref);
+                        if (pInlines.Count > 0)
+                            AddBlock(new EpubContentBlock(inQuote ? EpubBlockKind.Quote : EpubBlockKind.Paragraph, pInlines), el);
+                        foreach (var imgEl in pImgs)
+                            TryAddImageBlock(imgEl, chapterHref, blocks, pendingAnchors);
+                        break;
+
+                    case "div":
+                    case "section":
+                    case "article":
+                    case "main":
+                    case "aside":
+                    case "ul":
+                    case "ol":
+                    case "figure":
+                    case "figcaption":
+                    case "svg":
+                        FlushPending();
+                        var cDecls = stylesheet is not null
+                            ? stylesheet.ResolveElementDeclarations(el, ancestors)
+                            : EpubStylesheet.ParseDeclarations(el.Attribute("style")?.Value ?? "");
+                        var cBox = EpubStylesheet.BuildBlockStyle(cDecls, inheritedBox);
+                        // Only propagate box/color/align decoration down to child blocks
+                        var propagate = cBox is not null && (cBox.HasBoxDecoration || cBox.TextAlign != EpubTextAlign.Inherit || cBox.ColorHex is not null || cBox.FontScale is not null)
+                            ? cBox
+                            : inheritedBox;
+                        ExtractBlocks(el, chapterHref, blocks, inQuote, pendingAnchors, stylesheet, ancestors, propagate);
+                        break;
+
+                    default:
+                        // Inline element at block level
+                        CollectSubtreeAnchors(el, pendingAnchors);
+                        var inl = CollectInlines(el, stylesheet, ancestors, chapterHref);
+                        if (inl.Count > 0)
+                            pendingInlines.AddRange(inl);
+                        break;
+                }
             }
-        }
 
-        FlushPending();
+            FlushPending();
+        }
+        finally
+        {
+            ancestors.RemoveAt(ancestors.Count - 1);
+        }
     }
 
     private static void TryAddImageBlock(XElement el, string chapterHref, List<EpubContentBlock> blocks, List<string>? pendingAnchors = null)
@@ -652,10 +779,35 @@ public static partial class EpubHtmlParser
         return rows;
     }
 
-    private static List<EpubInlineSpan> CollectInlines(XElement root)
+    private static List<EpubInlineSpan> CollectInlines(
+        XElement root,
+        EpubStylesheet? stylesheet = null,
+        List<XElement>? ancestors = null,
+        string? chapterHref = null)
     {
         var list = new List<EpubInlineSpan>();
-        WalkInlines(root, false, false, false, false, list);
+        var initDecls = stylesheet is not null && ancestors is not null
+            ? stylesheet.ResolveElementDeclarations(root, ancestors)
+            : EpubStylesheet.ParseDeclarations(root.Attribute("style")?.Value ?? "");
+        var initCss = EpubStylesheet.BuildInlineStyle(initDecls);
+        WalkInlines(
+            root,
+            bold: initCss.Bold ?? false,
+            italic: initCss.Italic ?? false,
+            code: false,
+            underline: initCss.Underline ?? false,
+            colorHex: initCss.ColorHex,
+            bgHex: initCss.BackgroundHex,
+            strikethrough: initCss.Strikethrough ?? false,
+            smallCaps: initCss.SmallCaps ?? false,
+            fontScale: initCss.FontScale,
+            linkHref: null,
+            isFootnoteRef: false,
+            isSuperscript: false,
+            chapterHref: chapterHref ?? "",
+            stylesheet,
+            ancestors,
+            list);
         return TrimInlines(list);
     }
 
@@ -665,33 +817,213 @@ public static partial class EpubHtmlParser
         bool italic,
         bool code,
         bool underline,
+        string? colorHex,
+        string? bgHex,
+        bool strikethrough,
+        bool smallCaps,
+        double? fontScale,
+        string? linkHref,
+        bool isFootnoteRef,
+        bool isSuperscript,
+        string chapterHref,
+        EpubStylesheet? stylesheet,
+        List<XElement>? ancestors,
         List<EpubInlineSpan> list)
     {
-        foreach (var node in el.Nodes())
+        ancestors?.Add(el);
+        try
         {
-            if (node is XText txt)
+            foreach (var node in el.Nodes())
             {
-                var norm = NormalizeInlineText(txt.Value);
-                if (!string.IsNullOrEmpty(norm))
-                    list.Add(new EpubInlineSpan(norm, bold, italic, code, underline));
-            }
-            else if (node is XElement child)
-            {
-                string tag = child.Name.LocalName.ToLowerInvariant();
-                if (tag is "img" or "image" or "script" or "style") continue;
-                if (tag == "br")
+                if (node is XText txt)
                 {
-                    list.Add(new EpubInlineSpan("\n", bold, italic, code, underline));
-                    continue;
+                    var norm = NormalizeInlineText(txt.Value);
+                    if (!string.IsNullOrEmpty(norm))
+                        list.Add(new EpubInlineSpan(norm, bold, italic, code, underline, colorHex, bgHex, strikethrough, smallCaps, fontScale, linkHref, isFootnoteRef, isSuperscript));
                 }
+                else if (node is XElement child)
+                {
+                    string tag = child.Name.LocalName.ToLowerInvariant();
+                    if (tag is "img" or "image" or "script" or "style") continue;
+                    if (tag == "br")
+                    {
+                        list.Add(new EpubInlineSpan("\n", bold, italic, code, underline, colorHex, bgHex, strikethrough, smallCaps, fontScale, linkHref, isFootnoteRef, isSuperscript));
+                        continue;
+                    }
 
-                bool b = bold || tag is "b" or "strong";
-                bool i = italic || tag is "i" or "em" or "cite";
-                bool c = code || tag is "code" or "kbd" or "samp";
-                bool u = underline || tag == "u";
-                WalkInlines(child, b, i, c, u, list);
+                    var cDecls = stylesheet is not null && ancestors is not null
+                        ? stylesheet.ResolveElementDeclarations(child, ancestors)
+                        : EpubStylesheet.ParseDeclarations(child.Attribute("style")?.Value ?? "");
+                    var css = EpubStylesheet.BuildInlineStyle(cDecls);
+
+                    bool b = css.Bold ?? (bold || tag is "b" or "strong");
+                    bool i = css.Italic ?? (italic || tag is "i" or "em" or "cite");
+                    bool c = code || tag is "code" or "kbd" or "samp";
+                    bool u = css.Underline ?? (underline || tag == "u");
+                    bool s = css.Strikethrough ?? (strikethrough || tag is "s" or "del" or "strike");
+                    bool sc = css.SmallCaps ?? smallCaps;
+                    string? fg = css.ColorHex ?? colorHex;
+                    string? bg = css.BackgroundHex ?? bgHex;
+                    double? fs = css.FontScale ?? fontScale;
+                    bool sup = isSuperscript || tag == "sup";
+                    string? nextHref = linkHref;
+                    bool nextFn = isFootnoteRef;
+
+                    if (tag == "a")
+                    {
+                        string? rawHref = child.Attribute("href")?.Value?.Trim();
+                        if (!string.IsNullOrEmpty(rawHref) && !rawHref.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            nextHref = ResolveLinkHref(chapterHref, rawHref, out string? frag);
+                            nextFn = !IsExternalUrl(nextHref) && DetectFootnoteRef(child, sup, frag);
+                        }
+                    }
+
+                    WalkInlines(child, b, i, c, u, fg, bg, s, sc, fs, nextHref, nextFn, sup, chapterHref, stylesheet, ancestors, list);
+                }
             }
         }
+        finally
+        {
+            if (ancestors is not null && ancestors.Count > 0)
+                ancestors.RemoveAt(ancestors.Count - 1);
+        }
+    }
+
+    public static bool IsExternalUrl(string? href)
+    {
+        if (string.IsNullOrWhiteSpace(href)) return false;
+        return href.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+               href.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+               href.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ResolveLinkHref(string chapterHref, string rawHref, out string? fragment)
+    {
+        fragment = null;
+        if (IsExternalUrl(rawHref))
+            return rawHref;
+
+        int hashIdx = rawHref.IndexOf('#');
+        string filePart = hashIdx >= 0 ? rawHref[..hashIdx] : rawHref;
+        fragment = hashIdx >= 0 && hashIdx + 1 < rawHref.Length
+            ? Uri.UnescapeDataString(rawHref[(hashIdx + 1)..])
+            : null;
+
+        if (string.IsNullOrWhiteSpace(filePart))
+            return string.IsNullOrEmpty(fragment) ? "#" : "#" + fragment;
+
+        string decodedFile = Uri.UnescapeDataString(filePart);
+        string resolved = string.IsNullOrEmpty(chapterHref)
+            ? decodedFile
+            : EpubBook.ResolveRelativePath(chapterHref, decodedFile);
+
+        return string.IsNullOrEmpty(fragment) ? resolved : $"{resolved}#{fragment}";
+    }
+
+    private static bool DetectFootnoteRef(XElement anchorEl, bool insideSup, string? fragment)
+    {
+        // EPUB 3 explicit markers
+        string? epubType = anchorEl.Attributes()
+            .FirstOrDefault(a => a.Name.LocalName.Equals("type", StringComparison.OrdinalIgnoreCase))?.Value;
+        if (!string.IsNullOrEmpty(epubType) && epubType.Contains("noteref", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        string? role = anchorEl.Attribute("role")?.Value;
+        if (!string.IsNullOrEmpty(role) && role.Contains("doc-noteref", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // EPUB 2 heuristics
+        if (insideSup) return true;
+
+        string text = anchorEl.Value.Trim();
+        if (text.Length is > 0 and <= 6 &&
+            (text.All(c => char.IsDigit(c) || c is '[' or ']' or '(' or ')' or '*' or '†' or '‡' or '§')))
+            return true;
+
+        if (!string.IsNullOrEmpty(fragment))
+        {
+            string fl = fragment.ToLowerInvariant();
+            if (fl.Contains("note") || fl.Contains("nota") || fl.StartsWith("fn") ||
+                fl.Contains("_fn") || fl.Contains("-fn") || fl.Contains("ftn") ||
+                fl.Contains("endnote") || fl.Contains("footnote"))
+                return true;
+        }
+
+        return false;
+    }
+
+    public static (string? Text, bool IsExplicitFootnote) ExtractFootnoteText(string html, string fragmentId)
+    {
+        if (string.IsNullOrWhiteSpace(html) || string.IsNullOrWhiteSpace(fragmentId))
+            return (null, false);
+
+        var doc = TryLoadXDocument(html);
+        if (doc?.Root is null) return (null, false);
+
+        var target = doc.Descendants().FirstOrDefault(e =>
+            string.Equals(e.Attribute("id")?.Value?.Trim(), fragmentId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(e.Attribute("name")?.Value?.Trim(), fragmentId, StringComparison.OrdinalIgnoreCase));
+        if (target is null) return (null, false);
+
+        bool isExplicit = false;
+        XElement container = target;
+
+        // If target is an empty anchor (<a id="fn1"/>) or inline element inside a paragraph/aside/li, climb to container
+        string tTag = target.Name.LocalName.ToLowerInvariant();
+        if (tTag is "a" or "span" or "sup" && target.Parent is not null && target.Parent.Name.LocalName.ToLowerInvariant() is "p" or "li" or "div" or "aside" or "dd")
+            container = target.Parent;
+
+        string? epubType = container.Attributes()
+            .FirstOrDefault(a => a.Name.LocalName.Equals("type", StringComparison.OrdinalIgnoreCase))?.Value;
+        string? role = container.Attribute("role")?.Value;
+        string? cls = container.Attribute("class")?.Value;
+
+        if (container.Name.LocalName.Equals("aside", StringComparison.OrdinalIgnoreCase) ||
+            (!string.IsNullOrEmpty(epubType) && (epubType.Contains("footnote", StringComparison.OrdinalIgnoreCase) || epubType.Contains("endnote", StringComparison.OrdinalIgnoreCase))) ||
+            (!string.IsNullOrEmpty(role) && (role.Contains("doc-footnote", StringComparison.OrdinalIgnoreCase) || role.Contains("doc-endnote", StringComparison.OrdinalIgnoreCase))) ||
+            (!string.IsNullOrEmpty(cls) && (cls.Contains("footnote", StringComparison.OrdinalIgnoreCase) || cls.Contains("endnote", StringComparison.OrdinalIgnoreCase) || cls.Contains("nota", StringComparison.OrdinalIgnoreCase))))
+        {
+            isExplicit = true;
+        }
+
+        // Collect text from paragraphs if multi-paragraph container, else inline text
+        var paragraphs = container.Elements()
+            .Where(e => e.Name.LocalName.ToLowerInvariant() is "p" or "div")
+            .ToList();
+
+        string rawText;
+        if (paragraphs.Count > 0)
+        {
+            var parts = new List<string>(paragraphs.Count);
+            foreach (var p in paragraphs)
+            {
+                string pt = CleanFootnoteText(p.Value);
+                if (!string.IsNullOrWhiteSpace(pt))
+                    parts.Add(pt);
+            }
+            rawText = string.Join("\n\n", parts);
+        }
+        else
+        {
+            rawText = CleanFootnoteText(container.Value);
+        }
+
+        return (string.IsNullOrWhiteSpace(rawText) ? null : rawText, isExplicit);
+    }
+
+    private static string CleanFootnoteText(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        string norm = NormalizeText(raw);
+        // Strip common trailing return-link symbols
+        string[] backMarkers = ["↩", "↩︎", "↩️", "←", "↑", "▲", "[back]", "[volver]", "[return]", "[tornar]", "[retour]"];
+        foreach (var marker in backMarkers)
+        {
+            if (norm.EndsWith(marker, StringComparison.OrdinalIgnoreCase))
+                norm = norm[..^marker.Length].TrimEnd();
+        }
+        return norm;
     }
 
     private static List<EpubInlineSpan> TrimInlines(List<EpubInlineSpan> spans)
@@ -704,7 +1036,12 @@ public static partial class EpubHtmlParser
             if (merged.Count > 0)
             {
                 var prev = merged[^1];
-                if (prev.Bold == s.Bold && prev.Italic == s.Italic && prev.Code == s.Code && prev.Underline == s.Underline)
+                if (prev.Bold == s.Bold && prev.Italic == s.Italic && prev.Code == s.Code &&
+                    prev.Underline == s.Underline && prev.ColorHex == s.ColorHex &&
+                    prev.BackgroundHex == s.BackgroundHex && prev.Strikethrough == s.Strikethrough &&
+                    prev.SmallCaps == s.SmallCaps && prev.FontScale == s.FontScale &&
+                    prev.LinkHref == s.LinkHref && prev.IsFootnoteRef == s.IsFootnoteRef &&
+                    prev.IsSuperscript == s.IsSuperscript)
                 {
                     merged[^1] = prev with { Text = prev.Text + s.Text };
                     continue;

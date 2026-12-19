@@ -10,12 +10,61 @@ using LupasReader.Services.Epub;
 namespace LupasReader.Controls;
 
 /// <summary>
-/// Renderiza un párrafo EPUB justificado exactamente al ancho de columna indicado,
-/// manteniendo la última línea alineada a la izquierda y soportando selección de texto.
+/// Renderiza un párrafo EPUB con soporte de justificación, alineación izquierda/centrada/derecha,
+/// sangría de primera línea, separación silábica visual (sin alterar el texto copiable),
+/// estilos CSS en línea y selección/resaltado de texto.
 /// </summary>
 public sealed class JustifiedParagraphControl : Control
 {
     private static readonly IBrush SelectionBrush = new SolidColorBrush(Color.FromArgb(115, 124, 92, 191));
+
+    private sealed class ComposedFragment : IDisposable
+    {
+        public TextLayout Layout { get; }
+        public double X { get; set; }
+        public double Width { get; }
+        public int StartChar { get; }
+        public int Length { get; }
+        public bool IsWhitespace { get; }
+        public TextLayout? HyphenLayout { get; }
+        public double HyphenWidth { get; }
+
+        public ComposedFragment(
+            TextLayout layout,
+            double width,
+            int startChar,
+            int length,
+            bool isWhitespace,
+            TextLayout? hyphenLayout = null,
+            double hyphenWidth = 0)
+        {
+            Layout = layout;
+            Width = width;
+            StartChar = startChar;
+            Length = length;
+            IsWhitespace = isWhitespace;
+            HyphenLayout = hyphenLayout;
+            HyphenWidth = hyphenWidth;
+        }
+
+        public void Dispose()
+        {
+            Layout.Dispose();
+            HyphenLayout?.Dispose();
+        }
+    }
+
+    private sealed class ComposedLine
+    {
+        public List<ComposedFragment> Fragments { get; } = [];
+        public double Y { get; set; }
+        public double Height { get; set; }
+        public int StartChar { get; set; }
+        public int EndChar { get; set; }
+        public bool EndsWithHardBreak { get; set; }
+        public double BaseOffsetX { get; set; }
+        public double AvailableWidth { get; set; }
+    }
 
     private readonly IReadOnlyList<EpubInlineSpan> _inlines;
     private readonly FontFamily _fontFamily;
@@ -26,17 +75,28 @@ public sealed class JustifiedParagraphControl : Control
     private readonly double _targetWidth;
     private readonly string? _prefix;
     private readonly bool _justifyLastLine;
+    private readonly TextAlignment _alignment;
+    private readonly double _firstLineIndent;
+    private readonly EpubHyphenator? _hyphenator;
+    private readonly bool _applyInlineColors;
+    private readonly Color? _pageBgColor;
 
-    private TextLayout? _layout;
     private double _layoutWidth = -1;
+    private double _totalHeight;
     private string _fullText = "";
     private readonly List<ValueSpan<TextRunProperties>> _overrides = [];
-    private readonly List<List<(TextLayout Layout, double X, int StartChar, int Length)>?> _justifiedLines = [];
+    private readonly List<(int Start, int End, IBrush Brush)> _inlineBgSpans = [];
+    private readonly List<(int Start, int End, string Href, bool IsFootnoteRef)> _linkSpans = [];
+    private readonly List<(int Start, int End)> _superscriptSpans = [];
+    private readonly List<ComposedLine> _composedLines = [];
+    private TextLayout? _hyphenMeasureLayout;
 
     private int _selAnchor = -1;
     private int _selStart;
     private int _selEnd;
     private bool _isSelecting;
+    private Point _pressPoint;
+    private string? _lastHoverUrl;
     private IReadOnlyList<(int Start, int End, IBrush Brush)>? _highlights;
 
     public bool HasSelection => _selEnd > _selStart && _selEnd <= _fullText.Length;
@@ -48,51 +108,34 @@ public sealed class JustifiedParagraphControl : Control
     {
         if (!HasSelection) return null;
         double w = Bounds.Width > 0 ? Bounds.Width : _targetWidth;
-        var layout = EnsureLayout(w);
-        var lines = layout.TextLines;
-        if (lines is null || lines.Count == 0) return null;
+        EnsureComposed(w);
+        if (_composedLines.Count == 0) return null;
 
-        double y = 0;
         double minY = double.MaxValue;
         double maxY = double.MinValue;
         double minX = double.MaxValue;
         double maxX = double.MinValue;
-        for (int i = 0; i < lines.Count; i++)
-        {
-            var line = lines[i];
-            int lineStart = line.FirstTextSourceIndex;
-            int lineEnd = lineStart + line.Length;
-            if (_selEnd > lineStart && _selStart < lineEnd)
-            {
-                minY = Math.Min(minY, y);
-                maxY = Math.Max(maxY, y + line.Height);
 
-                int selLineStart = Math.Max(_selStart, lineStart);
-                int selLineEnd = Math.Min(_selEnd, lineEnd);
-                var cachedWords = i < _justifiedLines.Count ? _justifiedLines[i] : null;
-                if (cachedWords is { Count: > 0 })
-                {
-                    foreach (var (wl, wx, wStart, wLen) in cachedWords)
-                    {
-                        int wEnd = wStart + wLen;
-                        if (selLineEnd <= wStart || selLineStart >= wEnd) continue;
-                        int localStart = Math.Max(0, selLineStart - wStart);
-                        int localEnd = Math.Min(wLen, selLineEnd - wStart);
-                        double x1 = wx + wl.HitTestTextPosition(localStart).X;
-                        double x2 = wx + wl.HitTestTextPosition(localEnd).X;
-                        minX = Math.Min(minX, Math.Min(x1, x2));
-                        maxX = Math.Max(maxX, Math.Max(x1, x2));
-                    }
-                }
-                else
-                {
-                    double x1 = layout.HitTestTextPosition(selLineStart).X;
-                    double x2 = layout.HitTestTextPosition(selLineEnd).X;
-                    minX = Math.Min(minX, Math.Min(x1, x2));
-                    maxX = Math.Max(maxX, Math.Max(x1, x2));
-                }
+        foreach (var line in _composedLines)
+        {
+            if (_selEnd <= line.StartChar || _selStart >= line.EndChar) continue;
+            minY = Math.Min(minY, line.Y);
+            maxY = Math.Max(maxY, line.Y + line.Height);
+
+            int selLineStart = Math.Max(_selStart, line.StartChar);
+            int selLineEnd = Math.Min(_selEnd, line.EndChar);
+
+            foreach (var frag in line.Fragments)
+            {
+                int fEnd = frag.StartChar + frag.Length;
+                if (selLineEnd <= frag.StartChar || selLineStart >= fEnd) continue;
+                int localStart = Math.Max(0, selLineStart - frag.StartChar);
+                int localEnd = Math.Min(frag.Length, selLineEnd - frag.StartChar);
+                double x1 = frag.X + frag.Layout.HitTestTextPosition(localStart).X;
+                double x2 = frag.X + frag.Layout.HitTestTextPosition(localEnd).X;
+                minX = Math.Min(minX, Math.Min(x1, x2));
+                maxX = Math.Max(maxX, Math.Max(x1, x2));
             }
-            y += line.Height;
         }
 
         if (maxY <= minY) return null;
@@ -102,6 +145,7 @@ public sealed class JustifiedParagraphControl : Control
 
     public event Action? SelectionStarted;
     public event Action? SelectionCompleted;
+    public event Action<string, bool, Point>? LinkClicked;
 
     public void SetHighlights(IReadOnlyList<(int Start, int End, IBrush Brush)>? highlights)
     {
@@ -119,7 +163,12 @@ public sealed class JustifiedParagraphControl : Control
         double targetWidth,
         Thickness margin,
         string? prefix = null,
-        bool justifyLastLine = false)
+        bool justifyLastLine = false,
+        TextAlignment alignment = TextAlignment.Justify,
+        double firstLineIndent = 0,
+        EpubHyphenator? hyphenator = null,
+        bool applyInlineColors = false,
+        Color? pageBgColor = null)
     {
         _inlines = inlines;
         _fontFamily = fontFamily;
@@ -130,6 +179,11 @@ public sealed class JustifiedParagraphControl : Control
         _targetWidth = Math.Max(100, targetWidth);
         _prefix = prefix;
         _justifyLastLine = justifyLastLine;
+        _alignment = alignment;
+        _firstLineIndent = Math.Max(0, firstLineIndent);
+        _hyphenator = hyphenator;
+        _applyInlineColors = applyInlineColors;
+        _pageBgColor = pageBgColor;
 
         Width = _targetWidth;
         Margin = margin;
@@ -157,139 +211,399 @@ public sealed class JustifiedParagraphControl : Control
         InvalidateVisual();
     }
 
-    private TextLayout EnsureLayout(double width)
+    private void EnsureComposed(double width)
     {
         double w = Math.Max(100, width);
-        if (_layout is not null && Math.Abs(_layoutWidth - w) < 0.1)
-            return _layout;
+        if (_layoutWidth >= 0 && Math.Abs(_layoutWidth - w) < 0.1)
+            return;
 
         DisposeCachedLayouts();
+        BuildTextAndStyleOverrides();
 
+        _layoutWidth = w;
+        if (string.IsNullOrEmpty(_fullText))
+        {
+            _totalHeight = _lineHeight;
+            return;
+        }
+
+        var defaultTypeface = new Typeface(_fontFamily, FontStyle.Normal, _baseWeight);
+        _hyphenMeasureLayout = CreateRunLayout("-", defaultTypeface);
+        double hyphenWidth = _hyphenMeasureLayout.WidthIncludingTrailingWhitespace;
+        double spaceWidth = MeasureTextWidth(" ", defaultTypeface, 0, 0);
+
+        // Tokenize into words, whitespace runs, and explicit newlines preserving exact char indices
+        var tokens = new List<(int Start, int Length, bool IsSpace, bool IsNewLine)>();
+        int pos = 0;
+        while (pos < _fullText.Length)
+        {
+            char ch = _fullText[pos];
+            if (ch == '\n')
+            {
+                tokens.Add((pos, 1, true, true));
+                pos++;
+                continue;
+            }
+            if (char.IsWhiteSpace(ch))
+            {
+                int s = pos;
+                while (pos < _fullText.Length && _fullText[pos] != '\n' && char.IsWhiteSpace(_fullText[pos]))
+                    pos++;
+                tokens.Add((s, pos - s, true, false));
+                continue;
+            }
+            int ws = pos;
+            while (pos < _fullText.Length && !char.IsWhiteSpace(_fullText[pos]))
+                pos++;
+            tokens.Add((ws, pos - ws, false, false));
+        }
+
+        bool canHyphenate = _hyphenator is not null && _alignment == TextAlignment.Justify;
+        double clampedIndent = _alignment is TextAlignment.Left or TextAlignment.Justify
+            ? Math.Min(_firstLineIndent, w * 0.35)
+            : 0;
+
+        var currentLine = NewLine(0, clampedIndent, w);
+        double cursorX = 0;
+        int tokenIdx = 0;
+        int pendingSubOffset = 0; // offset within current word when split by hyphenation
+
+        while (tokenIdx < tokens.Count)
+        {
+            var tok = tokens[tokenIdx];
+
+            if (tok.IsNewLine)
+            {
+                currentLine.EndsWithHardBreak = true;
+                TrimTrailingWhitespace(currentLine);
+                _composedLines.Add(currentLine);
+                currentLine = NewLine(_composedLines.Count, 0, w);
+                cursorX = 0;
+                tokenIdx++;
+                pendingSubOffset = 0;
+                continue;
+            }
+
+            if (tok.IsSpace)
+            {
+                // Skip leading whitespace at the start of a wrapped line
+                if (currentLine.Fragments.Count == 0)
+                {
+                    tokenIdx++;
+                    continue;
+                }
+
+                string spText = _fullText.Substring(tok.Start, tok.Length);
+                var spLayout = CreateWordLayout(spText, tok.Start, tok.Length, defaultTypeface);
+                double spW = Math.Max(spaceWidth, spLayout.WidthIncludingTrailingWhitespace);
+                currentLine.Fragments.Add(new ComposedFragment(spLayout, spW, tok.Start, tok.Length, isWhitespace: true));
+                cursorX += spW;
+                tokenIdx++;
+                continue;
+            }
+
+            // Word (or remaining suffix of a hyphenated word)
+            int wStart = tok.Start + pendingSubOffset;
+            int wLen = tok.Length - pendingSubOffset;
+            string wordText = _fullText.Substring(wStart, wLen);
+            var wordLayout = CreateWordLayout(wordText, wStart, wLen, defaultTypeface);
+            double wordW = wordLayout.WidthIncludingTrailingWhitespace;
+            double remaining = currentLine.AvailableWidth - cursorX;
+
+            if (wordW <= remaining + 0.5 || (currentLine.Fragments.Count == 0 && !canHyphenate))
+            {
+                currentLine.Fragments.Add(new ComposedFragment(wordLayout, wordW, wStart, wLen, isWhitespace: false));
+                cursorX += wordW;
+                tokenIdx++;
+                pendingSubOffset = 0;
+                continue;
+            }
+
+            // Try hyphenation before wrapping
+            bool placedHyphen = false;
+            if (canHyphenate && remaining > hyphenWidth + _fontSize)
+            {
+                var points = _hyphenator!.GetHyphenationPoints(wordText);
+                for (int pIdx = points.Length - 1; pIdx >= 0; pIdx--)
+                {
+                    int splitAt = points[pIdx];
+                    string prefixText = wordText[..splitAt];
+                    var prefixLayout = CreateWordLayout(prefixText, wStart, splitAt, defaultTypeface);
+                    double prefixW = prefixLayout.WidthIncludingTrailingWhitespace;
+                    if (prefixW + hyphenWidth <= remaining + 0.5)
+                    {
+                        wordLayout.Dispose();
+                        var visualHyphen = CreateRunLayout("-", defaultTypeface);
+                        currentLine.Fragments.Add(new ComposedFragment(
+                            prefixLayout,
+                            prefixW + hyphenWidth,
+                            wStart,
+                            splitAt,
+                            isWhitespace: false,
+                            hyphenLayout: visualHyphen,
+                            hyphenWidth: hyphenWidth));
+                        _composedLines.Add(currentLine);
+                        currentLine = NewLine(_composedLines.Count, 0, w);
+                        cursorX = 0;
+                        pendingSubOffset += splitAt;
+                        placedHyphen = true;
+                        break;
+                    }
+                    prefixLayout.Dispose();
+                }
+            }
+
+            if (placedHyphen)
+                continue;
+
+            // Wrap word onto next line
+            if (currentLine.Fragments.Count > 0)
+            {
+                wordLayout.Dispose();
+                TrimTrailingWhitespace(currentLine);
+                _composedLines.Add(currentLine);
+                currentLine = NewLine(_composedLines.Count, 0, w);
+                cursorX = 0;
+                // Re-attempt this token on the fresh line
+                continue;
+            }
+
+            // Single word wider than full line width: place it as-is
+            currentLine.Fragments.Add(new ComposedFragment(wordLayout, wordW, wStart, wLen, isWhitespace: false));
+            cursorX += wordW;
+            tokenIdx++;
+            pendingSubOffset = 0;
+        }
+
+        if (currentLine.Fragments.Count > 0 || _composedLines.Count == 0)
+        {
+            TrimTrailingWhitespace(currentLine);
+            _composedLines.Add(currentLine);
+        }
+
+        // Position fragments per line according to alignment & compute Y offsets
+        double y = 0;
+        for (int i = 0; i < _composedLines.Count; i++)
+        {
+            var line = _composedLines[i];
+            bool isLast = i == _composedLines.Count - 1;
+
+            line.Y = y;
+            line.Height = _lineHeight;
+            if (line.Fragments.Count > 0)
+            {
+                line.StartChar = line.Fragments[0].StartChar;
+                var last = line.Fragments[^1];
+                line.EndChar = last.StartChar + last.Length;
+                double maxH = _lineHeight;
+                foreach (var f in line.Fragments)
+                {
+                    if (f.Layout.Height > maxH)
+                        maxH = f.Layout.Height;
+                }
+                line.Height = maxH;
+            }
+
+            PositionLineFragments(line, isLast);
+            y += line.Height;
+        }
+
+        _totalHeight = Math.Max(_lineHeight, y);
+    }
+
+    private static ComposedLine NewLine(int lineIndex, double firstLineIndent, double totalWidth)
+    {
+        double baseX = lineIndex == 0 ? firstLineIndent : 0;
+        return new ComposedLine
+        {
+            BaseOffsetX = baseX,
+            AvailableWidth = Math.Max(40, totalWidth - baseX)
+        };
+    }
+
+    private static void TrimTrailingWhitespace(ComposedLine line)
+    {
+        while (line.Fragments.Count > 0 && line.Fragments[^1].IsWhitespace)
+        {
+            line.Fragments[^1].Dispose();
+            line.Fragments.RemoveAt(line.Fragments.Count - 1);
+        }
+    }
+
+    private void PositionLineFragments(ComposedLine line, bool isLast)
+    {
+        if (line.Fragments.Count == 0) return;
+
+        double naturalTotal = 0;
+        int spaceCount = 0;
+        foreach (var f in line.Fragments)
+        {
+            naturalTotal += f.Width;
+            if (f.IsWhitespace) spaceCount++;
+        }
+
+        double extra = line.AvailableWidth - naturalTotal;
+
+        if (_alignment == TextAlignment.Justify &&
+            (!isLast || _justifyLastLine) &&
+            !line.EndsWithHardBreak &&
+            spaceCount > 0 &&
+            extra > 0 &&
+            extra / spaceCount <= line.AvailableWidth * 0.4)
+        {
+            double extraPerSpace = extra / spaceCount;
+            double x = line.BaseOffsetX;
+            foreach (var f in line.Fragments)
+            {
+                f.X = x;
+                x += f.Width + (f.IsWhitespace ? extraPerSpace : 0);
+            }
+            return;
+        }
+
+        double startX = line.BaseOffsetX;
+        if (_alignment == TextAlignment.Center && extra > 0)
+            startX = line.BaseOffsetX + extra * 0.5;
+        else if (_alignment == TextAlignment.Right && extra > 0)
+            startX = line.BaseOffsetX + extra;
+
+        double cx = startX;
+        foreach (var f in line.Fragments)
+        {
+            f.X = cx;
+            cx += f.Width;
+        }
+    }
+
+    private void BuildTextAndStyleOverrides()
+    {
         var sb = new StringBuilder();
         _overrides.Clear();
+        _inlineBgSpans.Clear();
+        _linkSpans.Clear();
+        _superscriptSpans.Clear();
 
         if (!string.IsNullOrEmpty(_prefix))
             sb.Append(_prefix);
 
+        Color bgColor = _pageBgColor ?? Colors.Black;
+        Color accentFallback = EpubContrastHelper.RelativeLuminance(bgColor) < 0.35
+            ? Color.Parse("#A78BFA")
+            : Color.Parse("#5B21B6");
+
         foreach (var span in _inlines)
         {
             int start = sb.Length;
-            sb.Append(span.Text);
-            if (span.Bold || span.Italic || span.Code || span.Underline)
+            string text = span.Text;
+            if (span.SmallCaps)
+            {
+                var upper = text.ToUpperInvariant();
+                if (upper.Length == text.Length)
+                    text = upper;
+            }
+            sb.Append(text);
+            int end = start + text.Length;
+
+            bool hasLink = !string.IsNullOrEmpty(span.LinkHref);
+            if (hasLink)
+                _linkSpans.Add((start, end, span.LinkHref!, span.IsFootnoteRef));
+            if (span.IsSuperscript)
+                _superscriptSpans.Add((start, end));
+
+            bool hasColor = _applyInlineColors && !string.IsNullOrEmpty(span.ColorHex);
+            bool hasBg = _applyInlineColors && !string.IsNullOrEmpty(span.BackgroundHex);
+            bool hasScale = _applyInlineColors && span.FontScale.HasValue && Math.Abs(span.FontScale.Value - 1.0) > 0.02;
+
+            if (hasBg && Color.TryParse(span.BackgroundHex, out var rawBg))
+            {
+                var adaptedBg = _pageBgColor.HasValue
+                    ? EpubContrastHelper.AdaptBoxBackground(rawBg, _pageBgColor.Value)
+                    : rawBg;
+                _inlineBgSpans.Add((start, end, new SolidColorBrush(adaptedBg)));
+            }
+
+            if (span.Bold || span.Italic || span.Code || span.Underline || span.Strikethrough || span.SmallCaps || hasColor || hasScale || hasLink || span.IsSuperscript)
             {
                 var tf = new Typeface(
                     span.Code ? new FontFamily("Cascadia Code, Consolas, Courier New, monospace") : _fontFamily,
                     span.Italic ? FontStyle.Italic : FontStyle.Normal,
                     span.Bold ? FontWeight.Bold : _baseWeight);
-                var props = new GenericTextRunProperties(
-                    tf,
-                    _fontSize,
-                    span.Underline ? TextDecorations.Underline : null,
-                    _foreground);
-                _overrides.Add(new ValueSpan<TextRunProperties>(start, span.Text.Length, props));
+
+                IBrush fgBrush = _foreground;
+                if (hasLink)
+                {
+                    fgBrush = new SolidColorBrush(accentFallback);
+                }
+                else if (hasColor && Color.TryParse(span.ColorHex, out var rawFg))
+                {
+                    var safeFg = _pageBgColor.HasValue
+                        ? EpubContrastHelper.EnsureReadableForeground(rawFg, bgColor)
+                        : rawFg;
+                    fgBrush = new SolidColorBrush(safeFg);
+                }
+
+                TextDecorationCollection? decs = null;
+                bool wantUnderline = span.Underline || hasLink;
+                if (wantUnderline && span.Strikethrough)
+                {
+                    decs = new TextDecorationCollection();
+                    foreach (var d in TextDecorations.Underline) decs.Add(d);
+                    foreach (var d in TextDecorations.Strikethrough) decs.Add(d);
+                }
+                else if (wantUnderline)
+                {
+                    decs = TextDecorations.Underline;
+                }
+                else if (span.Strikethrough)
+                {
+                    decs = TextDecorations.Strikethrough;
+                }
+
+                double effSize = _fontSize;
+                if (hasScale) effSize *= span.FontScale!.Value;
+                if (span.SmallCaps) effSize *= 0.84;
+                if (span.IsSuperscript) effSize *= 0.72;
+
+                var props = new GenericTextRunProperties(tf, effSize, decs, fgBrush);
+                _overrides.Add(new ValueSpan<TextRunProperties>(start, text.Length, props));
             }
         }
 
         _fullText = sb.ToString();
-        _layoutWidth = w;
-        _layout = new TextLayout(
-            _fullText,
-            new Typeface(_fontFamily, FontStyle.Normal, _baseWeight),
+    }
+
+    private TextLayout CreateRunLayout(string text, Typeface defaultTypeface)
+    {
+        return new TextLayout(
+            text,
+            defaultTypeface,
             _fontSize,
             _foreground,
             TextAlignment.Left,
-            TextWrapping.Wrap,
-            maxWidth: w,
-            lineHeight: _lineHeight,
-            textStyleOverrides: _overrides);
-
-        BuildJustifiedLineCache(_layout, w);
-        return _layout;
+            TextWrapping.NoWrap,
+            lineHeight: _lineHeight);
     }
 
-    private void BuildJustifiedLineCache(TextLayout layout, double width)
+    private TextLayout CreateWordLayout(string text, int startChar, int length, Typeface defaultTypeface)
     {
-        var lines = layout.TextLines;
-        if (lines is null || lines.Count == 0) return;
+        var sliceOverrides = ExtractSliceOverrides(startChar, length);
+        return new TextLayout(
+            text,
+            defaultTypeface,
+            _fontSize,
+            _foreground,
+            TextAlignment.Left,
+            TextWrapping.NoWrap,
+            lineHeight: _lineHeight,
+            textStyleOverrides: sliceOverrides);
+    }
 
-        var defaultTypeface = new Typeface(_fontFamily, FontStyle.Normal, _baseWeight);
-
-        for (int i = 0; i < lines.Count; i++)
-        {
-            var line = lines[i];
-            bool isLast = i == lines.Count - 1;
-            bool endsWithBreak = line.NewLineLength > 0;
-
-            if ((isLast && !_justifyLastLine) || endsWithBreak || line.Length <= 0)
-            {
-                _justifiedLines.Add(null);
-                continue;
-            }
-
-            int lineStart = line.FirstTextSourceIndex;
-            int lineEnd = Math.Min(_fullText.Length, lineStart + line.Length);
-            while (lineEnd > lineStart && char.IsWhiteSpace(_fullText[lineEnd - 1]))
-                lineEnd--;
-
-            var wordBounds = new List<(int Start, int Length)>();
-            int pos = lineStart;
-            while (pos < lineEnd)
-            {
-                while (pos < lineEnd && char.IsWhiteSpace(_fullText[pos]))
-                    pos++;
-                if (pos >= lineEnd) break;
-                int wStart = pos;
-                while (pos < lineEnd && !char.IsWhiteSpace(_fullText[pos]))
-                    pos++;
-                wordBounds.Add((wStart, pos - wStart));
-            }
-
-            if (wordBounds.Count < 2)
-            {
-                _justifiedLines.Add(null);
-                continue;
-            }
-
-            var wordLayouts = new List<TextLayout>(wordBounds.Count);
-            double totalWordsWidth = 0;
-
-            foreach (var (wStart, wLen) in wordBounds)
-            {
-                var wordText = _fullText.Substring(wStart, wLen);
-                var wordOverrides = ExtractSliceOverrides(wStart, wLen);
-                var wl = new TextLayout(
-                    wordText,
-                    defaultTypeface,
-                    _fontSize,
-                    _foreground,
-                    TextAlignment.Left,
-                    TextWrapping.NoWrap,
-                    lineHeight: _lineHeight,
-                    textStyleOverrides: wordOverrides);
-                wordLayouts.Add(wl);
-                totalWordsWidth += wl.WidthIncludingTrailingWhitespace;
-            }
-
-            double gap = (width - totalWordsWidth) / (wordLayouts.Count - 1);
-            if (gap <= 0 || gap > width * 0.4)
-            {
-                foreach (var wl in wordLayouts) wl.Dispose();
-                _justifiedLines.Add(null);
-                continue;
-            }
-
-            var positioned = new List<(TextLayout Layout, double X, int StartChar, int Length)>(wordLayouts.Count);
-            double x = 0;
-            for (int wIdx = 0; wIdx < wordLayouts.Count; wIdx++)
-            {
-                var wl = wordLayouts[wIdx];
-                var (wStart, wLen) = wordBounds[wIdx];
-                positioned.Add((wl, x, wStart, wLen));
-                x += wl.WidthIncludingTrailingWhitespace + gap;
-            }
-
-            _justifiedLines.Add(positioned);
-        }
+    private double MeasureTextWidth(string text, Typeface defaultTypeface, int startChar, int length)
+    {
+        using var tl = length > 0
+            ? CreateWordLayout(text, startChar, length, defaultTypeface)
+            : CreateRunLayout(text, defaultTypeface);
+        return tl.WidthIncludingTrailingWhitespace;
     }
 
     private List<ValueSpan<TextRunProperties>>? ExtractSliceOverrides(int sliceStart, int sliceLength)
@@ -317,47 +631,63 @@ public sealed class JustifiedParagraphControl : Control
     private int HitTestCharIndex(Point p)
     {
         double w = Bounds.Width > 0 ? Bounds.Width : _targetWidth;
-        var layout = EnsureLayout(w);
-        var lines = layout.TextLines;
-        if (lines is null || lines.Count == 0) return 0;
+        EnsureComposed(w);
+        if (_composedLines.Count == 0) return 0;
 
-        int lineIdx = 0;
-        double y = 0;
-        for (int i = 0; i < lines.Count; i++)
+        ComposedLine line = _composedLines[0];
+        for (int i = 0; i < _composedLines.Count; i++)
         {
-            double h = lines[i].Height;
-            if (p.Y < y + h || i == lines.Count - 1)
+            var candidate = _composedLines[i];
+            if (p.Y < candidate.Y + candidate.Height || i == _composedLines.Count - 1)
             {
-                lineIdx = i;
+                line = candidate;
                 break;
             }
-            y += h;
         }
 
-        var line = lines[lineIdx];
-        var cachedWords = lineIdx < _justifiedLines.Count ? _justifiedLines[lineIdx] : null;
-        if (cachedWords is { Count: > 0 })
+        if (line.Fragments.Count == 0)
+            return Math.Clamp(line.StartChar, 0, _fullText.Length);
+
+        for (int i = 0; i < line.Fragments.Count; i++)
         {
-            for (int i = 0; i < cachedWords.Count; i++)
+            var frag = line.Fragments[i];
+            double fragRight = frag.X + frag.Width;
+            if (p.X <= fragRight || i == line.Fragments.Count - 1)
             {
-                var (wl, wx, startChar, len) = cachedWords[i];
-                double wordRight = wx + wl.WidthIncludingTrailingWhitespace;
-                if (p.X <= wordRight || i == cachedWords.Count - 1)
-                {
-                    var hit = wl.HitTestPoint(new Point(Math.Max(0, p.X - wx), _fontSize * 0.5));
-                    return Math.Clamp(startChar + hit.TextPosition, 0, _fullText.Length);
-                }
-                if (i + 1 < cachedWords.Count && p.X < cachedWords[i + 1].X)
-                {
-                    // Between words -> snap to end of current word or start of next
-                    double mid = (wordRight + cachedWords[i + 1].X) * 0.5;
-                    return p.X < mid ? startChar + len : cachedWords[i + 1].StartChar;
-                }
+                var hit = frag.Layout.HitTestPoint(new Point(Math.Max(0, p.X - frag.X), _fontSize * 0.5));
+                return Math.Clamp(frag.StartChar + hit.TextPosition, 0, _fullText.Length);
+            }
+            if (i + 1 < line.Fragments.Count && p.X < line.Fragments[i + 1].X)
+            {
+                double mid = (fragRight + line.Fragments[i + 1].X) * 0.5;
+                return p.X < mid ? frag.StartChar + frag.Length : line.Fragments[i + 1].StartChar;
             }
         }
 
-        var fallbackHit = layout.HitTestPoint(new Point(Math.Clamp(p.X, 0, w), Math.Clamp(p.Y, 0, layout.Height)));
-        return Math.Clamp(fallbackHit.TextPosition, 0, _fullText.Length);
+        return Math.Clamp(line.EndChar, 0, _fullText.Length);
+    }
+
+    private (string Href, bool IsFootnoteRef)? FindLinkAt(int charIndex)
+    {
+        if (_linkSpans.Count == 0) return null;
+        foreach (var link in _linkSpans)
+        {
+            if (charIndex >= link.Start && charIndex < link.End)
+                return (link.Href, link.IsFootnoteRef);
+        }
+        return null;
+    }
+
+    private bool IsFragmentSuperscript(int start, int length)
+    {
+        if (_superscriptSpans.Count == 0) return false;
+        int end = start + length;
+        foreach (var sup in _superscriptSpans)
+        {
+            if (start >= sup.Start && end <= sup.End)
+                return true;
+        }
+        return false;
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -367,7 +697,8 @@ public sealed class JustifiedParagraphControl : Control
 
         SelectionStarted?.Invoke();
         Focus();
-        _selAnchor = HitTestCharIndex(e.GetPosition(this));
+        _pressPoint = e.GetPosition(this);
+        _selAnchor = HitTestCharIndex(_pressPoint);
         SetSelection(_selAnchor, _selAnchor);
         _isSelecting = true;
     }
@@ -375,14 +706,44 @@ public sealed class JustifiedParagraphControl : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (!_isSelecting || _selAnchor < 0) return;
+        var pos = e.GetPosition(this);
+
+        if (!_isSelecting || _selAnchor < 0)
+        {
+            if (_linkSpans.Count > 0)
+            {
+                int idx = HitTestCharIndex(pos);
+                var link = FindLinkAt(idx);
+                if (link.HasValue)
+                {
+                    Cursor = new Cursor(StandardCursorType.Hand);
+                    string? tip = EpubHtmlParser.IsExternalUrl(link.Value.Href) ? link.Value.Href : null;
+                    if (_lastHoverUrl != tip)
+                    {
+                        ToolTip.SetTip(this, tip);
+                        _lastHoverUrl = tip;
+                    }
+                }
+                else
+                {
+                    Cursor = new Cursor(StandardCursorType.Ibeam);
+                    if (_lastHoverUrl is not null)
+                    {
+                        ToolTip.SetTip(this, null);
+                        _lastHoverUrl = null;
+                    }
+                }
+            }
+            return;
+        }
+
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
             _isSelecting = false;
             return;
         }
 
-        int current = HitTestCharIndex(e.GetPosition(this));
+        int current = HitTestCharIndex(pos);
         SetSelection(_selAnchor, current);
     }
 
@@ -391,9 +752,26 @@ public sealed class JustifiedParagraphControl : Control
         base.OnPointerReleased(e);
         if (_isSelecting)
         {
-            int current = HitTestCharIndex(e.GetPosition(this));
+            var pos = e.GetPosition(this);
+            int current = HitTestCharIndex(pos);
             SetSelection(_selAnchor, current);
             _isSelecting = false;
+
+            if (!HasSelection && _linkSpans.Count > 0)
+            {
+                double dx = pos.X - _pressPoint.X;
+                double dy = pos.Y - _pressPoint.Y;
+                if (dx * dx + dy * dy <= 25.0)
+                {
+                    var link = FindLinkAt(current);
+                    if (link.HasValue)
+                    {
+                        LinkClicked?.Invoke(link.Value.Href, link.Value.IsFootnoteRef, pos);
+                        e.Handled = true;
+                        return;
+                    }
+                }
+            }
             SelectionCompleted?.Invoke();
         }
     }
@@ -402,107 +780,94 @@ public sealed class JustifiedParagraphControl : Control
     {
         double w = !double.IsNaN(Width) ? Width : availableSize.Width;
         if (double.IsInfinity(w) || w <= 0) w = _targetWidth;
-        var layout = EnsureLayout(w);
-        return new Size(w, layout.Height);
+        EnsureComposed(w);
+        return new Size(w, _totalHeight);
     }
 
     public override void Render(DrawingContext context)
     {
         double w = Bounds.Width > 0 ? Bounds.Width : _targetWidth;
-        var layout = EnsureLayout(w);
+        EnsureComposed(w);
 
         // Transparent fill so hit-testing works across the entire paragraph bounds
-        context.FillRectangle(Brushes.Transparent, new Rect(0, 0, w, layout.Height));
+        context.FillRectangle(Brushes.Transparent, new Rect(0, 0, w, _totalHeight));
 
-        var lines = layout.TextLines;
-        if (lines is null || lines.Count == 0) return;
-
-        double y = 0;
-        for (int i = 0; i < lines.Count; i++)
+        foreach (var line in _composedLines)
         {
-            var line = lines[i];
-            int lineStart = line.FirstTextSourceIndex;
-            int lineEnd = lineStart + line.Length;
-            var cachedWords = i < _justifiedLines.Count ? _justifiedLines[i] : null;
+            if (_inlineBgSpans.Count > 0)
+            {
+                foreach (var (bStart, bEnd, bBrush) in _inlineBgSpans)
+                    DrawCharRangeHighlight(context, line, bStart, bEnd, bBrush);
+            }
 
             if (_highlights is { Count: > 0 })
             {
                 foreach (var (hStart, hEnd, hBrush) in _highlights)
-                    DrawCharRangeHighlight(context, layout, line, lineStart, lineEnd, cachedWords, y, hStart, hEnd, hBrush);
+                    DrawCharRangeHighlight(context, line, hStart, hEnd, hBrush);
             }
 
-            if (HasSelection && _selEnd > lineStart && _selStart < lineEnd)
-                DrawCharRangeHighlight(context, layout, line, lineStart, lineEnd, cachedWords, y, _selStart, _selEnd, SelectionBrush);
+            if (HasSelection && _selEnd > line.StartChar && _selStart < line.EndChar)
+                DrawCharRangeHighlight(context, line, _selStart, _selEnd, SelectionBrush);
 
-            if (cachedWords is not null)
+            foreach (var frag in line.Fragments)
             {
-                foreach (var (wl, x, _, _) in cachedWords)
-                    wl.Draw(context, new Point(x, y));
+                if (!frag.IsWhitespace)
+                {
+                    double drawY = IsFragmentSuperscript(frag.StartChar, frag.Length)
+                        ? line.Y - _fontSize * 0.22
+                        : line.Y;
+                    frag.Layout.Draw(context, new Point(frag.X, drawY));
+                    if (frag.HyphenLayout is not null)
+                    {
+                        double hx = frag.X + frag.Width - frag.HyphenWidth;
+                        frag.HyphenLayout.Draw(context, new Point(hx, drawY));
+                    }
+                }
             }
-            else
-            {
-                line.Draw(context, new Point(0, y));
-            }
-
-            y += line.Height;
         }
     }
 
     private static void DrawCharRangeHighlight(
         DrawingContext context,
-        TextLayout layout,
-        TextLine line,
-        int lineStart,
-        int lineEnd,
-        List<(TextLayout Layout, double X, int StartChar, int Length)>? cachedWords,
-        double y,
+        ComposedLine line,
         int rangeStart,
         int rangeEnd,
         IBrush brush)
     {
-        if (rangeEnd <= lineStart || rangeStart >= lineEnd) return;
-        int selLineStart = Math.Max(rangeStart, lineStart);
-        int selLineEnd = Math.Min(rangeEnd, lineEnd);
+        if (rangeEnd <= line.StartChar || rangeStart >= line.EndChar) return;
+        int selLineStart = Math.Max(rangeStart, line.StartChar);
+        int selLineEnd = Math.Min(rangeEnd, line.EndChar);
 
-        if (cachedWords is { Count: > 0 })
+        double? rectLeft = null;
+        double rectRight = 0;
+        foreach (var frag in line.Fragments)
         {
-            double? rectLeft = null;
-            double rectRight = 0;
-            foreach (var (wl, wx, wStart, wLen) in cachedWords)
-            {
-                int wEnd = wStart + wLen;
-                if (selLineEnd <= wStart || selLineStart >= wEnd) continue;
-                int localStart = Math.Max(0, selLineStart - wStart);
-                int localEnd = Math.Min(wLen, selLineEnd - wStart);
-                var x1 = wx + wl.HitTestTextPosition(localStart).X;
-                var x2 = wx + wl.HitTestTextPosition(localEnd).X;
-                rectLeft = rectLeft.HasValue ? Math.Min(rectLeft.Value, x1) : x1;
-                rectRight = Math.Max(rectRight, x2);
-            }
-            if (rectLeft.HasValue && rectRight > rectLeft.Value)
-                context.FillRectangle(brush, new Rect(rectLeft.Value, y, rectRight - rectLeft.Value, line.Height));
+            int fEnd = frag.StartChar + frag.Length;
+            if (selLineEnd <= frag.StartChar || selLineStart >= fEnd) continue;
+            int localStart = Math.Max(0, selLineStart - frag.StartChar);
+            int localEnd = Math.Min(frag.Length, selLineEnd - frag.StartChar);
+            double x1 = frag.X + frag.Layout.HitTestTextPosition(localStart).X;
+            double x2 = frag.X + frag.Layout.HitTestTextPosition(localEnd).X;
+            rectLeft = rectLeft.HasValue ? Math.Min(rectLeft.Value, x1) : x1;
+            rectRight = Math.Max(rectRight, x2);
         }
-        else
-        {
-            double x1 = layout.HitTestTextPosition(selLineStart).X;
-            double x2 = layout.HitTestTextPosition(selLineEnd).X;
-            if (x2 > x1)
-                context.FillRectangle(brush, new Rect(x1, y, x2 - x1, line.Height));
-        }
+
+        if (rectLeft.HasValue && rectRight > rectLeft.Value)
+            context.FillRectangle(brush, new Rect(rectLeft.Value, line.Y, rectRight - rectLeft.Value, line.Height));
     }
 
     private void DisposeCachedLayouts()
     {
-        foreach (var lineList in _justifiedLines)
+        foreach (var line in _composedLines)
         {
-            if (lineList is null) continue;
-            foreach (var (wl, _, _, _) in lineList)
-                wl.Dispose();
+            foreach (var frag in line.Fragments)
+                frag.Dispose();
         }
-        _justifiedLines.Clear();
-        _layout?.Dispose();
-        _layout = null;
+        _composedLines.Clear();
+        _hyphenMeasureLayout?.Dispose();
+        _hyphenMeasureLayout = null;
         _layoutWidth = -1;
+        _totalHeight = 0;
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)

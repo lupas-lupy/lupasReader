@@ -120,6 +120,7 @@ public partial class App : Application
         services.AddSingleton<EbookAnnotationRepository>();
         services.AddSingleton<EffectPresetRepository>();
         services.AddSingleton<ExplorerRepository>();
+        services.AddSingleton<ShortcutRepository>();
         services.AddSingleton(sp => sp.GetRequiredService<SettingsRepository>().Load());
 
         services.AddSingleton<LogService>();
@@ -129,6 +130,7 @@ public partial class App : Application
         services.AddSingleton<LupasReader.Services.Translation.ITranslationService, LupasReader.Services.Translation.OnnxTranslationService>();
         services.AddSingleton<LupasReader.Services.Epub.DictionaryService>();
         services.AddSingleton<LocalizationService>();
+        services.AddSingleton<ShortcutService>();
         services.AddSingleton<ImageProcessingService>();
         services.AddSingleton<ExplorerCoverService>();
         services.AddSingleton<CbzExportService>();

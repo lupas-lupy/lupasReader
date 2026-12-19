@@ -16,7 +16,8 @@ namespace LupasReader.Services.Epub;
 public enum AudioExportFormat
 {
     Wav,
-    Mp3
+    Mp3,
+    M4b
 }
 
 public sealed record AudioExportOptions(
@@ -225,16 +226,17 @@ public static class AudioExportService
             return new AudioExportResult(false, false, 0, 0, 0, "No chapters selected.");
 
         string? ffmpegPath = FfmpegHelper.FindFfmpegPath();
-        if (options.Format == AudioExportFormat.Mp3 && string.IsNullOrEmpty(ffmpegPath))
-            return new AudioExportResult(false, false, 0, 0, 0, "FFmpeg is required for MP3 export.");
-        if (options.MergeIntoSingleFile && options.ChapterIndices.Count > 1 && string.IsNullOrEmpty(ffmpegPath))
+        if (options.Format is AudioExportFormat.Mp3 or AudioExportFormat.M4b && string.IsNullOrEmpty(ffmpegPath))
+            return new AudioExportResult(false, false, 0, 0, 0, $"FFmpeg is required for {options.Format.ToString().ToUpperInvariant()} export.");
+        bool effectiveSingleFile = options.Format == AudioExportFormat.M4b || (options.IsWholeBook && options.MergeIntoSingleFile);
+        if (effectiveSingleFile && options.ChapterIndices.Count > 1 && string.IsNullOrEmpty(ffmpegPath))
             return new AudioExportResult(false, false, 0, 0, 0, "FFmpeg is required to merge chapters into a single file.");
 
         string tempRoot = Path.Combine(Path.GetTempPath(), "LupasReader_AudioExport_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
 
         string? coverPath = null;
-        if (options.EmbedMetadataAndCover && options.Format == AudioExportFormat.Mp3 && book.CoverBytes is { Length: > 8 })
+        if (options.EmbedMetadataAndCover && options.Format is AudioExportFormat.Mp3 or AudioExportFormat.M4b && book.CoverBytes is { Length: > 8 })
         {
             string? coverExt = DetectCoverImageExtension(book.CoverBytes);
             if (coverExt is not null)
@@ -248,11 +250,11 @@ public static class AudioExportService
         int exported = 0;
         int skippedEmpty = 0;
         int skippedExisting = 0;
-        var mergedChapterWavs = new List<string>();
+        var mergedChapters = new List<(string WavPath, string Title, long DurationMs)>();
 
         try
         {
-            if (!options.IsWholeBook || !options.MergeIntoSingleFile)
+            if (!effectiveSingleFile)
             {
                 string? outDir = options.IsWholeBook && !options.MergeIntoSingleFile
                     ? options.OutputPath
@@ -335,9 +337,9 @@ public static class AudioExportService
                     continue;
                 }
 
-                if (options.IsWholeBook && options.MergeIntoSingleFile)
+                if (effectiveSingleFile)
                 {
-                    mergedChapterWavs.Add(tempWav);
+                    mergedChapters.Add((tempWav, chTitle, GetWavDurationMs(tempWav)));
                     exported++;
                 }
                 else
@@ -366,12 +368,12 @@ public static class AudioExportService
                 }
             }
 
-            if (options.IsWholeBook && options.MergeIntoSingleFile)
+            if (effectiveSingleFile)
             {
                 if (ct.IsCancellationRequested)
                     return new AudioExportResult(false, true, exported, skippedEmpty, skippedExisting);
 
-                if (mergedChapterWavs.Count == 0)
+                if (mergedChapters.Count == 0)
                     return new AudioExportResult(false, false, 0, skippedEmpty, skippedExisting, "No readable text found in selected chapters.");
 
                 progress.Report(new AudioExportProgress(total, total, album, 98, 98, exported, skippedExisting, "Finalizing..."));
@@ -379,13 +381,31 @@ public static class AudioExportService
                 string concatList = Path.Combine(tempRoot, "concat.txt");
                 using (var sw = new StreamWriter(concatList, false, new UTF8Encoding(false)))
                 {
-                    foreach (var w in mergedChapterWavs)
-                        sw.WriteLine($"file '{w.Replace("'", "'\\''")}'");
+                    foreach (var ch in mergedChapters)
+                        sw.WriteLine($"file '{ch.WavPath.Replace("'", "'\\''")}'");
                 }
 
                 if (options.Format == AudioExportFormat.Wav)
                 {
                     MergeToWav(ffmpegPath!, concatList, options.OutputPath, options.WavSampleRate, ct);
+                }
+                else if (options.Format == AudioExportFormat.M4b)
+                {
+                    string metadataPath = Path.Combine(tempRoot, "chapters.txt");
+                    var chapterMeta = new List<(string Title, long DurationMs)>(mergedChapters.Count);
+                    foreach (var ch in mergedChapters)
+                        chapterMeta.Add((ch.Title, ch.DurationMs));
+                    string ffMeta = BuildFfMetadata(album, author, options.EmbedMetadataAndCover, chapterMeta);
+                    File.WriteAllText(metadataPath, ffMeta, new UTF8Encoding(false));
+
+                    MergeToM4b(
+                        ffmpegPath!,
+                        concatList,
+                        metadataPath,
+                        options.OutputPath,
+                        options.Mp3BitrateKbps > 0 ? options.Mp3BitrateKbps : 64,
+                        coverPath,
+                        ct);
                 }
                 else
                 {
@@ -447,7 +467,12 @@ public static class AudioExportService
         string prefix = ordinal.ToString("D" + digits, CultureInfo.InvariantCulture);
         string safeTitle = SanitizeFileName(title);
         if (safeTitle.Length > 80) safeTitle = safeTitle[..80].Trim();
-        string ext = format == AudioExportFormat.Mp3 ? ".mp3" : ".wav";
+        string ext = format switch
+        {
+            AudioExportFormat.Mp3 => ".mp3",
+            AudioExportFormat.M4b => ".m4b",
+            _ => ".wav"
+        };
         return Path.Combine(dir, $"{prefix} - {safeTitle}{ext}");
     }
 
@@ -500,6 +525,139 @@ public static class AudioExportService
         AppendMetadata(args, "artist", artist);
         AppendMetadata(args, "track", track);
         args.Append($"\"{destMp3}\"");
+        RunFfmpeg(ffmpegPath, args.ToString(), ct);
+    }
+
+    internal static long GetWavDurationMs(string wavPath)
+    {
+        try
+        {
+            using var fs = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var br = new BinaryReader(fs);
+            if (fs.Length < 44) return 0;
+
+            string riff = Encoding.ASCII.GetString(br.ReadBytes(4));
+            if (riff != "RIFF") return 0;
+            br.ReadUInt32(); // file size
+            string wave = Encoding.ASCII.GetString(br.ReadBytes(4));
+            if (wave != "WAVE") return 0;
+
+            uint byteRate = 0;
+            long dataSize = -1;
+
+            while (fs.Position + 8 <= fs.Length)
+            {
+                string chunkId = Encoding.ASCII.GetString(br.ReadBytes(4));
+                uint chunkSize = br.ReadUInt32();
+                long nextChunkPos = fs.Position + chunkSize + (chunkSize & 1);
+
+                if (chunkId == "fmt " && chunkSize >= 16 && fs.Position + 16 <= fs.Length)
+                {
+                    br.ReadUInt16(); // audio format
+                    br.ReadUInt16(); // channels
+                    br.ReadUInt32(); // sample rate
+                    byteRate = br.ReadUInt32();
+                }
+                else if (chunkId == "data")
+                {
+                    dataSize = chunkSize;
+                }
+
+                if (byteRate > 0 && dataSize >= 0)
+                    return (long)Math.Round(dataSize * 1000.0 / byteRate);
+
+                if (nextChunkPos > fs.Length || nextChunkPos <= fs.Position)
+                    break;
+                fs.Position = nextChunkPos;
+            }
+        }
+        catch { }
+
+        return 0;
+    }
+
+    internal static string BuildFfMetadata(
+        string? title,
+        string? artist,
+        bool includeGlobalMetadata,
+        IReadOnlyList<(string Title, long DurationMs)> chapters)
+    {
+        var sb = new StringBuilder();
+        sb.Append(";FFMETADATA1\n");
+        if (includeGlobalMetadata)
+        {
+            if (!string.IsNullOrWhiteSpace(title))
+            {
+                sb.Append("title=").Append(EscapeFfMetadataValue(title)).Append('\n');
+                sb.Append("album=").Append(EscapeFfMetadataValue(title)).Append('\n');
+            }
+            if (!string.IsNullOrWhiteSpace(artist))
+                sb.Append("artist=").Append(EscapeFfMetadataValue(artist)).Append('\n');
+            sb.Append("genre=Audiobook\n");
+        }
+
+        long cursorMs = 0;
+        for (int i = 0; i < chapters.Count; i++)
+        {
+            var (chTitle, durMs) = chapters[i];
+            long start = cursorMs;
+            long safeDur = durMs > 0 ? durMs : 1;
+            long end = start + safeDur;
+            cursorMs = end;
+
+            sb.Append('\n');
+            sb.Append("[CHAPTER]\n");
+            sb.Append("TIMEBASE=1/1000\n");
+            sb.Append("START=").Append(start).Append('\n');
+            sb.Append("END=").Append(end).Append('\n');
+            string label = string.IsNullOrWhiteSpace(chTitle) ? $"Chapter {i + 1}" : chTitle;
+            sb.Append("title=").Append(EscapeFfMetadataValue(label)).Append('\n');
+        }
+
+        return sb.ToString();
+    }
+
+    private static string EscapeFfMetadataValue(string value)
+    {
+        var sb = new StringBuilder(value.Length + 8);
+        foreach (char c in value)
+        {
+            switch (c)
+            {
+                case '\\': sb.Append("\\\\"); break;
+                case '=': sb.Append("\\="); break;
+                case ';': sb.Append("\\;"); break;
+                case '#': sb.Append("\\#"); break;
+                case '\r': break;
+                case '\n': sb.Append("\\\n"); break;
+                default: sb.Append(c); break;
+            }
+        }
+        return sb.ToString();
+    }
+
+    internal static void MergeToM4b(
+        string ffmpegPath,
+        string concatList,
+        string metadataPath,
+        string destM4b,
+        int bitrateKbps,
+        string? coverPath,
+        CancellationToken ct)
+    {
+        var args = new StringBuilder();
+        args.Append($"-y -f concat -safe 0 -i \"{concatList}\" -i \"{metadataPath}\" ");
+        bool hasCover = !string.IsNullOrEmpty(coverPath) && File.Exists(coverPath);
+        if (hasCover)
+            args.Append($"-i \"{coverPath}\" ");
+        args.Append("-map 0:a ");
+        if (hasCover)
+            args.Append("-map 2:v ");
+        args.Append("-map_metadata 1 -map_chapters 1 ");
+        args.Append($"-c:a aac -b:a {bitrateKbps}k -ac 1 ");
+        if (hasCover)
+            args.Append("-c:v copy -disposition:v attached_pic ");
+        args.Append($"-f mp4 -movflags +faststart \"{destM4b}\"");
         RunFfmpeg(ffmpegPath, args.ToString(), ct);
     }
 

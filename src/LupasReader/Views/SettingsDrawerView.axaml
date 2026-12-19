@@ -458,6 +458,55 @@
                           Command="{Binding ResetSliderCommand}" CommandParameter="EpubMaxWidth" ToolTip.Tip="740" />
                 </Grid>
               </StackPanel>
+
+              <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,6,0,2" />
+              <TextBlock Text="{Binding Loc[epub.typographySection]}" FontSize="13" FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimaryBrush}" />
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[epub.paragraphSpacing]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding EpubParagraphSpacing, StringFormat={}{0:0} px}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="24" TickFrequency="2" IsSnapToTickEnabled="True" Value="{Binding EpubParagraphSpacing}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="EpubParagraphSpacing" ToolTip.Tip="6 px" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="0">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Loc[epub.firstLineIndent]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Column="1" Text="{Binding EpubFirstLineIndent, StringFormat={}{0:0.00} em}" FontSize="13" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <Slider Classes="compact-slider" Minimum="0" Maximum="3.0" TickFrequency="0.25" IsSnapToTickEnabled="True" Value="{Binding EpubFirstLineIndent}" />
+                  <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
+                          Command="{Binding ResetSliderCommand}" CommandParameter="EpubFirstLineIndent" ToolTip.Tip="0.00 em" />
+                </Grid>
+              </StackPanel>
+
+              <Grid ColumnDefinitions="*,Auto,Auto">
+                <TextBlock Text="{Binding Loc[epub.hyphenation]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding EpubHyphenation}" OnContent="" OffContent="" />
+                <Button Grid.Column="2" Classes="tb-icon reset-mini-btn" Margin="6,0,0,0" Content="↺"
+                        Command="{Binding ResetSliderCommand}" CommandParameter="EpubHyphenation" ToolTip.Tip="ON" />
+              </Grid>
+
+              <Grid ColumnDefinitions="*,Auto,Auto">
+                <TextBlock Text="{Binding Loc[epub.avoidWidowsOrphans]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding EpubAvoidWidowsOrphans}" OnContent="" OffContent="" />
+                <Button Grid.Column="2" Classes="tb-icon reset-mini-btn" Margin="6,0,0,0" Content="↺"
+                        Command="{Binding ResetSliderCommand}" CommandParameter="EpubAvoidWidowsOrphans" ToolTip.Tip="ON" />
+              </Grid>
+
+              <Grid ColumnDefinitions="*,Auto,Auto">
+                <TextBlock Text="{Binding Loc[epub.respectPublisherCss]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding EpubRespectPublisherCss}" OnContent="" OffContent="" />
+                <Button Grid.Column="2" Classes="tb-icon reset-mini-btn" Margin="6,0,0,0" Content="↺"
+                        Command="{Binding ResetSliderCommand}" CommandParameter="EpubRespectPublisherCss" ToolTip.Tip="OFF" />
+              </Grid>
             </StackPanel>
 
             <!-- Subsección eBook: Página -->

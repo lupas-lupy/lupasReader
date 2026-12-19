@@ -150,6 +150,38 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     private double _fontSize = 18;
     public string FontSizeLabel => $"{FontSize:0}";
     [ObservableProperty] private double _lineHeight = 1.6;
+    [ObservableProperty] private double _paragraphSpacing = 6;
+    [ObservableProperty] private double _firstLineIndent = 0;
+    [ObservableProperty] private bool _hyphenation = true;
+    [ObservableProperty] private bool _respectPublisherCss = false;
+    [ObservableProperty] private bool _avoidWidowsOrphans = true;
+
+    public string EffectiveLanguage => !string.IsNullOrWhiteSpace(_book.Language)
+        ? _book.Language!
+        : _loc.CurrentLanguage;
+
+    public bool IsMarkdownFile
+    {
+        get
+        {
+            var ext = Path.GetExtension(_book.FilePath);
+            return ext.Equals(".md", StringComparison.OrdinalIgnoreCase) ||
+                   ext.Equals(".markdown", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    public bool IsEpubFile => Path.GetExtension(_book.FilePath).Equals(".epub", StringComparison.OrdinalIgnoreCase);
+
+    public bool ShowAdvancedTypography => !IsMarkdownFile;
+    public bool ShowPublisherCssOption => IsEpubFile;
+
+    public double EffectiveParagraphSpacing => IsMarkdownFile ? 6 : ParagraphSpacing;
+    public double EffectiveFirstLineIndent => IsMarkdownFile ? 0 : FirstLineIndent;
+    public bool EffectiveHyphenation => !IsMarkdownFile && Hyphenation;
+    public bool EffectiveRespectPublisherCss => IsEpubFile && RespectPublisherCss;
+    public bool EffectiveAvoidWidowsOrphans => !IsMarkdownFile && AvoidWidowsOrphans;
+
+    public Color PageBackgroundColor => (PageBgBrush as ISolidColorBrush)?.Color ?? Color.Parse("#12121A");
     [ObservableProperty] private double _maxReadingWidth = 740;
     [ObservableProperty] private double _marginTop = 28;
     [ObservableProperty] private double _marginBottom = 28;
@@ -186,11 +218,159 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     public event Action? ContentUpdated;
     public event Action<int, string?, int>? ScrollToBlockRequested;
+    public event Action<double>? ScrollRestoreRequested;
     public event Action? SettingsRequested;
     public event Action? HelpRequested;
     public event Action? FullscreenRequested;
     public event Action<string>? OpenFolderInExplorerRequested;
     public event Action? AddedToLibrary;
+
+    // Historial de saltos internos ("← Volver")
+    public sealed record EpubJumpLocation(int ChapterIndex, int PageInChapter, double ScrollOffsetY, string ChapterTitle);
+    private readonly Stack<EpubJumpLocation> _jumpHistory = new();
+    public bool CanJumpBack => _jumpHistory.Count > 0;
+    public string JumpBackTooltip
+    {
+        get
+        {
+            if (_jumpHistory.Count == 0) return _loc["epub.jumpBack"];
+            var top = _jumpHistory.Peek();
+            string label = string.IsNullOrWhiteSpace(top.ChapterTitle)
+                ? $"{top.ChapterIndex + 1}"
+                : top.ChapterTitle;
+            return _loc.Translate("epub.jumpBackTo", ("target", label));
+        }
+    }
+
+    // Popover de nota al pie
+    [ObservableProperty] private bool _isFootnotePopupOpen;
+    [ObservableProperty] private string _footnoteTitle = "";
+    [ObservableProperty] private string _footnoteBody = "";
+    [ObservableProperty] private bool _canJumpToFootnoteTarget;
+    private int _footnoteTargetChapter = -1;
+    private string? _footnoteTargetFragment;
+    public Func<double>? ReadCurrentScrollOffset { get; set; }
+
+    public void PushJumpLocation(double currentScrollOffsetY)
+    {
+        _jumpHistory.Push(new EpubJumpLocation(CurrentChapterIndex, CurrentPageInChapter, currentScrollOffsetY, CurrentChapterTitle));
+        OnPropertyChanged(nameof(CanJumpBack));
+        OnPropertyChanged(nameof(JumpBackTooltip));
+    }
+
+    [RelayCommand]
+    public void JumpBack()
+    {
+        if (_jumpHistory.Count == 0) return;
+        CloseFootnotePopup();
+        var target = _jumpHistory.Pop();
+        OnPropertyChanged(nameof(CanJumpBack));
+        OnPropertyChanged(nameof(JumpBackTooltip));
+
+        if (target.ChapterIndex != CurrentChapterIndex)
+            LoadChapter(target.ChapterIndex, goToLastPage: false);
+
+        if (IsPaginatedMode)
+        {
+            CurrentPageInChapter = Math.Clamp(target.PageInChapter, 0, Math.Max(0, TotalPagesInChapter - 1));
+            if (CurrentPageInChapter < _paginatedPages.Count)
+                VisibleBlocks = _paginatedPages[CurrentPageInChapter];
+            UpdateStatus();
+            ContentUpdated?.Invoke();
+        }
+        else
+        {
+            ScrollRestoreRequested?.Invoke(Math.Max(0, target.ScrollOffsetY));
+        }
+    }
+
+    public void OpenFootnotePopup(string title, string body, int targetChapter, string? targetFragment)
+    {
+        FootnoteTitle = string.IsNullOrWhiteSpace(title) ? _loc["epub.footnoteTitle"] : title;
+        FootnoteBody = body;
+        _footnoteTargetChapter = targetChapter;
+        _footnoteTargetFragment = targetFragment;
+        CanJumpToFootnoteTarget = targetChapter >= 0 && targetChapter < _book.Chapters.Count;
+        IsFootnotePopupOpen = true;
+    }
+
+    [RelayCommand]
+    public void CloseFootnotePopup()
+    {
+        IsFootnotePopupOpen = false;
+    }
+
+    [RelayCommand]
+    public void JumpToFootnoteTarget()
+    {
+        int ch = _footnoteTargetChapter;
+        string? frag = _footnoteTargetFragment;
+        CloseFootnotePopup();
+        if (ch < 0 || ch >= _book.Chapters.Count) return;
+        double offsetY = ReadCurrentScrollOffset?.Invoke() ?? 0;
+        NavigateToInternalTarget(ch, frag, offsetY);
+    }
+
+    public void NavigateToInternalTarget(int targetChapterIndex, string? fragment, double currentScrollOffsetY)
+    {
+        if (targetChapterIndex < 0 || targetChapterIndex >= _book.Chapters.Count) return;
+        CloseFootnotePopup();
+        PushJumpLocation(currentScrollOffsetY);
+
+        if (targetChapterIndex != CurrentChapterIndex)
+            LoadChapter(targetChapterIndex, goToLastPage: false);
+
+        int blockIdx = -1;
+        if (!string.IsNullOrWhiteSpace(fragment))
+        {
+            for (int i = 0; i < _chapterBlocks.Count; i++)
+            {
+                var anchors = _chapterBlocks[i].AnchorIds;
+                if (anchors is not null && anchors.Contains(fragment, StringComparer.OrdinalIgnoreCase))
+                {
+                    blockIdx = i;
+                    break;
+                }
+            }
+        }
+
+        if (blockIdx >= 0)
+        {
+            if (IsPaginatedMode)
+            {
+                int page = FindPageForBlockIndex(blockIdx);
+                CurrentPageInChapter = Math.Clamp(page, 0, Math.Max(0, TotalPagesInChapter - 1));
+                if (CurrentPageInChapter < _paginatedPages.Count)
+                    VisibleBlocks = _paginatedPages[CurrentPageInChapter];
+                UpdateStatus();
+                ContentUpdated?.Invoke();
+            }
+            else
+            {
+                ScrollToBlockRequested?.Invoke(blockIdx, null, 0);
+            }
+        }
+        else if (!IsPaginatedMode)
+        {
+            ScrollRestoreRequested?.Invoke(0);
+        }
+    }
+
+    private int FindPageForBlockIndex(int chapterBlockIndex)
+    {
+        if (chapterBlockIndex < 0 || chapterBlockIndex >= _chapterBlocks.Count) return 0;
+        var target = _chapterBlocks[chapterBlockIndex];
+        for (int p = 0; p < _paginatedPages.Count; p++)
+        {
+            var page = _paginatedPages[p];
+            for (int b = 0; b < page.Count; b++)
+            {
+                if (ReferenceEquals(page[b], target))
+                    return p;
+            }
+        }
+        return 0;
+    }
 
     public EpubReaderViewModel(
         EpubBook book,
@@ -265,6 +445,11 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         CustomFgColor = Color.TryParse(_ebookSettings.CustomFg, out var cfg) ? cfg : Color.Parse("#1F1F24");
         FontSize = Math.Clamp(_ebookSettings.FontSize, 12, 36);
         LineHeight = Math.Clamp(_ebookSettings.LineHeight, 1.2, 2.4);
+        ParagraphSpacing = Math.Clamp(_ebookSettings.ParagraphSpacing, 0, 24);
+        FirstLineIndent = Math.Clamp(_ebookSettings.FirstLineIndent, 0, 3.0);
+        Hyphenation = _ebookSettings.Hyphenation;
+        RespectPublisherCss = _ebookSettings.RespectPublisherCss;
+        AvoidWidowsOrphans = _ebookSettings.AvoidWidowsOrphans;
         MaxAvailableColumnWidth = Math.Max(1200, Math.Ceiling(_ebookSettings.MaxWidth));
         MaxReadingWidth = Math.Clamp(_ebookSettings.MaxWidth, 480, 4000);
         MarginTop = Math.Clamp(_ebookSettings.MarginTop, 0, 140);
@@ -507,7 +692,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             colWidth,
             FontSize,
             LineHeight,
-            PageHeightMeasurer);
+            PageHeightMeasurer,
+            avoidWidowsOrphans: EffectiveAvoidWidowsOrphans);
 
         TotalPagesInChapter = Math.Max(1, _paginatedPages.Count);
         CurrentPageInChapter = keepRatio
@@ -895,6 +1081,135 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         }
         if (IsPaginatedMode) RebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
+    }
+
+    partial void OnParagraphSpacingChanged(double value)
+    {
+        double clamped = Math.Round(Math.Clamp(value, 0, 24), 1);
+        if (!_suppressOptionSave)
+        {
+            _ebookSettings.ParagraphSpacing = clamped;
+            SaveBookOptions();
+        }
+        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        else ContentUpdated?.Invoke();
+    }
+
+    partial void OnFirstLineIndentChanged(double value)
+    {
+        double clamped = Math.Round(Math.Clamp(value, 0, 3.0), 2);
+        if (!_suppressOptionSave)
+        {
+            _ebookSettings.FirstLineIndent = clamped;
+            SaveBookOptions();
+        }
+        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        else ContentUpdated?.Invoke();
+    }
+
+    partial void OnHyphenationChanged(bool value)
+    {
+        if (!_suppressOptionSave)
+        {
+            _ebookSettings.Hyphenation = value;
+            SaveBookOptions();
+        }
+        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        else ContentUpdated?.Invoke();
+    }
+
+    partial void OnRespectPublisherCssChanged(bool value)
+    {
+        if (!_suppressOptionSave)
+        {
+            _ebookSettings.RespectPublisherCss = value;
+            SaveBookOptions();
+        }
+        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        else ContentUpdated?.Invoke();
+    }
+
+    partial void OnAvoidWidowsOrphansChanged(bool value)
+    {
+        if (!_suppressOptionSave)
+        {
+            _ebookSettings.AvoidWidowsOrphans = value;
+            SaveBookOptions();
+        }
+        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        else ContentUpdated?.Invoke();
+    }
+
+    [RelayCommand]
+    private void ResetAllOptions()
+    {
+        var defaults = EbookReaderSettings.FromDefaults(_settings);
+        _suppressOptionSave = true;
+        try
+        {
+            ReadingModeIndex = defaults.ReadingMode == EpubReadingMode.Paginated ? 1 : 0;
+            ReadingMode = defaults.ReadingMode;
+            OnPropertyChanged(nameof(IsScrollMode));
+            OnPropertyChanged(nameof(IsPaginatedMode));
+            ThemeIndex = (int)defaults.Theme;
+            FontChoiceIndex = EpubFontService.FindFontIndex(defaults.FontKey, AvailableFonts, defaults.FontFamily);
+            JustifyText = defaults.Justify;
+            CustomBgColor = Color.TryParse(defaults.CustomBg, out var cbg) ? cbg : Color.Parse("#FAF9F5");
+            CustomFgColor = Color.TryParse(defaults.CustomFg, out var cfg) ? cfg : Color.Parse("#1F1F24");
+            FontSize = defaults.FontSize;
+            LineHeight = defaults.LineHeight;
+            MaxReadingWidth = Math.Clamp(defaults.MaxWidth, 480, Math.Max(480, MaxAvailableColumnWidth));
+            MarginTop = defaults.MarginTop;
+            MarginBottom = defaults.MarginBottom;
+            MarginLeft = defaults.MarginLeft;
+            MarginRight = defaults.MarginRight;
+            ParagraphSpacing = defaults.ParagraphSpacing;
+            FirstLineIndent = defaults.FirstLineIndent;
+            Hyphenation = defaults.Hyphenation;
+            AvoidWidowsOrphans = defaults.AvoidWidowsOrphans;
+            RespectPublisherCss = defaults.RespectPublisherCss;
+
+            _ebookSettings.ReadingMode = defaults.ReadingMode;
+            _ebookSettings.Theme = defaults.Theme;
+            _ebookSettings.FontFamily = defaults.FontFamily;
+            _ebookSettings.FontKey = defaults.FontKey;
+            _ebookSettings.Justify = defaults.Justify;
+            _ebookSettings.CustomBg = defaults.CustomBg;
+            _ebookSettings.CustomFg = defaults.CustomFg;
+            _ebookSettings.FontSize = defaults.FontSize;
+            _ebookSettings.LineHeight = defaults.LineHeight;
+            _ebookSettings.MaxWidth = defaults.MaxWidth;
+            _ebookSettings.MarginTop = defaults.MarginTop;
+            _ebookSettings.MarginBottom = defaults.MarginBottom;
+            _ebookSettings.MarginLeft = defaults.MarginLeft;
+            _ebookSettings.MarginRight = defaults.MarginRight;
+            _ebookSettings.ParagraphSpacing = defaults.ParagraphSpacing;
+            _ebookSettings.FirstLineIndent = defaults.FirstLineIndent;
+            _ebookSettings.Hyphenation = defaults.Hyphenation;
+            _ebookSettings.AvoidWidowsOrphans = defaults.AvoidWidowsOrphans;
+            _ebookSettings.RespectPublisherCss = defaults.RespectPublisherCss;
+        }
+        finally
+        {
+            _suppressOptionSave = false;
+        }
+
+        ApplyThemeBrushes();
+        ApplyFontFamily();
+        UpdateAvailableColumnWidth();
+        SaveBookOptions();
+
+        if (IsPaginatedMode)
+        {
+            RebuildPagination(keepRatio: true);
+        }
+        else
+        {
+            VisibleBlocks = _chapterBlocks;
+            UpdateStatus();
+            NotifyLayoutMetricsChanged();
+            ContentUpdated?.Invoke();
+        }
     }
 
     partial void OnIsTocVisibleChanged(bool value)
@@ -1610,22 +1925,28 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         IsTtsPaused = true;
     }
 
+    public (string? VoiceId, string VoiceDisplayName, int Rate, int Volume, int Pitch, int ParagraphPauseMs) GetCurrentTtsVoiceSnapshot()
+    {
+        var selected = TtsVoiceIndex >= 0 && TtsVoiceIndex < TtsVoices.Count ? TtsVoices[TtsVoiceIndex] : null;
+        return (selected?.Id, selected?.DisplayName ?? "", TtsRate, TtsVolume, TtsPitch, TtsParagraphPauseMs);
+    }
+
     public AudioExportDialogViewModel? CreateAudioExportViewModel(bool isWholeBook)
     {
         if (_tts is not { IsSupported: true }) return null;
-        var selected = TtsVoiceIndex >= 0 && TtsVoiceIndex < TtsVoices.Count ? TtsVoices[TtsVoiceIndex] : null;
+        var snap = GetCurrentTtsVoiceSnapshot();
         return new AudioExportDialogViewModel(
             book: _book,
             tts: _tts,
             loc: _loc,
             isWholeBook: isWholeBook,
             currentChapterIndex: CurrentChapterIndex,
-            voiceId: selected?.Id,
-            voiceDisplayName: selected?.DisplayName ?? "",
-            rate: TtsRate,
-            volume: TtsVolume,
-            pitch: TtsPitch,
-            paragraphPauseMs: TtsParagraphPauseMs);
+            voiceId: snap.VoiceId,
+            voiceDisplayName: snap.VoiceDisplayName,
+            rate: snap.Rate,
+            volume: snap.Volume,
+            pitch: snap.Pitch,
+            paragraphPauseMs: snap.ParagraphPauseMs);
     }
 
     public void StartSpeakingFromSelection(int visibleBlockIndex, int startCharOffset)
@@ -1975,7 +2296,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
                     EffectiveColumnWidth,
                     FontSize,
                     LineHeight,
-                    PageHeightMeasurer)
+                    PageHeightMeasurer,
+                    avoidWidowsOrphans: EffectiveAvoidWidowsOrphans)
                 : new[] { nextBlocks };
 
             for (int p = 0; p < nextPages.Count; p++)

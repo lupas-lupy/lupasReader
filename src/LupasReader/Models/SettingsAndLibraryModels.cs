@@ -80,6 +80,11 @@ public sealed class EbookReaderSettings
     public int SidePanelTabIndex { get; set; } = 0;
     public bool ClickToTurnPage { get; set; } = true;
     public bool ShowHighlights { get; set; } = true;
+    public double ParagraphSpacing { get; set; } = 6;
+    public double FirstLineIndent { get; set; } = 0;
+    public bool Hyphenation { get; set; } = true;
+    public bool RespectPublisherCss { get; set; } = false;
+    public bool AvoidWidowsOrphans { get; set; } = true;
 
     public EbookReaderSettings Clone() => new()
     {
@@ -101,7 +106,12 @@ public sealed class EbookReaderSettings
         TocVisible = TocVisible,
         SidePanelTabIndex = SidePanelTabIndex,
         ClickToTurnPage = ClickToTurnPage,
-        ShowHighlights = ShowHighlights
+        ShowHighlights = ShowHighlights,
+        ParagraphSpacing = ParagraphSpacing,
+        FirstLineIndent = FirstLineIndent,
+        Hyphenation = Hyphenation,
+        RespectPublisherCss = RespectPublisherCss,
+        AvoidWidowsOrphans = AvoidWidowsOrphans
     };
 
     public static EbookReaderSettings FromDefaults(AppSettings s) => new()
@@ -124,7 +134,12 @@ public sealed class EbookReaderSettings
         TocVisible = s.EpubTocVisible,
         SidePanelTabIndex = Math.Clamp(s.EpubSidePanelTabIndex, 0, 1),
         ClickToTurnPage = s.EpubClickToTurnPage,
-        ShowHighlights = s.EpubShowHighlights
+        ShowHighlights = s.EpubShowHighlights,
+        ParagraphSpacing = Math.Clamp(s.EpubParagraphSpacing, 0, 24),
+        FirstLineIndent = Math.Clamp(s.EpubFirstLineIndent, 0, 3.0),
+        Hyphenation = s.EpubHyphenation,
+        RespectPublisherCss = s.EpubRespectPublisherCss,
+        AvoidWidowsOrphans = s.EpubAvoidWidowsOrphans
     };
 }
 
@@ -218,6 +233,11 @@ public sealed class AppSettings
     public bool EpubClickToTurnPage { get; set; } = true;
     public bool ComicClickToTurnPage { get; set; } = true;
     public bool EpubShowHighlights { get; set; } = true;
+    public double EpubParagraphSpacing { get; set; } = 6;
+    public double EpubFirstLineIndent { get; set; } = 0;
+    public bool EpubHyphenation { get; set; } = true;
+    public bool EpubRespectPublisherCss { get; set; } = false;
+    public bool EpubAvoidWidowsOrphans { get; set; } = true;
 
     public string TtsVoiceName { get; set; } = "";
     public string TtsLanguageFilter { get; set; } = "";

@@ -43,6 +43,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public ExplorerViewModel Explorer { get; }
     public SettingsViewModel SettingsVm { get; }
     public HelpDialogViewModel HelpVm { get; }
+    public ShortcutService Shortcuts { get; }
     public ExportDialogViewModel ExportVm { get; }
     public BatchExportViewModel BatchExportVm { get; }
 
@@ -147,6 +148,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         HelpDialogViewModel helpVm,
         ExportDialogViewModel exportVm,
         BatchExportViewModel batchExportVm,
+        ShortcutService shortcuts,
         IOcrService? ocrService = null,
         ITranslationService? translationService = null)
     {
@@ -169,6 +171,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         Explorer = explorer;
         SettingsVm = settingsVm;
         HelpVm = helpVm;
+        Shortcuts = shortcuts;
         ExportVm = exportVm;
         BatchExportVm = batchExportVm;
 

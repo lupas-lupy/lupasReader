@@ -96,6 +96,11 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.EpubClickToTurnPage), out v) && bool.TryParse(v, out b)) s.EpubClickToTurnPage = b;
         if (map.TryGetValue(nameof(AppSettings.ComicClickToTurnPage), out v) && bool.TryParse(v, out b)) s.ComicClickToTurnPage = b;
         if (map.TryGetValue(nameof(AppSettings.EpubShowHighlights), out v) && bool.TryParse(v, out b)) s.EpubShowHighlights = b;
+        if (map.TryGetValue(nameof(AppSettings.EpubParagraphSpacing), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubParagraphSpacing = Math.Clamp(d, 0, 24);
+        if (map.TryGetValue(nameof(AppSettings.EpubFirstLineIndent), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubFirstLineIndent = Math.Clamp(d, 0, 3.0);
+        if (map.TryGetValue(nameof(AppSettings.EpubHyphenation), out v) && bool.TryParse(v, out b)) s.EpubHyphenation = b;
+        if (map.TryGetValue(nameof(AppSettings.EpubRespectPublisherCss), out v) && bool.TryParse(v, out b)) s.EpubRespectPublisherCss = b;
+        if (map.TryGetValue(nameof(AppSettings.EpubAvoidWidowsOrphans), out v) && bool.TryParse(v, out b)) s.EpubAvoidWidowsOrphans = b;
         if (map.TryGetValue(nameof(AppSettings.TtsVoiceName), out v)) s.TtsVoiceName = v;
         if (map.TryGetValue(nameof(AppSettings.TtsLanguageFilter), out v)) s.TtsLanguageFilter = v;
         if (map.TryGetValue(nameof(AppSettings.TtsAudioOutputId), out v)) s.TtsAudioOutputId = v;
@@ -251,6 +256,11 @@ public sealed class SettingsRepository
             (nameof(AppSettings.EpubClickToTurnPage), s.EpubClickToTurnPage),
             (nameof(AppSettings.ComicClickToTurnPage), s.ComicClickToTurnPage),
             (nameof(AppSettings.EpubShowHighlights), s.EpubShowHighlights),
+            (nameof(AppSettings.EpubParagraphSpacing), s.EpubParagraphSpacing),
+            (nameof(AppSettings.EpubFirstLineIndent), s.EpubFirstLineIndent),
+            (nameof(AppSettings.EpubHyphenation), s.EpubHyphenation),
+            (nameof(AppSettings.EpubRespectPublisherCss), s.EpubRespectPublisherCss),
+            (nameof(AppSettings.EpubAvoidWidowsOrphans), s.EpubAvoidWidowsOrphans),
             (nameof(AppSettings.TtsVoiceName), s.TtsVoiceName),
             (nameof(AppSettings.TtsLanguageFilter), s.TtsLanguageFilter),
             (nameof(AppSettings.TtsAudioOutputId), s.TtsAudioOutputId),

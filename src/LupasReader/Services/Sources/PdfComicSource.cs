@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Runtime.Versioning;
 using LupasReader.Models;
 using PDFtoImage;
@@ -6,16 +7,17 @@ using SkiaSharp;
 namespace LupasReader.Services.Sources;
 
 /// <summary>
-/// Renderiza páginas PDF bajo demanda en memoria usando PDFium (PDFtoImage).
+/// Renderiza páginas PDF bajo demanda en streaming usando PDFium (PDFtoImage) sobre un FileStream.
 /// </summary>
 [SupportedOSPlatform("windows")]
 [SupportedOSPlatform("linux")]
 [SupportedOSPlatform("macos")]
 public sealed class PdfComicSource : IComicSource
 {
-    private readonly byte[] _pdfBytes;
+    private readonly FileStream _pdfStream;
+    private readonly SizeF[] _pageSizes;
     private readonly SemaphoreSlim _renderLock = new(1, 1);
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public string FilePath { get; }
     public IReadOnlyList<ComicPage> Pages { get; }
@@ -23,31 +25,41 @@ public sealed class PdfComicSource : IComicSource
     public ComicMetadata? Metadata => null;
     public bool IsSolidStream => false;
 
-    private static void EnsureDesktopPlatformSupported()
-    {
-        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
-            throw new PlatformNotSupportedException("PDF rendering is only supported on Windows, Linux, and macOS.");
-    }
-
     public PdfComicSource(string filePath)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
             throw new PlatformNotSupportedException("PDF rendering is only supported on Windows, Linux, and macOS.");
 
         FilePath = filePath;
-        _pdfBytes = File.ReadAllBytes(filePath);
-        int total = Conversion.GetPageCount(_pdfBytes);
+        _pdfStream = new FileStream(
+            filePath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
 
-        int padLen = Math.Max(4, total.ToString().Length);
-        var pages = new List<ComicPage>(total);
-        for (int i = 0; i < total; i++)
+        try
         {
-            var name = $"page_{(i + 1).ToString().PadLeft(padLen, '0')}.png";
-            pages.Add(new ComicPage(i, name, name, "", i.ToString()));
-        }
+            _pdfStream.Position = 0;
+            _pageSizes = Conversion.GetPageSizes(_pdfStream, leaveOpen: true).ToArray();
+            int total = _pageSizes.Length;
 
-        Pages = pages;
-        Chapters = ComicSourceHelpers.BuildChapters(pages);
+            int padLen = Math.Max(4, total.ToString().Length);
+            var pages = new List<ComicPage>(total);
+            for (int i = 0; i < total; i++)
+            {
+                var name = $"page_{(i + 1).ToString().PadLeft(padLen, '0')}.png";
+                pages.Add(new ComicPage(i, name, name, "", i.ToString()));
+            }
+
+            Pages = pages;
+            Chapters = ComicSourceHelpers.BuildChapters(pages);
+        }
+        catch
+        {
+            _pdfStream.Dispose();
+            _renderLock.Dispose();
+            throw;
+        }
     }
 
     public async Task<SKBitmap?> DecodePageAsync(int index, CancellationToken ct = default)
@@ -61,21 +73,26 @@ public sealed class PdfComicSource : IComicSource
 
             return await Task.Run(() =>
             {
+                if (_disposed || ct.IsCancellationRequested) return null;
+
                 // Escala ~144 DPI (2x) limitada a ~2800px en el lado mayor, igual que CBReaderEx
-                var pageIndex = new Index(index);
-                var pageSize = Conversion.GetPageSize(_pdfBytes, page: pageIndex);
-                float maxDim = Math.Max(pageSize.Width, pageSize.Height);
                 int dpi = 144;
-                if (maxDim > 0)
+                if (index < _pageSizes.Length)
                 {
-                    float pxAt144 = maxDim * (144f / 72f);
-                    if (pxAt144 > 2800f)
+                    var pageSize = _pageSizes[index];
+                    float maxDim = Math.Max(pageSize.Width, pageSize.Height);
+                    if (maxDim > 0)
                     {
-                        dpi = Math.Max(72, (int)Math.Floor(2800f / maxDim * 72f));
+                        float pxAt144 = maxDim * (144f / 72f);
+                        if (pxAt144 > 2800f)
+                        {
+                            dpi = Math.Max(72, (int)Math.Floor(2800f / maxDim * 72f));
+                        }
                     }
                 }
 
-                return Conversion.ToImage(_pdfBytes, page: pageIndex, options: new RenderOptions(Dpi: dpi));
+                _pdfStream.Position = 0;
+                return Conversion.ToImage(_pdfStream, page: new Index(index), leaveOpen: true, options: new RenderOptions(Dpi: dpi));
             }, ct).ConfigureAwait(false);
         }
         finally
@@ -105,6 +122,16 @@ public sealed class PdfComicSource : IComicSource
     {
         if (_disposed) return;
         _disposed = true;
-        _renderLock.Dispose();
+
+        _renderLock.Wait();
+        try
+        {
+            _pdfStream.Dispose();
+        }
+        finally
+        {
+            _renderLock.Release();
+            _renderLock.Dispose();
+        }
     }
 }

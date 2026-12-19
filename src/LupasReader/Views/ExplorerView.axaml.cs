@@ -5,6 +5,8 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using LupasReader.Models;
+using LupasReader.Services;
 using LupasReader.ViewModels;
 
 namespace LupasReader.Views;
@@ -556,7 +558,7 @@ public partial class ExplorerView : UserControl
         }
     }
 
-    public bool HandleExplorerKeyDown(KeyEventArgs e)
+    public bool HandleExplorerKeyDown(KeyEventArgs e, ShortcutService? shortcuts = null)
     {
         if (_vm is null) return false;
         if (_vm.IsNewCollectionDialogOpen)
@@ -590,7 +592,7 @@ public partial class ExplorerView : UserControl
             return true;
         }
 
-        if (e.Key == Key.Back && !e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        if (shortcuts is not null ? shortcuts.Matches(ShortcutAction.ExplorerUp, e) : (e.Key == Key.Back && !e.KeyModifiers.HasFlag(KeyModifiers.Control)))
         {
             _vm.ResetTypeAhead();
             _vm.GoUpCommand.Execute(null);
@@ -656,7 +658,7 @@ public partial class ExplorerView : UserControl
             return true;
         }
 
-        if (e.Key == Key.Apps || (e.Key == Key.F10 && shift))
+        if (shortcuts is not null ? shortcuts.Matches(ShortcutAction.ContextMenu, e) : (e.Key == Key.Apps || (e.Key == Key.F10 && shift)))
         {
             OpenContextMenuForSelectedDisplayItem();
             e.Handled = true;
