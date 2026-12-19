@@ -44,6 +44,8 @@ public sealed class SherpaTtsService : ITtsService
 
     public event Action<bool>? IsLoadingChanged;
 
+    public event Action<int, int>? SpeechProgress;
+
     public bool SupportsPitch(string? voiceId) => false;
 
     public void RefreshVoices()
@@ -196,10 +198,10 @@ public sealed class SherpaTtsService : ITtsService
 
         _player.SetVolume(volume);
         float speed = MapRateToSpeed(rate);
-        var sentences = SplitSentences(text);
+        var sentences = SplitSentencesWithOffsets(text);
         if (sentences.Count == 0) return;
 
-        _ = Task.Run(() => RunSpeakPipeline(targetVoice, sentences, speed, audioOutputId, generation, ct), CancellationToken.None);
+        _ = Task.Run(() => RunSpeakPipeline(targetVoice, text, sentences, speed, audioOutputId, generation, ct), CancellationToken.None);
     }
 
     public void Pause()
@@ -241,13 +243,16 @@ public sealed class SherpaTtsService : ITtsService
 
     private void RunSpeakPipeline(
         DiscoveredPiperVoice voice,
-        IReadOnlyList<string> sentences,
+        string fullText,
+        IReadOnlyList<(string Text, int Start)> sentences,
         float speed,
         string? audioOutputId,
         int generation,
         CancellationToken ct)
     {
         bool gateAcquired = false;
+        CancellationTokenSource? progressCts = null;
+        Task? progressTask = null;
         try
         {
             _pipelineGate.Wait(ct);
@@ -266,7 +271,7 @@ public sealed class SherpaTtsService : ITtsService
                 return;
             }
 
-            var channel = Channel.CreateBounded<(short[] Samples, int SampleRate)>(
+            var channel = Channel.CreateBounded<(short[] Samples, int SampleRate, int SentenceIndex)>(
                 new BoundedChannelOptions(2)
                 {
                     SingleWriter = true,
@@ -274,12 +279,17 @@ public sealed class SherpaTtsService : ITtsService
                     FullMode = BoundedChannelFullMode.Wait
                 });
 
+            progressCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var progressToken = progressCts.Token;
+            progressTask = Task.Run(() => RunProgressLoop(fullText, sentences, generation, progressToken), CancellationToken.None);
+
             var producer = Task.Run(() =>
             {
                 try
                 {
-                    foreach (var sentence in sentences)
+                    for (int sIdx = 0; sIdx < sentences.Count; sIdx++)
                     {
+                        var sentence = sentences[sIdx].Text;
                         if (ct.IsCancellationRequested) break;
                         OfflineTtsGeneratedAudio audio;
                         lock (_genSync)
@@ -295,7 +305,7 @@ public sealed class SherpaTtsService : ITtsService
 
                             short[] pcm = FloatToPcm16(samples);
                             int sr = audio.SampleRate > 0 ? audio.SampleRate : tts.SampleRate;
-                            channel.Writer.WriteAsync((pcm, sr), ct).AsTask().GetAwaiter().GetResult();
+                            channel.Writer.WriteAsync((pcm, sr, sIdx), ct).AsTask().GetAwaiter().GetResult();
                         }
                         finally
                         {
@@ -318,7 +328,7 @@ public sealed class SherpaTtsService : ITtsService
                 while (channel.Reader.TryRead(out var chunk))
                 {
                     if (ct.IsCancellationRequested) break;
-                    _player.EnqueuePcm16(chunk.Samples, chunk.SampleRate, ct);
+                    _player.EnqueuePcm16(chunk.Samples, chunk.SampleRate, ct, chunk.SentenceIndex);
                 }
                 if (ct.IsCancellationRequested) break;
             }
@@ -341,9 +351,117 @@ public sealed class SherpaTtsService : ITtsService
         }
         finally
         {
+            if (progressCts is not null)
+            {
+                try { progressCts.Cancel(); } catch { }
+                try { progressTask?.Wait(500); } catch { }
+                try { progressCts.Dispose(); } catch { }
+            }
             if (gateAcquired)
                 _pipelineGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Polls the audio player to find which sentence is audible and estimates the word being
+    /// pronounced inside it (Piper doesn't expose word timings), raising <see cref="SpeechProgress"/>.
+    /// </summary>
+    private void RunProgressLoop(
+        string fullText,
+        IReadOnlyList<(string Text, int Start)> sentences,
+        int generation,
+        CancellationToken ct)
+    {
+        int lastStart = -1;
+        int lastLen = -1;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                if (generation != _speakGeneration) return;
+                if (_player.TryGetPlaybackPosition(out int tag, out double fraction) &&
+                    tag >= 0 && tag < sentences.Count)
+                {
+                    var (sText, sStart) = sentences[tag];
+                    var (wStart, wLen) = EstimateWordInSentence(fullText, sStart, sText.Length, fraction);
+                    if ((wStart != lastStart || wLen != lastLen) && generation == _speakGeneration && !ct.IsCancellationRequested)
+                    {
+                        lastStart = wStart;
+                        lastLen = wLen;
+                        SpeechProgress?.Invoke(wStart, wLen);
+                    }
+                }
+            }
+            catch
+            {
+                // Never let progress reporting break playback.
+            }
+
+            try { Task.Delay(45, ct).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { return; }
+        }
+    }
+
+    /// <summary>
+    /// Estimates which word of a sentence is being pronounced given the playback fraction of
+    /// that sentence's audio. Characters are weighted (punctuation adds pause time, spaces are
+    /// short) and the leading/trailing silence Piper adds is discounted.
+    /// Returns (start, length) in <paramref name="fullText"/> coordinates.
+    /// </summary>
+    internal static (int Start, int Length) EstimateWordInSentence(string fullText, int sentenceStart, int sentenceLength, double fraction)
+    {
+        if (sentenceLength <= 0 || sentenceStart < 0 || sentenceStart >= fullText.Length)
+            return (Math.Clamp(sentenceStart, 0, Math.Max(0, fullText.Length)), 0);
+        int sentenceEnd = Math.Min(fullText.Length, sentenceStart + sentenceLength);
+
+        // Discount leading (~3%) and trailing (~10%) silence of the synthesized audio.
+        double f = Math.Clamp((fraction - 0.03) / 0.87, 0, 1);
+
+        double total = 0;
+        for (int i = sentenceStart; i < sentenceEnd; i++)
+            total += CharWeight(fullText[i]);
+        if (total <= 0) return (sentenceStart, 0);
+
+        double target = f * total;
+        double acc = 0;
+        int pos = sentenceStart;
+        for (int i = sentenceStart; i < sentenceEnd; i++)
+        {
+            acc += CharWeight(fullText[i]);
+            pos = i;
+            if (acc >= target) break;
+        }
+
+        // Snap to the word containing pos (or the next word if we're on whitespace/punctuation).
+        int p = pos;
+        while (p < sentenceEnd && !char.IsLetterOrDigit(fullText[p])) p++;
+        if (p >= sentenceEnd)
+        {
+            p = pos;
+            while (p > sentenceStart && !char.IsLetterOrDigit(fullText[p])) p--;
+        }
+        int ws = p;
+        while (ws > sentenceStart && !char.IsWhiteSpace(fullText[ws - 1])) ws--;
+        int we = p;
+        while (we < sentenceEnd && !char.IsWhiteSpace(fullText[we])) we++;
+        // Trim surrounding punctuation from the highlighted word.
+        while (ws < we && !char.IsLetterOrDigit(fullText[ws])) ws++;
+        while (we > ws && !char.IsLetterOrDigit(fullText[we - 1])) we--;
+        if (we <= ws) return (p, 0);
+        return (ws, we - ws);
+    }
+
+    private static double CharWeight(char c)
+    {
+        if (char.IsLetterOrDigit(c)) return 1.0;
+        if (char.IsWhiteSpace(c)) return 0.35;
+        return c switch
+        {
+            ',' or ';' or ':' => 3.0,
+            '.' or '!' or '?' or '…' => 4.0,
+            '—' or '–' => 2.0,
+            _ => 0.3
+        };
     }
 
     private OfflineTts? EnsureModelLoaded(DiscoveredPiperVoice voice, CancellationToken ct)
@@ -495,7 +613,18 @@ public sealed class SherpaTtsService : ITtsService
 
     private static List<string> SplitSentences(string text)
     {
-        var result = new List<string>();
+        var parts = SplitSentencesWithOffsets(text);
+        var result = new List<string>(parts.Count);
+        foreach (var (t, _) in parts) result.Add(t);
+        return result;
+    }
+
+    /// <summary>
+    /// Splits text into trimmed sentences, returning each one with its start index in <paramref name="text"/>.
+    /// </summary>
+    internal static List<(string Text, int Start)> SplitSentencesWithOffsets(string text)
+    {
+        var result = new List<(string Text, int Start)>();
         int start = 0;
         for (int i = 0; i < text.Length; i++)
         {
@@ -509,17 +638,22 @@ public sealed class SherpaTtsService : ITtsService
                 int len = i - start + 1;
                 if (len > 0)
                 {
-                    string chunk = text.Substring(start, len).Trim();
-                    if (chunk.Length > 0) result.Add(chunk);
+                    AddTrimmed(result, text, start, len);
                     start = i + 1;
                 }
             }
         }
         if (start < text.Length)
-        {
-            string tail = text[start..].Trim();
-            if (tail.Length > 0) result.Add(tail);
-        }
+            AddTrimmed(result, text, start, text.Length - start);
         return result;
+    }
+
+    private static void AddTrimmed(List<(string Text, int Start)> result, string text, int start, int length)
+    {
+        int s = start;
+        int e = start + length;
+        while (s < e && char.IsWhiteSpace(text[s])) s++;
+        while (e > s && char.IsWhiteSpace(text[e - 1])) e--;
+        if (e > s) result.Add((text.Substring(s, e - s), s));
     }
 }

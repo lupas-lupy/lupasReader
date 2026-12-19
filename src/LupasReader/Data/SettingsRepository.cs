@@ -111,6 +111,8 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.TtsAutoAdvanceChapter), out v) && bool.TryParse(v, out b)) s.TtsAutoAdvanceChapter = b;
         if (map.TryGetValue(nameof(AppSettings.TtsHighlightParagraph), out v) && bool.TryParse(v, out b)) s.TtsHighlightParagraph = b;
         if (map.TryGetValue(nameof(AppSettings.TtsAutoScroll), out v) && bool.TryParse(v, out b)) s.TtsAutoScroll = b;
+        if (map.TryGetValue(nameof(AppSettings.TtsTrackingMode), out v) && int.TryParse(v, out i)) s.TtsTrackingMode = Math.Clamp(i, 0, 2);
+        if (map.TryGetValue(nameof(AppSettings.TtsDimReadText), out v) && bool.TryParse(v, out b)) s.TtsDimReadText = b;
 
         if (map.TryGetValue(nameof(AppSettings.ExplorerRememberDriveFolder), out v) && bool.TryParse(v, out b)) s.ExplorerRememberDriveFolder = b;
         if (map.TryGetValue(nameof(AppSettings.AddToLibraryFromExplorer), out v) && bool.TryParse(v, out b)) s.AddToLibraryFromExplorer = b;
@@ -271,6 +273,8 @@ public sealed class SettingsRepository
             (nameof(AppSettings.TtsAutoAdvanceChapter), s.TtsAutoAdvanceChapter),
             (nameof(AppSettings.TtsHighlightParagraph), s.TtsHighlightParagraph),
             (nameof(AppSettings.TtsAutoScroll), s.TtsAutoScroll),
+            (nameof(AppSettings.TtsTrackingMode), s.TtsTrackingMode),
+            (nameof(AppSettings.TtsDimReadText), s.TtsDimReadText),
             (nameof(AppSettings.ExplorerRememberDriveFolder), s.ExplorerRememberDriveFolder),
             (nameof(AppSettings.AddToLibraryFromExplorer), s.AddToLibraryFromExplorer),
             (nameof(AppSettings.AddToLibraryFromExternal), s.AddToLibraryFromExternal),

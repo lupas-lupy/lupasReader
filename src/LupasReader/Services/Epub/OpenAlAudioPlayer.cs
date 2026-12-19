@@ -22,6 +22,10 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
     private bool _paused;
     private bool _disposed;
 
+    // Mirror of the OpenAL buffer queue (same order) so we can tell which tagged chunk is
+    // currently audible and how far into it playback is.
+    private readonly Queue<(int Tag, int SampleCount)> _queuedInfo = new();
+
     public static IReadOnlyList<TtsAudioOutputChoice> GetOutputDevices()
     {
         var list = new List<TtsAudioOutputChoice>();
@@ -102,7 +106,7 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
         }
     }
 
-    public void EnqueuePcm16(short[] samples, int sampleRate, CancellationToken ct)
+    public void EnqueuePcm16(short[] samples, int sampleRate, CancellationToken ct, int tag = -1)
     {
         if (samples.Length == 0 || ct.IsCancellationRequested) return;
 
@@ -123,6 +127,7 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
                         _al.BufferData(buf, BufferFormat.Mono16, ptr, samples.Length * sizeof(short), sampleRate);
                     }
                     _al.SourceQueueBuffers(_source, 1, &buf);
+                    _queuedInfo.Enqueue((tag, samples.Length));
 
                     if (!_paused)
                     {
@@ -208,6 +213,44 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
                 }
                 catch { }
             }
+            _queuedInfo.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Reports which tagged chunk is currently playing and the playback fraction within it.
+    /// </summary>
+    public bool TryGetPlaybackPosition(out int tag, out double fraction)
+    {
+        tag = -1;
+        fraction = 0;
+        lock (_sync)
+        {
+            if (_disposed || _al is null || _source == 0) return false;
+            try
+            {
+                ReclaimProcessedBuffersLocked();
+                if (_queuedInfo.Count == 0) return false;
+
+                // AL_SAMPLE_OFFSET is relative to the start of the first still-queued buffer.
+                _al.GetSourceProperty(_source, GetSourceInteger.SampleOffset, out int offset);
+                offset = Math.Max(0, offset);
+                foreach (var (t, count) in _queuedInfo)
+                {
+                    if (offset < count || count <= 0)
+                    {
+                        tag = t;
+                        fraction = count > 0 ? Math.Clamp((double)offset / count, 0, 1) : 0;
+                        return true;
+                    }
+                    offset -= count;
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
         }
     }
 
@@ -220,6 +263,8 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
         uint* bufs = stackalloc uint[processed];
         _al.SourceUnqueueBuffers(_source, processed, bufs);
         _al.DeleteBuffers(processed, bufs);
+        for (int i = 0; i < processed && _queuedInfo.Count > 0; i++)
+            _queuedInfo.Dequeue();
     }
 
     private void CloseDeviceLocked()
@@ -234,6 +279,7 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
         }
         catch { }
         _source = 0;
+        _queuedInfo.Clear();
 
         try
         {

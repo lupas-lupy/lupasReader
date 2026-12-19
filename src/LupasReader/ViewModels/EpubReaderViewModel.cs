@@ -111,6 +111,24 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _ttsAutoAdvanceChapter = true;
     [ObservableProperty] private bool _ttsHighlightParagraph = true;
     [ObservableProperty] private bool _ttsAutoScroll = true;
+    [ObservableProperty] private int _ttsTrackingModeIndex = 2;
+    [ObservableProperty] private bool _ttsDimReadText = true;
+    public ObservableCollection<string> TtsTrackingModes { get; } = [];
+    /// <summary>
+    /// Start of the word currently being spoken, as a char offset into the concatenated inline
+    /// text of <see cref="TtsActiveBlock"/> (-1 when unknown).
+    /// </summary>
+    public int TtsWordStart { get; private set; } = -1;
+    public int TtsWordLength { get; private set; }
+    /// <summary>True when the line/word tracker should be drawn for the active block.</summary>
+    public bool IsTtsTrackingActive =>
+        TtsTrackingModeIndex > 0 && IsTtsPlaying && TtsWordStart >= 0 &&
+        TtsActiveBlock is { Kind: not EpubBlockKind.Table };
+    /// <summary>Raised on the UI thread when the spoken word changes (no page rebuild needed).</summary>
+    public event Action? TtsSpeechPositionChanged;
+    private int _ttsSpokenBaseOffset;
+    private int _ttsSpokenLength;
+    private int _ttsSpeakSerial;
     [ObservableProperty] private int _ttsSleepTimerIndex;
     [ObservableProperty] private int _ttsActiveBlockIndex = -1;
     public EpubContentBlock? TtsActiveBlock { get; private set; }
@@ -411,6 +429,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             RebuildTtsSleepTimers();
             _tts.SpeakCompleted += OnTtsSpeakCompleted;
             _tts.IsLoadingChanged += OnTtsLoadingChanged;
+            _tts.SpeechProgress += OnTtsSpeechProgress;
             UpdateTtsCapabilities();
         }
 
@@ -425,6 +444,9 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         TtsAutoAdvanceChapter = _settings.TtsAutoAdvanceChapter;
         TtsHighlightParagraph = _settings.TtsHighlightParagraph;
         TtsAutoScroll = _settings.TtsAutoScroll;
+        RebuildTtsTrackingModes();
+        TtsTrackingModeIndex = Math.Clamp(_settings.TtsTrackingMode, 0, 2);
+        TtsDimReadText = _settings.TtsDimReadText;
         if (TtsLanguages.Count > 0)
         {
             int lIdx = TtsLanguages.ToList().FindIndex(l => string.Equals(l.Code, _settings.TtsLanguageFilter, StringComparison.OrdinalIgnoreCase));
@@ -473,6 +495,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         _loc.PropertyChanged += (_, _) =>
         {
             UpdateStatus();
+            RebuildTtsTrackingModes();
             if (_tts is { IsSupported: true })
             {
                 RebuildTtsLanguages();
@@ -1401,6 +1424,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         {
             _tts.SpeakCompleted -= OnTtsSpeakCompleted;
             _tts.IsLoadingChanged -= OnTtsLoadingChanged;
+            _tts.SpeechProgress -= OnTtsSpeechProgress;
             _tts.Stop();
         }
         _ttsPauseDelayCts?.Cancel();
@@ -1857,6 +1881,9 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         IsTtsPaused = false;
         TtsActiveBlockIndex = -1;
         TtsActiveBlock = null;
+        TtsWordStart = -1;
+        TtsWordLength = 0;
+        _ttsSpeakSerial++;
         _ttsReadingChapterIndex = -1;
         _ttsReadingPages = [];
         _ttsReadingPageIndex = 0;
@@ -2252,7 +2279,17 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
                 {
                     if (userFollowingTts)
                     {
-                        NextStep();
+                        if (IsPaginatedMode && p != CurrentPageInChapter)
+                        {
+                            CurrentPageInChapter = p;
+                            VisibleBlocks = _paginatedPages[p];
+                            UpdateStatus();
+                            NotifyLayoutMetricsChanged();
+                        }
+                        else if (!IsPaginatedMode && p != _ttsReadingPageIndex)
+                        {
+                            NextStep();
+                        }
                         SpeakVisibleBlock(i);
                     }
                     else
@@ -2348,8 +2385,17 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         var block = pages[pageIndex][blockIndex];
         string text = ExtractPlainText(block);
         if (string.IsNullOrWhiteSpace(text)) return;
+        // Offset of the spoken text inside the raw concatenated inline text (what the view renders),
+        // so engine-reported positions can be mapped back onto the paragraph on screen.
+        string rawInlineText = block.Inlines.Count > 0 ? string.Concat(block.Inlines.Select(s => s.Text)) : "";
+        int baseOffset = rawInlineText.Length - rawInlineText.TrimStart().Length;
         if (startCharOffset > 0 && startCharOffset < text.Length)
-            text = text[startCharOffset..].TrimStart();
+        {
+            string sub = text[startCharOffset..];
+            string trimmedSub = sub.TrimStart();
+            baseOffset += startCharOffset + (sub.Length - trimmedSub.Length);
+            text = trimmedSub;
+        }
         if (string.IsNullOrWhiteSpace(text)) return;
 
         string? voiceId = TtsVoiceIndex >= 0 && TtsVoiceIndex < TtsVoices.Count
@@ -2368,6 +2414,11 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         _ttsReadingPageIndex = pageIndex;
         _ttsReadingBlockIndex = blockIndex;
         TtsActiveBlock = block;
+        _ttsSpeakSerial++;
+        _ttsSpokenBaseOffset = baseOffset;
+        _ttsSpokenLength = text.Length;
+        TtsWordStart = baseOffset;
+        TtsWordLength = 0;
 
         bool visibleOnCurrentPage = chapterIndex == CurrentChapterIndex &&
                                     (!IsPaginatedMode || pageIndex == CurrentPageInChapter);
@@ -2383,6 +2434,54 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         _ttsAdvancePending = true;
     }
 
+    private void OnTtsSpeechProgress(int index, int length)
+    {
+        // Raised on a background thread; capture the speak serial so late events from a previous
+        // paragraph are discarded once a new one has started.
+        int serial = Volatile.Read(ref _ttsSpeakSerial);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed || !IsTtsPlaying || serial != _ttsSpeakSerial || TtsActiveBlock is null) return;
+            if (index < 0 || index > _ttsSpokenLength) return;
+            int len = Math.Clamp(length, 0, _ttsSpokenLength - index);
+            int start = _ttsSpokenBaseOffset + index;
+            if (start == TtsWordStart && len == TtsWordLength) return;
+            TtsWordStart = start;
+            TtsWordLength = len;
+            TtsSpeechPositionChanged?.Invoke();
+        });
+    }
+
+    private void RebuildTtsTrackingModes()
+    {
+        int prevIdx = TtsTrackingModeIndex;
+        bool prevSuppress = _suppressOptionSave;
+        _suppressOptionSave = true;
+        TtsTrackingModes.Clear();
+        TtsTrackingModes.Add(_loc["epub.ttsTrackingNone"]);
+        TtsTrackingModes.Add(_loc["epub.ttsTrackingLine"]);
+        TtsTrackingModes.Add(_loc["epub.ttsTrackingLineWord"]);
+        TtsTrackingModeIndex = Math.Clamp(prevIdx, 0, TtsTrackingModes.Count - 1);
+        _suppressOptionSave = prevSuppress;
+    }
+
+    partial void OnTtsTrackingModeIndexChanged(int value)
+    {
+        if (_suppressOptionSave || value < 0) return;
+        _settings.TtsTrackingMode = Math.Clamp(value, 0, 2);
+        _settingsRepo.Set(nameof(AppSettings.TtsTrackingMode), _settings.TtsTrackingMode);
+        if (IsTtsPlaying)
+            ContentUpdated?.Invoke();
+    }
+
+    partial void OnTtsDimReadTextChanged(bool value)
+    {
+        if (_suppressOptionSave) return;
+        _settings.TtsDimReadText = value;
+        _settingsRepo.Set(nameof(AppSettings.TtsDimReadText), value);
+        TtsSpeechPositionChanged?.Invoke();
+    }
+
     private void OnTtsSpeakCompleted(object? sender, EventArgs e)
     {
         Dispatcher.UIThread.Post(async () =>
@@ -2390,7 +2489,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             if (_disposed || !IsTtsPlaying || IsTtsPaused || !_ttsAdvancePending) return;
             _ttsAdvancePending = false;
 
-            int pauseMs = Math.Clamp(TtsParagraphPauseMs, 0, 1000);
+            // Skip the inter-paragraph pause when a paragraph is split across two pages
+            // so narration continues smoothly across the page turn.
+            bool isMidParagraphSplit = TtsActiveBlock?.ContinuesOnNextPage == true;
+            int pauseMs = isMidParagraphSplit ? 0 : Math.Clamp(TtsParagraphPauseMs, 0, 1000);
             if (pauseMs > 0)
             {
                 CancelTtsPauseDelay();

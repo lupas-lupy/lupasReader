@@ -249,6 +249,10 @@ public sealed class AppSettings
     public bool TtsAutoAdvanceChapter { get; set; } = true;
     public bool TtsHighlightParagraph { get; set; } = true;
     public bool TtsAutoScroll { get; set; } = true;
+    /// <summary>Live reading tracker: 0 = off, 1 = current line, 2 = current line + word.</summary>
+    public int TtsTrackingMode { get; set; } = 2;
+    /// <summary>Fade the already-read part of the paragraph being spoken.</summary>
+    public bool TtsDimReadText { get; set; } = true;
 
     public string OcrEngine { get; set; } = "windows";
     public string OcrLanguageTag { get; set; } = "auto";

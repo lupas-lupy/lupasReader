@@ -24,6 +24,7 @@ public partial class EpubReaderView : UserControl
     private const double EdgeRevealZonePx = 16.0;
     private static readonly IBrush SearchMatchBrush = new SolidColorBrush(Color.FromArgb(145, 255, 210, 63));
     private static readonly IBrush TtsHighlightBrush = new SolidColorBrush(Color.FromArgb(78, 123, 97, 255));
+    private static readonly IBrush TtsHighlightSoftBrush = new SolidColorBrush(Color.FromArgb(26, 123, 97, 255));
     private static readonly IBrush TtsHighlightBorderBrush = new SolidColorBrush(Color.FromArgb(220, 145, 120, 255));
 
     private EpubReaderViewModel? _vm;
@@ -75,6 +76,8 @@ public partial class EpubReaderView : UserControl
     private (int BlockIndex, string? TargetText, int StartChar)? _pendingScrollTarget;
     private bool _contentUpdatePending;
     private Control? _activeTtsControl;
+    private JustifiedParagraphControl? _activeTtsParagraph;
+    private double _lastTtsLineY = double.NaN;
 
     public EpubReaderView()
     {
@@ -140,6 +143,7 @@ public partial class EpubReaderView : UserControl
         if (_vm is not null)
         {
             _vm.ContentUpdated -= OnContentUpdated;
+            _vm.TtsSpeechPositionChanged -= OnTtsSpeechPositionChanged;
             _vm.ScrollToBlockRequested -= OnScrollToBlockRequested;
             _vm.ScrollRestoreRequested -= OnScrollRestoreRequested;
             _vm.PropertyChanged -= OnVmPropertyChanged;
@@ -154,6 +158,7 @@ public partial class EpubReaderView : UserControl
         if (_vm is not null)
         {
             _vm.ContentUpdated += OnContentUpdated;
+            _vm.TtsSpeechPositionChanged += OnTtsSpeechPositionChanged;
             _vm.ScrollToBlockRequested += OnScrollToBlockRequested;
             _vm.ScrollRestoreRequested += OnScrollRestoreRequested;
             _vm.PropertyChanged += OnVmPropertyChanged;
@@ -320,6 +325,78 @@ public partial class EpubReaderView : UserControl
         matched.BringIntoView();
     }
 
+    private void OnTtsSpeechPositionChanged()
+    {
+        if (_vm is null) return;
+        ApplyTtsProgressToActiveControl();
+        if (_vm.IsScrollMode && _vm.TtsAutoScroll)
+            ScrollToActiveTtsLine(onlyIfLineChanged: true);
+    }
+
+    private void ApplyTtsProgressToActiveControl()
+    {
+        if (_vm is null || _activeTtsParagraph is not { } jpc) return;
+        if (_vm.IsTtsTrackingActive)
+        {
+            jpc.SetTtsProgress(
+                _vm.TtsWordStart + jpc.PrefixLength,
+                _vm.TtsWordLength,
+                showWord: _vm.TtsTrackingModeIndex >= 2,
+                dimRead: _vm.TtsDimReadText);
+        }
+        else
+        {
+            jpc.ClearTtsProgress();
+        }
+    }
+
+    private void ScrollToActiveTtsLine(bool onlyIfLineChanged = false)
+    {
+        if (_vm?.IsScrollMode != true || !_vm.TtsAutoScroll) return;
+        if (_activeTtsParagraph is { } jpc && jpc.GetTtsLineBounds() is { } lineBounds)
+        {
+            var pos = jpc.TranslatePoint(new Point(0, lineBounds.Y), ScrollBlocksPanel);
+            if (pos.HasValue && ChapterScroll.Viewport.Height > 0 && ChapterScroll.Extent.Height > ChapterScroll.Viewport.Height)
+            {
+                double lineY = pos.Value.Y;
+                if (onlyIfLineChanged && !double.IsNaN(_lastTtsLineY) && Math.Abs(lineY - _lastTtsLineY) < 1.0)
+                    return;
+                _lastTtsLineY = lineY;
+
+                double desiredY = ComputeScrollOffsetToShowTarget(
+                    lineY,
+                    lineBounds.Height,
+                    ChapterScroll.Offset.Y,
+                    ChapterScroll.Viewport.Height,
+                    ChapterScroll.Extent.Height);
+                if (Math.Abs(desiredY - ChapterScroll.Offset.Y) > 1.0)
+                    ChapterScroll.Offset = new Vector(ChapterScroll.Offset.X, desiredY);
+                return;
+            }
+        }
+
+        if (!onlyIfLineChanged && _activeTtsControl is { } ttsCtrl)
+            ttsCtrl.BringIntoView();
+    }
+
+    private static JustifiedParagraphControl? FindChildJustifiedParagraph(Control root)
+    {
+        if (root is JustifiedParagraphControl jpc) return jpc;
+        if (root is Border { Child: Control child })
+            return FindChildJustifiedParagraph(child);
+        if (root is Decorator { Child: Control decChild })
+            return FindChildJustifiedParagraph(decChild);
+        if (root is Panel panel)
+        {
+            foreach (var c in panel.Children)
+            {
+                if (c is Control cc && FindChildJustifiedParagraph(cc) is { } found)
+                    return found;
+            }
+        }
+        return null;
+    }
+
     private void OnContentUpdated()
     {
         _contentUpdatePending = true;
@@ -327,14 +404,15 @@ public partial class EpubReaderView : UserControl
         {
             _contentUpdatePending = false;
             RenderBlocks();
+            ApplyTtsProgressToActiveControl();
             if (_vm?.IsScrollMode == true)
             {
                 if (_pendingScrollTarget is not null)
                     Dispatcher.UIThread.Post(ScrollToPendingBlock, DispatcherPriority.Background);
                 else if (_vm.IsTtsPlaying)
                 {
-                    if (_vm.TtsAutoScroll && _activeTtsControl is { } ttsCtrl)
-                        Dispatcher.UIThread.Post(() => ttsCtrl.BringIntoView(), DispatcherPriority.Background);
+                    if (_vm.TtsAutoScroll && _activeTtsControl is not null)
+                        Dispatcher.UIThread.Post(() => ScrollToActiveTtsLine(onlyIfLineChanged: false), DispatcherPriority.Background);
                 }
                 else
                     ChapterScroll.Offset = new Vector(0, 0);
@@ -358,11 +436,21 @@ public partial class EpubReaderView : UserControl
         otherPanel.Children.Clear();
         targetPanel.Children.Clear();
         _activeTtsControl = null;
+        _activeTtsParagraph = null;
+        _lastTtsLineY = double.NaN;
 
         SelectionToolbar.IsVisible = false;
         _pendingSelection = null;
 
         PopulateBlocksPanel(targetPanel, _vm.VisibleBlocks, _vm, forMeasurement: false);
+
+        if (_activeTtsControl is not null)
+        {
+            _activeTtsParagraph = _activeTtsControl as JustifiedParagraphControl
+                ?? _activeTtsControl.GetVisualDescendants().OfType<JustifiedParagraphControl>().FirstOrDefault()
+                ?? FindChildJustifiedParagraph(_activeTtsControl);
+            ApplyTtsProgressToActiveControl();
+        }
 
         foreach (var jpc in targetPanel.GetVisualDescendants().OfType<JustifiedParagraphControl>())
         {
@@ -899,9 +987,10 @@ public partial class EpubReaderView : UserControl
         }
         if (result is not null && isTtsActive)
         {
+            bool hasLineTracker = vm.TtsTrackingModeIndex > 0 && block.Kind is not EpubBlockKind.Table;
             return new Border
             {
-                Background = TtsHighlightBrush,
+                Background = hasLineTracker ? TtsHighlightSoftBrush : TtsHighlightBrush,
                 BorderBrush = TtsHighlightBorderBrush,
                 BorderThickness = new Thickness(3, 0, 0, 0),
                 CornerRadius = new CornerRadius(0, 6, 6, 0),
@@ -1418,12 +1507,14 @@ public partial class EpubReaderView : UserControl
 
         bool hasCssInline = vm.EffectiveRespectPublisherCss && HasCssInlineStyles(block);
         bool hasLinksOrSup = HasLinksOrSuperscripts(block);
+        bool isTtsTrackedBlock = vm.TtsTrackingModeIndex > 0 && vm.TtsActiveBlock is not null && ReferenceEquals(block, vm.TtsActiveBlock);
         bool useRichControl =
             alignment == TextAlignment.Justify ||
             alignment is TextAlignment.Center or TextAlignment.Right ||
             indentPx > 0.1 ||
             hasCssInline ||
-            hasLinksOrSup;
+            hasLinksOrSup ||
+            isTtsTrackedBlock;
 
         if (!useRichControl)
         {

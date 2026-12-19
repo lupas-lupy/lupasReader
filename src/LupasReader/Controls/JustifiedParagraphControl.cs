@@ -153,6 +153,110 @@ public sealed class JustifiedParagraphControl : Control
         InvalidateVisual();
     }
 
+    // ── TTS live reading tracker ──
+    private bool _ttsActive;
+    private int _ttsWordStart;
+    private int _ttsWordLength;
+    private bool _ttsShowWord;
+    private bool _ttsDimRead;
+    private int _ttsLineIndex = -1;
+    private Rect? _ttsBandFrom;
+    private Rect? _ttsBandCurrent;
+    private long _ttsBandAnimStartTicks;
+    private const double TtsBandAnimMs = 140;
+
+    /// <summary>Length of the visual prefix (e.g. list bullet) prepended to the paragraph text.</summary>
+    public int PrefixLength => _prefix?.Length ?? 0;
+
+    /// <summary>
+    /// Shows the live TTS tracker: a band over the line being read, optionally the word, and
+    /// optionally fades the already-read text. <paramref name="wordStart"/> is in control text
+    /// coordinates (prefix included).
+    /// </summary>
+    public void SetTtsProgress(int wordStart, int wordLength, bool showWord, bool dimRead)
+    {
+        bool changed = !_ttsActive || wordStart != _ttsWordStart || wordLength != _ttsWordLength ||
+                       showWord != _ttsShowWord || dimRead != _ttsDimRead;
+        _ttsActive = true;
+        _ttsWordStart = Math.Max(0, wordStart);
+        _ttsWordLength = Math.Max(0, wordLength);
+        _ttsShowWord = showWord;
+        _ttsDimRead = dimRead;
+
+        double w = Bounds.Width > 0 ? Bounds.Width : _targetWidth;
+        EnsureComposed(w);
+        int newLine = FindLineIndexForChar(_ttsWordStart);
+        if (newLine != _ttsLineIndex)
+        {
+            var target = GetLineBandRect(newLine, w);
+            // Animate from wherever the band currently is (handles quick consecutive changes).
+            _ttsBandFrom = _ttsLineIndex >= 0 ? (CurrentAnimatedBand(w) ?? target) : null;
+            _ttsBandCurrent = target;
+            _ttsBandAnimStartTicks = Environment.TickCount64;
+            _ttsLineIndex = newLine;
+            changed = true;
+        }
+        if (changed) InvalidateVisual();
+    }
+
+    public void ClearTtsProgress()
+    {
+        if (!_ttsActive) return;
+        _ttsActive = false;
+        _ttsLineIndex = -1;
+        _ttsBandFrom = null;
+        _ttsBandCurrent = null;
+        InvalidateVisual();
+    }
+
+    /// <summary>Bounds (in control coordinates) of the line currently being read, if any.</summary>
+    public Rect? GetTtsLineBounds()
+    {
+        if (!_ttsActive) return null;
+        double w = Bounds.Width > 0 ? Bounds.Width : _targetWidth;
+        EnsureComposed(w);
+        int idx = FindLineIndexForChar(_ttsWordStart);
+        if (idx < 0) return null;
+        var line = _composedLines[idx];
+        return new Rect(0, line.Y, w, line.Height);
+    }
+
+    private int FindLineIndexForChar(int charIndex)
+    {
+        if (_composedLines.Count == 0) return -1;
+        for (int i = 0; i < _composedLines.Count; i++)
+        {
+            var line = _composedLines[i];
+            if (charIndex < line.EndChar) return i;
+            // Char falls in trimmed whitespace between this line and the next one.
+            if (i + 1 < _composedLines.Count && charIndex < _composedLines[i + 1].StartChar)
+                return i + 1;
+        }
+        return _composedLines.Count - 1;
+    }
+
+    private Rect? GetLineBandRect(int lineIndex, double width)
+    {
+        if (lineIndex < 0 || lineIndex >= _composedLines.Count) return null;
+        var line = _composedLines[lineIndex];
+        return new Rect(-6, line.Y, width + 10, line.Height);
+    }
+
+    private Rect? CurrentAnimatedBand(double width)
+    {
+        if (_ttsBandCurrent is not { } to) return null;
+        if (_ttsBandFrom is not { } from) return to;
+        double t = (Environment.TickCount64 - _ttsBandAnimStartTicks) / TtsBandAnimMs;
+        if (t >= 1) return to;
+        t = Math.Clamp(t, 0, 1);
+        double e = 1 - Math.Pow(1 - t, 3); // ease-out cubic
+        return new Rect(
+            from.X + (to.X - from.X) * e,
+            from.Y + (to.Y - from.Y) * e,
+            from.Width + (to.Width - from.Width) * e,
+            from.Height + (to.Height - from.Height) * e);
+    }
+
     public JustifiedParagraphControl(
         IReadOnlyList<EpubInlineSpan> inlines,
         FontFamily fontFamily,
@@ -792,6 +896,25 @@ public sealed class JustifiedParagraphControl : Control
         // Transparent fill so hit-testing works across the entire paragraph bounds
         context.FillRectangle(Brushes.Transparent, new Rect(0, 0, w, _totalHeight));
 
+        bool isDarkPage = _pageBgColor.HasValue && EpubContrastHelper.RelativeLuminance(_pageBgColor.Value) < 0.35;
+        if (_ttsActive && _composedLines.Count > 0)
+        {
+            // Line band (animated between lines) + accent marker in the left gutter.
+            var band = CurrentAnimatedBand(w);
+            if (band is { } b)
+            {
+                context.DrawRectangle(isDarkPage ? TtsLineBrushDark : TtsLineBrushLight, null, b, 5, 5);
+                var marker = new Rect(b.X - 7, b.Y + b.Height * 0.15, 3.5, b.Height * 0.7);
+                context.DrawRectangle(isDarkPage ? TtsMarkerBrushDark : TtsMarkerBrushLight, null, marker, 1.75, 1.75);
+
+                if (_ttsBandFrom is not null &&
+                    Environment.TickCount64 - _ttsBandAnimStartTicks < TtsBandAnimMs)
+                {
+                    TopLevel.GetTopLevel(this)?.RequestAnimationFrame(_ => InvalidateVisual());
+                }
+            }
+        }
+
         foreach (var line in _composedLines)
         {
             if (_inlineBgSpans.Count > 0)
@@ -809,6 +932,10 @@ public sealed class JustifiedParagraphControl : Control
             if (HasSelection && _selEnd > line.StartChar && _selStart < line.EndChar)
                 DrawCharRangeHighlight(context, line, _selStart, _selEnd, SelectionBrush);
 
+            if (_ttsActive && _ttsShowWord && _ttsWordLength > 0)
+                DrawCharRangeHighlight(context, line, _ttsWordStart, _ttsWordStart + _ttsWordLength,
+                    isDarkPage ? TtsWordBrushDark : TtsWordBrushLight, rounded: true);
+
             foreach (var frag in line.Fragments)
             {
                 if (!frag.IsWhitespace)
@@ -825,14 +952,33 @@ public sealed class JustifiedParagraphControl : Control
                 }
             }
         }
+
+        // Fade the text that has already been read (drawn over the glyphs with the page colour).
+        if (_ttsActive && _ttsDimRead && _ttsWordStart > 0 && _pageBgColor is { } pageBg)
+        {
+            var fade = new SolidColorBrush(Color.FromArgb(isDarkPage ? (byte)120 : (byte)105, pageBg.R, pageBg.G, pageBg.B));
+            foreach (var line in _composedLines)
+            {
+                if (line.StartChar >= _ttsWordStart) break;
+                DrawCharRangeHighlight(context, line, 0, _ttsWordStart, fade);
+            }
+        }
     }
+
+    private static readonly IBrush TtsLineBrushLight = new SolidColorBrush(Color.FromArgb(46, 109, 79, 230));
+    private static readonly IBrush TtsLineBrushDark = new SolidColorBrush(Color.FromArgb(52, 167, 139, 250));
+    private static readonly IBrush TtsMarkerBrushLight = new SolidColorBrush(Color.FromArgb(235, 109, 79, 230));
+    private static readonly IBrush TtsMarkerBrushDark = new SolidColorBrush(Color.FromArgb(235, 180, 156, 255));
+    private static readonly IBrush TtsWordBrushLight = new SolidColorBrush(Color.FromArgb(120, 255, 196, 61));
+    private static readonly IBrush TtsWordBrushDark = new SolidColorBrush(Color.FromArgb(110, 255, 200, 87));
 
     private static void DrawCharRangeHighlight(
         DrawingContext context,
         ComposedLine line,
         int rangeStart,
         int rangeEnd,
-        IBrush brush)
+        IBrush brush,
+        bool rounded = false)
     {
         if (rangeEnd <= line.StartChar || rangeStart >= line.EndChar) return;
         int selLineStart = Math.Max(rangeStart, line.StartChar);
@@ -853,7 +999,12 @@ public sealed class JustifiedParagraphControl : Control
         }
 
         if (rectLeft.HasValue && rectRight > rectLeft.Value)
-            context.FillRectangle(brush, new Rect(rectLeft.Value, line.Y, rectRight - rectLeft.Value, line.Height));
+        {
+            if (rounded)
+                context.DrawRectangle(brush, null, new Rect(rectLeft.Value - 2, line.Y + 1, rectRight - rectLeft.Value + 4, Math.Max(1, line.Height - 2)), 4, 4);
+            else
+                context.FillRectangle(brush, new Rect(rectLeft.Value, line.Y, rectRight - rectLeft.Value, line.Height));
+        }
     }
 
     private void DisposeCachedLayouts()

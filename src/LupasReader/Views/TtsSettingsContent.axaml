@@ -121,6 +121,11 @@
 
       <StackPanel Spacing="8" Margin="0,4,0,0">
         <CheckBox IsChecked="{Binding TtsHighlightParagraph}" Content="{Binding Loc[epub.ttsHighlight]}" FontSize="12.5" />
+        <StackPanel Spacing="3">
+          <TextBlock Text="{Binding Loc[epub.ttsTrackingMode]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+          <ComboBox Classes="setting-field" ItemsSource="{Binding TtsTrackingModes}" SelectedIndex="{Binding TtsTrackingModeIndex}" HorizontalAlignment="Stretch" />
+        </StackPanel>
+        <CheckBox IsChecked="{Binding TtsDimReadText}" Content="{Binding Loc[epub.ttsDimReadText]}" FontSize="12.5" />
         <CheckBox IsChecked="{Binding TtsAutoAdvanceChapter}" Content="{Binding Loc[epub.ttsAutoAdvance]}" FontSize="12.5" />
         <CheckBox IsChecked="{Binding TtsAutoScroll}" Content="{Binding Loc[epub.ttsAutoScroll]}" FontSize="12.5" />
       </StackPanel>

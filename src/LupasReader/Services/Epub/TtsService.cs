@@ -53,6 +53,13 @@ public interface ITtsService : IDisposable
     void Stop();
     event EventHandler? SpeakCompleted;
     event Action<bool>? IsLoadingChanged { add { } remove { } }
+
+    /// <summary>
+    /// Raised (from a background thread) while speaking, reporting the word currently being
+    /// pronounced as (charIndex, length) relative to the text passed to <see cref="Speak"/>.
+    /// Engines without exact word timing report an estimated position.
+    /// </summary>
+    event Action<int, int>? SpeechProgress { add { } remove { } }
 }
 
 public static class TtsServiceFactory
@@ -81,16 +88,25 @@ public sealed class CompositeTtsService : ITtsService
     private readonly SherpaTtsService? _sherpa;
     private ITtsService? _active;
     private bool _disposed;
+    private readonly Action<int, int> _systemProgressHandler;
+    private readonly Action<int, int> _sherpaProgressHandler;
 
     public CompositeTtsService(ITtsService? system, SherpaTtsService? sherpa)
     {
         _system = system;
         _sherpa = sherpa;
-        if (_system is not null) _system.SpeakCompleted += OnInnerSpeakCompleted;
+        _systemProgressHandler = (i, l) => { if (ReferenceEquals(_active, _system)) SpeechProgress?.Invoke(i, l); };
+        _sherpaProgressHandler = (i, l) => { if (ReferenceEquals(_active, _sherpa)) SpeechProgress?.Invoke(i, l); };
+        if (_system is not null)
+        {
+            _system.SpeakCompleted += OnInnerSpeakCompleted;
+            _system.SpeechProgress += _systemProgressHandler;
+        }
         if (_sherpa is not null)
         {
             _sherpa.SpeakCompleted += OnInnerSpeakCompleted;
             _sherpa.IsLoadingChanged += OnInnerLoadingChanged;
+            _sherpa.SpeechProgress += _sherpaProgressHandler;
         }
     }
 
@@ -100,6 +116,7 @@ public sealed class CompositeTtsService : ITtsService
 
     public event EventHandler? SpeakCompleted;
     public event Action<bool>? IsLoadingChanged;
+    public event Action<int, int>? SpeechProgress;
 
     public bool SupportsPitch(string? voiceId)
     {
@@ -209,11 +226,16 @@ public sealed class CompositeTtsService : ITtsService
     {
         if (_disposed) return;
         _disposed = true;
-        if (_system is not null) _system.SpeakCompleted -= OnInnerSpeakCompleted;
+        if (_system is not null)
+        {
+            _system.SpeakCompleted -= OnInnerSpeakCompleted;
+            _system.SpeechProgress -= _systemProgressHandler;
+        }
         if (_sherpa is not null)
         {
             _sherpa.SpeakCompleted -= OnInnerSpeakCompleted;
             _sherpa.IsLoadingChanged -= OnInnerLoadingChanged;
+            _sherpa.SpeechProgress -= _sherpaProgressHandler;
         }
         try { _system?.Dispose(); } catch { }
         try { _sherpa?.Dispose(); } catch { }
@@ -255,6 +277,16 @@ public sealed class WindowsTtsService : ITtsService
     private int _speakGeneration;
     private bool _paused;
     private bool _disposed;
+
+    // Word-progress tracking: when speaking XML (pitch), SAPI reports positions in the XML
+    // string, so we keep a map from XML index → original text index.
+    private int[]? _xmlToTextMap;
+    private int _xmlPrefixLength;
+    private int _spokenTextLength;
+    private int _lastReportedWordPos = -1;
+    private int _lastReportedWordLen = -1;
+
+    public event Action<int, int>? SpeechProgress;
 
     public WindowsTtsService()
     {
@@ -407,18 +439,28 @@ public sealed class WindowsTtsService : ITtsService
 
             int pitch = Math.Clamp((int)Math.Round(pitchPercent / 5.0), -10, 10);
             bool spoke = false;
+            _spokenTextLength = text.Length;
+            _lastReportedWordPos = -1;
+            _lastReportedWordLen = -1;
+            _xmlToTextMap = null;
+            _xmlPrefixLength = 0;
             if (pitch != 0)
             {
                 try
                 {
-                    var escaped = SecurityElement.Escape(text) ?? text;
-                    var xml = $"<pitch absmiddle=\"{pitch}\">{escaped}</pitch>";
+                    var (escaped, map) = EscapeXmlWithMap(text);
+                    string prefix = $"<pitch absmiddle=\"{pitch}\">";
+                    var xml = prefix + escaped + "</pitch>";
+                    _xmlToTextMap = map;
+                    _xmlPrefixLength = prefix.Length;
                     _voice.Speak(xml, SvsFlagsAsync | SvsfIsXml);
                     spoke = true;
                 }
                 catch
                 {
                     spoke = false;
+                    _xmlToTextMap = null;
+                    _xmlPrefixLength = 0;
                 }
             }
 
@@ -736,6 +778,96 @@ public sealed class WindowsTtsService : ITtsService
         }
     }
 
+    /// <summary>
+    /// Reads SpVoice.Status.InputWordPosition/Length and maps it to the original text.
+    /// Returns null when the position hasn't changed since the last report.
+    /// </summary>
+    private (int Pos, int Len)? TryReadWordProgressLocked()
+    {
+        if (_voice is null) return null;
+        object? statusObj = null;
+        try
+        {
+            statusObj = _voice.Status;
+            if (statusObj is null) return null;
+            dynamic status = statusObj;
+            int pos = (int)status.InputWordPosition;
+            int len = (int)status.InputWordLength;
+            if (pos == _lastReportedWordPos && len == _lastReportedWordLen) return null;
+            _lastReportedWordPos = pos;
+            _lastReportedWordLen = len;
+
+            var mapped = MapWordPosition(pos, len, _xmlToTextMap, _xmlPrefixLength, _spokenTextLength);
+            return mapped;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (statusObj is not null && Marshal.IsComObject(statusObj))
+            {
+                try { Marshal.ReleaseComObject(statusObj); } catch { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Maps a SAPI word position (which may refer to an XML-wrapped string) back to the
+    /// original text. Returns null if the position is outside the spoken text.
+    /// </summary>
+    internal static (int Pos, int Len)? MapWordPosition(int pos, int len, int[]? xmlToTextMap, int xmlPrefixLength, int textLength)
+    {
+        if (pos < 0 || textLength <= 0) return null;
+        len = Math.Max(0, len);
+        if (xmlToTextMap is null)
+        {
+            if (pos >= textLength) return null;
+            return (pos, Math.Min(len, textLength - pos));
+        }
+
+        int start = pos - xmlPrefixLength;
+        if (start < 0 || start >= xmlToTextMap.Length) return null;
+        int endXml = Math.Clamp(start + Math.Max(1, len) - 1, start, xmlToTextMap.Length - 1);
+        int origStart = xmlToTextMap[start];
+        int origEnd = xmlToTextMap[endXml] + 1;
+        return (origStart, len == 0 ? 0 : Math.Max(0, origEnd - origStart));
+    }
+
+    /// <summary>
+    /// XML-escapes text while keeping a map from each escaped character index to the index
+    /// of the original character it came from.
+    /// </summary>
+    internal static (string Escaped, int[] Map) EscapeXmlWithMap(string text)
+    {
+        var sb = new System.Text.StringBuilder(text.Length + 16);
+        var map = new List<int>(text.Length + 16);
+        for (int i = 0; i < text.Length; i++)
+        {
+            string piece = text[i] switch
+            {
+                '<' => "&lt;",
+                '>' => "&gt;",
+                '"' => "&quot;",
+                '\'' => "&apos;",
+                '&' => "&amp;",
+                _ => null!
+            };
+            if (piece is null)
+            {
+                sb.Append(text[i]);
+                map.Add(i);
+            }
+            else
+            {
+                sb.Append(piece);
+                for (int k = 0; k < piece.Length; k++) map.Add(i);
+            }
+        }
+        return (sb.ToString(), map.ToArray());
+    }
+
     private void CancelWaitLocked()
     {
         if (_waitCts is null) return;
@@ -749,6 +881,7 @@ public sealed class WindowsTtsService : ITtsService
         while (!ct.IsCancellationRequested)
         {
             bool completed = false;
+            (int Pos, int Len)? progress = null;
             lock (_sync)
             {
                 if (_disposed || _voice is null || ct.IsCancellationRequested || generation != _speakGeneration)
@@ -764,7 +897,15 @@ public sealed class WindowsTtsService : ITtsService
                     {
                         return;
                     }
+
+                    if (!completed)
+                        progress = TryReadWordProgressLocked();
                 }
+            }
+
+            if (progress is { } p && !ct.IsCancellationRequested && generation == _speakGeneration)
+            {
+                try { SpeechProgress?.Invoke(p.Pos, p.Len); } catch { }
             }
 
             if (completed)
