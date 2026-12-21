@@ -158,6 +158,8 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.GuidedViewAutoTts), out v) && bool.TryParse(v, out b)) s.GuidedViewAutoTts = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewAutoTtsTranslate), out v) && bool.TryParse(v, out b)) s.GuidedViewAutoTtsTranslate = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewAutoAdvance), out v) && bool.TryParse(v, out b)) s.GuidedViewAutoAdvance = b;
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewTtsBlockDelayMs), out v) && int.TryParse(v, out i)) s.GuidedViewTtsBlockDelayMs = Math.Clamp(i, 0, 60000);
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewAdvanceDelayMs), out v) && int.TryParse(v, out i)) s.GuidedViewAdvanceDelayMs = Math.Clamp(i, 0, 60000);
         if (map.TryGetValue(nameof(AppSettings.GuidedViewLowercaseTts), out v) && bool.TryParse(v, out b)) s.GuidedViewLowercaseTts = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewShowTextHighlight), out v) && bool.TryParse(v, out b)) s.GuidedViewShowTextHighlight = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightColor), out v) && !string.IsNullOrWhiteSpace(v)) s.GuidedViewHighlightColor = v;
@@ -318,6 +320,8 @@ public sealed class SettingsRepository
             (nameof(AppSettings.GuidedViewAutoTts), s.GuidedViewAutoTts),
             (nameof(AppSettings.GuidedViewAutoTtsTranslate), s.GuidedViewAutoTtsTranslate),
             (nameof(AppSettings.GuidedViewAutoAdvance), s.GuidedViewAutoAdvance),
+            (nameof(AppSettings.GuidedViewTtsBlockDelayMs), s.GuidedViewTtsBlockDelayMs),
+            (nameof(AppSettings.GuidedViewAdvanceDelayMs), s.GuidedViewAdvanceDelayMs),
             (nameof(AppSettings.GuidedViewLowercaseTts), s.GuidedViewLowercaseTts),
             (nameof(AppSettings.GuidedViewShowTextHighlight), s.GuidedViewShowTextHighlight),
             (nameof(AppSettings.GuidedViewHighlightColor), s.GuidedViewHighlightColor),

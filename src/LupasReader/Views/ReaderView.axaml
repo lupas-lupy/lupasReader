@@ -462,6 +462,13 @@
             <CheckBox Content="{Binding Loc[guided.autoTts]}"
                       IsChecked="{Binding GuidedViewAutoTts, Mode=TwoWay}"
                       FontSize="12" />
+            <StackPanel IsVisible="{Binding GuidedViewAutoTts}" Margin="16,0,0,0">
+              <TextBlock Text="{Binding Loc[guided.ttsBlockDelay]}" FontSize="11.5"
+                         Foreground="{DynamicResource TextSecondaryBrush}" />
+              <NumericUpDown Margin="0,1,0,0" HorizontalAlignment="Left" MinWidth="140"
+                             Minimum="0" Maximum="60000" Increment="100"
+                             FormatString="0" Value="{Binding GuidedViewTtsBlockDelayMs, Mode=TwoWay}" FontSize="12" />
+            </StackPanel>
             <CheckBox Content="{Binding Loc[guided.autoTtsTranslate]}"
                       IsChecked="{Binding GuidedViewAutoTtsTranslate, Mode=TwoWay}"
                       IsVisible="{Binding ShowGuidedAutoTtsTranslateOption}"
@@ -471,6 +478,13 @@
                       IsChecked="{Binding GuidedViewAutoAdvance, Mode=TwoWay}"
                       IsEnabled="{Binding GuidedViewAutoTts}"
                       FontSize="12" />
+            <StackPanel IsVisible="{Binding GuidedViewAutoAdvance}" Margin="16,0,0,0">
+              <TextBlock Text="{Binding Loc[guided.advanceDelay]}" FontSize="11.5"
+                         Foreground="{DynamicResource TextSecondaryBrush}" />
+              <NumericUpDown Margin="0,1,0,0" HorizontalAlignment="Left" MinWidth="140"
+                             Minimum="0" Maximum="60000" Increment="100"
+                             FormatString="0" Value="{Binding GuidedViewAdvanceDelayMs, Mode=TwoWay}" FontSize="12" />
+            </StackPanel>
 
             <CheckBox Content="{Binding Loc[guided.lowercaseTts]}"
                       IsChecked="{Binding GuidedViewLowercaseTts, Mode=TwoWay}"

@@ -23,6 +23,8 @@ public sealed class ComicImageSettings
     public string ReaderBg { get; set; } = "default";
     public int? ThumbColumns { get; set; } = null;
     public double? WebtoonZoom { get; set; } = null;
+    public int GuidedViewTtsBlockDelayMs { get; set; } = 700;
+    public int GuidedViewAdvanceDelayMs { get; set; } = 1500;
 
     public ComicImageSettings Clone() => new()
     {
@@ -44,7 +46,9 @@ public sealed class ComicImageSettings
         PageRotations = PageRotations is null ? null : new Dictionary<int, int>(PageRotations),
         ReaderBg = ReaderBg,
         ThumbColumns = ThumbColumns,
-        WebtoonZoom = WebtoonZoom
+        WebtoonZoom = WebtoonZoom,
+        GuidedViewTtsBlockDelayMs = GuidedViewTtsBlockDelayMs,
+        GuidedViewAdvanceDelayMs = GuidedViewAdvanceDelayMs
     };
 
     public static ComicImageSettings FromDefaults(AppSettings s) => new()
@@ -55,7 +59,9 @@ public sealed class ComicImageSettings
         AutoLevels = s.AutoLevels,
         AutoCrop = s.AutoCrop,
         Rotation = s.Rotation,
-        ReaderBg = string.IsNullOrWhiteSpace(s.ReaderBg) ? "default" : s.ReaderBg
+        ReaderBg = string.IsNullOrWhiteSpace(s.ReaderBg) ? "default" : s.ReaderBg,
+        GuidedViewTtsBlockDelayMs = Math.Clamp(s.GuidedViewTtsBlockDelayMs, 0, 60000),
+        GuidedViewAdvanceDelayMs = Math.Clamp(s.GuidedViewAdvanceDelayMs, 0, 60000)
     };
 }
 
@@ -279,6 +285,8 @@ public sealed class AppSettings
     public bool GuidedViewAutoTts { get; set; }
     public bool GuidedViewAutoTtsTranslate { get; set; }
     public bool GuidedViewAutoAdvance { get; set; }
+    public int GuidedViewTtsBlockDelayMs { get; set; } = 700;
+    public int GuidedViewAdvanceDelayMs { get; set; } = 1500;
     public bool GuidedViewLowercaseTts { get; set; } = true;
     public bool GuidedViewShowTextHighlight { get; set; } = true;
     public string GuidedViewHighlightColor { get; set; } = "#B89CF2";

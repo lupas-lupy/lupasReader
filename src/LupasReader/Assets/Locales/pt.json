@@ -699,6 +699,8 @@
     "ocr.translateLocal": "Traduzir localmente",
     "ocr.ttsSpeakTranslated": "Ler tradução",
     "guided.autoTtsTranslate": "Reproduzir tradução",
+    "guided.ttsBlockDelay": "Espera entre os textos do quadro (ms)",
+    "guided.advanceDelay": "Espera para passar ao próximo quadro (ms)",
     "ocr.toolbarButton": "OCR/Voz",
     "guided.ocrVoiceConfig": "Configuração OCR/Voz",
     "guided.panelTextTitle": "Texto do quadro",

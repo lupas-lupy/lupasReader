@@ -699,6 +699,8 @@
     "ocr.translateLocal": "Traduir localment",
     "ocr.ttsSpeakTranslated": "Llegir traducció",
     "guided.autoTtsTranslate": "Reproduir traducció",
+    "guided.ttsBlockDelay": "Espera entre textos de la vinyeta (ms)",
+    "guided.advanceDelay": "Espera per passar a la següent vinyeta (ms)",
     "ocr.toolbarButton": "OCR/Veu",
     "guided.ocrVoiceConfig": "Configuració OCR/Veu",
     "guided.panelTextTitle": "Text de la vinyeta",

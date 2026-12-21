@@ -699,6 +699,8 @@
     "ocr.translateLocal": "Traduire localement",
     "ocr.ttsSpeakTranslated": "Lire la traduction",
     "guided.autoTtsTranslate": "Lire la traduction",
+    "guided.ttsBlockDelay": "Attente entre les textes de la case (ms)",
+    "guided.advanceDelay": "Attente avant la case suivante (ms)",
     "ocr.toolbarButton": "OCR/Voix",
     "guided.ocrVoiceConfig": "Paramètres OCR/Voix",
     "guided.panelTextTitle": "Texte de la case",

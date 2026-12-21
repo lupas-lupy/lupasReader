@@ -699,6 +699,8 @@
     "ocr.translateLocal": "Traduci localmente",
     "ocr.ttsSpeakTranslated": "Leggi traduzione",
     "guided.autoTtsTranslate": "Riproduci traduzione",
+    "guided.ttsBlockDelay": "Attesa tra i testi della vignetta (ms)",
+    "guided.advanceDelay": "Attesa prima della vignetta successiva (ms)",
     "ocr.toolbarButton": "OCR/Voce",
     "guided.ocrVoiceConfig": "Impostazioni OCR/Voce",
     "guided.panelTextTitle": "Testo della vignetta",

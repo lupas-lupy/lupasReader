@@ -466,6 +466,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _guidedViewAutoTts;
     [ObservableProperty] private bool _guidedViewAutoTtsTranslate;
     [ObservableProperty] private bool _guidedViewAutoAdvance;
+    [ObservableProperty] private int _guidedViewTtsBlockDelayMs = 700;
+    [ObservableProperty] private int _guidedViewAdvanceDelayMs = 1500;
     [ObservableProperty] private bool _guidedViewLowercaseTts = true;
     [ObservableProperty] private bool _guidedViewShowTextHighlight = true;
     [ObservableProperty] private Color _guidedViewHighlightColor = Color.FromRgb(0xB8, 0x9C, 0xF2);
@@ -641,6 +643,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         WarmPaperFilter = ComicImage.WarmPaperFilter;
         GrayscaleCleanFilter = ComicImage.GrayscaleCleanFilter;
         InvertColorsFilter = ComicImage.InvertColorsFilter;
+        GuidedViewTtsBlockDelayMs = Math.Clamp(ComicImage.GuidedViewTtsBlockDelayMs, 0, 60000);
+        GuidedViewAdvanceDelayMs = Math.Clamp(ComicImage.GuidedViewAdvanceDelayMs, 0, 60000);
         Rotation = ComicImage.PageRotations is not null && ComicImage.PageRotations.TryGetValue(CurrentIndex, out int pageRot)
             ? pageRot
             : ComicImage.Rotation;
@@ -1849,6 +1853,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         WarmPaperFilter = updated.WarmPaperFilter;
         GrayscaleCleanFilter = updated.GrayscaleCleanFilter;
         InvertColorsFilter = updated.InvertColorsFilter;
+        GuidedViewTtsBlockDelayMs = Math.Clamp(updated.GuidedViewTtsBlockDelayMs, 0, 60000);
+        GuidedViewAdvanceDelayMs = Math.Clamp(updated.GuidedViewAdvanceDelayMs, 0, 60000);
         Rotation = updated.PageRotations is not null && updated.PageRotations.TryGetValue(CurrentIndex, out int pageRot)
             ? pageRot
             : updated.Rotation;
@@ -2176,6 +2182,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _settings.GuidedViewAutoTts = GuidedViewAutoTts;
         _settings.GuidedViewAutoTtsTranslate = GuidedViewAutoTtsTranslate;
         _settings.GuidedViewAutoAdvance = GuidedViewAutoAdvance;
+        _settings.GuidedViewTtsBlockDelayMs = GuidedViewTtsBlockDelayMs;
+        _settings.GuidedViewAdvanceDelayMs = GuidedViewAdvanceDelayMs;
         _settings.GuidedViewLowercaseTts = GuidedViewLowercaseTts;
         _settings.GuidedViewShowTextHighlight = GuidedViewShowTextHighlight;
         _settings.GuidedViewHighlightColor = $"#{GuidedViewHighlightColor.R:X2}{GuidedViewHighlightColor.G:X2}{GuidedViewHighlightColor.B:X2}";
@@ -2225,6 +2233,21 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     partial void OnGuidedPanelTranslatedTextChanged(string value) => OnPropertyChanged(nameof(HasGuidedPanelTranslatedText));
 
     partial void OnGuidedViewAutoAdvanceChanged(bool value) => SaveOcrSettings();
+    partial void OnGuidedViewTtsBlockDelayMsChanged(int value)
+    {
+        if (_suppressEffectsSync) return;
+        ComicImage.GuidedViewTtsBlockDelayMs = value;
+        SaveImageSettingsToLibrary(ComicImage);
+        SaveOcrSettings();
+    }
+
+    partial void OnGuidedViewAdvanceDelayMsChanged(int value)
+    {
+        if (_suppressEffectsSync) return;
+        ComicImage.GuidedViewAdvanceDelayMs = value;
+        SaveImageSettingsToLibrary(ComicImage);
+        SaveOcrSettings();
+    }
     partial void OnGuidedViewLowercaseTtsChanged(bool value) => SaveOcrSettings();
     partial void OnGuidedViewShowTextHighlightChanged(bool value) => SaveOcrSettings();
     partial void OnGuidedViewHighlightColorChanged(Color value) => SaveOcrSettings();
@@ -3614,7 +3637,16 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                 if (IsGuidedViewActive && GuidedViewAutoTts &&
                     _guidedSpeechQueueIndex + 1 < _guidedSpeechQueue.Count && !_disposed)
                 {
-                    StartGuidedSpeechBlock(_guidedSpeechQueueIndex + 1);
+                    var blockCt = _guidedAutoTtsCts?.Token ?? CancellationToken.None;
+                    int nextIndex = _guidedSpeechQueueIndex + 1;
+                    try
+                    {
+                        await Task.Delay(GuidedViewTtsBlockDelayMs, blockCt);
+                    }
+                    catch (OperationCanceledException) { return; }
+                    if (!blockCt.IsCancellationRequested && _guidedTtsActive && IsGuidedViewActive &&
+                        GuidedViewAutoTts && nextIndex < _guidedSpeechQueue.Count && !_disposed)
+                        StartGuidedSpeechBlock(nextIndex);
                     return;
                 }
 
@@ -3627,7 +3659,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                     var ct = _guidedAutoTtsCts?.Token ?? CancellationToken.None;
                     try
                     {
-                        await Task.Delay(400, ct);
+                        await Task.Delay(GuidedViewAdvanceDelayMs, ct);
                         if (!ct.IsCancellationRequested && IsGuidedViewActive && GuidedViewAutoTts && GuidedViewAutoAdvance)
                             NextPanel();
                     }
