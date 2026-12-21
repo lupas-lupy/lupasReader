@@ -33,6 +33,8 @@ public partial class ReaderView : UserControl
     private TimeSpan _lastSmoothFrameTime;
     private bool _isSyncingWebtoonPage;
     private int _webtoonSyncSeq;
+    private bool _isShiftDown;
+    private TopLevel? _shiftTrackingWindow;
 
     public event Action? NightToggleRequested;
 
@@ -98,6 +100,49 @@ public partial class ReaderView : UserControl
         GuidedOptionsPanel.RenderTransform = _guidedOptionsTransform;
         GuidedPanelTextPanel.RenderTransform = _guidedPanelTextTransform;
         OcrDialogPanel.RenderTransform = _ocrDialogTransform;
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (_shiftTrackingWindow is not null) return;
+        var top = TopLevel.GetTopLevel(this);
+        if (top is null) return;
+        _shiftTrackingWindow = top;
+        top.KeyDown += OnWindowKeyDownForShift;
+        top.KeyUp += OnWindowKeyUpForShift;
+        if (top is Window w) w.Deactivated += OnWindowDeactivatedForShift;
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        if (_shiftTrackingWindow is null) return;
+        _shiftTrackingWindow.KeyDown -= OnWindowKeyDownForShift;
+        _shiftTrackingWindow.KeyUp -= OnWindowKeyUpForShift;
+        if (_shiftTrackingWindow is Window w) w.Deactivated -= OnWindowDeactivatedForShift;
+        _shiftTrackingWindow = null;
+        _isShiftDown = false;
+    }
+
+    private void OnWindowKeyDownForShift(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.LeftShift or Key.RightShift) _isShiftDown = true;
+    }
+
+    private void OnWindowKeyUpForShift(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.LeftShift or Key.RightShift) _isShiftDown = false;
+    }
+
+    private void OnWindowDeactivatedForShift(object? sender, EventArgs e) => _isShiftDown = false;
+
+    private void RotateBtn_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (_isShiftDown) _vm.Rotate90ReverseCommand.Execute(null);
+        else _vm.Rotate90Command.Execute(null);
+        e.Handled = true;
     }
 
     protected override void OnDataContextChanged(EventArgs e)

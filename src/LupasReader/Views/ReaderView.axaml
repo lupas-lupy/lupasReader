@@ -88,7 +88,7 @@
                       ToolTip.Tip="{Binding Loc[toolbar.autoCrop]}" Content="✂" />
               <Button Classes="tb-icon"
                       IsEnabled="{Binding !IsWebtoonMode}"
-                      Command="{Binding Rotate90Command}"
+                      Click="RotateBtn_Click"
                       ToolTip.Tip="{Binding Loc[toolbar.rotate]}" Content="↻" />
             </StackPanel>
           </Border>

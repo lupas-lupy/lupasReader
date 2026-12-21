@@ -1758,6 +1758,17 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
+    public void Rotate90Reverse()
+    {
+        if (IsWebtoonMode) return;
+        Rotation = (Rotation + 270) % 360;
+        ComicImage.Rotation = Rotation;
+        ComicImage.PageRotations?.Remove(CurrentIndex);
+        SaveImageSettingsToLibrary(ComicImage);
+        ShowHud(_loc.Translate("hud.rotation", ("deg", Rotation)));
+    }
+
+    [RelayCommand]
     public void RotatePage90()
     {
         if (IsWebtoonMode) return;
