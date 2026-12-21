@@ -4,7 +4,7 @@
 
 <h1 align="center">LupasReader</h1><br/>
 
-**LupasReader** es un lector de cómics, manga y libros electrónicos (eBooks) para escritorio, multiplataforma (**Windows**, **macOS** y **Linux**), rápido, ligero y desarrollado de forma nativa en **.NET 8** y **Avalonia UI**.
+**LupasReader** es un lector de cómics, manga y libros electrónicos (eBooks) para escritorio, multiplataforma (**Windows**, **macOS** y **Linux**), rápido, ligero y desarrollado de forma nativa en **.NET 10** y **Avalonia UI**.
 
 Ofrece una biblioteca local persistente en SQLite, gestión de múltiples pestañas mixtas (cómics y eBooks abiertos simultáneamente), un visor de cómics con filtros de imagen en tiempo real, lupa, Webtoon y exportación a CBZ, y un lector nativo de EPUB/FB2/MD con soporte de paginación, justificado completo de columna y tipografías personalizadas.
 
@@ -103,6 +103,7 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 ### Ajustes e interfaz inmersiva
 - **Ventana de Ajustes organizada por pestañas**: *Apariencia*, *Cómic* (con submenú vertical: *Lectura*, *Efectos*, *Miniaturas*, *Lupa*, *Precarga*, *Convertir*), *eBook* (con submenú vertical: *Lectura*, *Página*), *Explorador* (comportamiento por unidad y adición automática a la biblioteca), *Sistema* (asociación de archivos en Windows), **Plugins** (con submenú vertical para *Fuentes Externas*, *Exportar MP3 (FFmpeg)*, *Diccionarios*, *Voces TTS*, *OCR Neuronal ONNX* y *Traducción Neuronal ONNX* con modelos Opus-MT Int8/FP32 y NLLB-200 600M/1.3B) y *Otros* (*Biblioteca*, base de datos y logs).
 - **Experiencia de uso**: barra de título personalizada dinámica según la vista activa (*Biblioteca*, ruta del *Explorador*, título de *Cómic* o *Libro [Capítulo]*), tema claro/oscuro, filtro nocturno global, pantalla completa (`F11`) con aparición automática de las barras superior e inferior al acercar el ratón (permaneciendo siempre visibles en modo ventana), **Drag & Drop** de archivos o carpetas y apertura directa desde línea de comandos.
+- **Atajos personalizables**: desde el diálogo de Ayuda (`F1`) puedes reasignar cualquier atajo pulsando su insignia y capturando la nueva combinación, con detección de conflictos, aviso al solapar una acción existente, distintivo de atajos modificados y **restauración individual o de todos los atajos a sus valores por defecto**. Las asignaciones se guardan en la base de datos SQLite y se aplican en caliente a todos los visores.
 
 ---
 
@@ -110,24 +111,29 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 
 | Tecnología | Uso |
 | :--- | :--- |
-| **.NET 8.0 (C#)** | Plataforma y lenguaje principal de la aplicación. |
-| **Avalonia UI 11.2.3** | Framework de interfaz multiplataforma (`Avalonia`, `Avalonia.Desktop`, `Avalonia.Themes.Fluent`, `Avalonia.Fonts.Inter`, `Avalonia.Controls.ColorPicker`, `Avalonia.Skia`). |
+| **.NET 10.0 (C#)** | Plataforma y lenguaje principal de la aplicación. |
+| **Avalonia UI 11.2.3** | Framework de interfaz multiplataforma (`Avalonia`, `Avalonia.Desktop`, `Avalonia.Themes.Fluent`, `Avalonia.Fonts.Inter`, `Avalonia.Controls.ColorPicker`, `Avalonia.Controls.ItemsRepeater`, `Avalonia.Skia`). |
 | **CommunityToolkit.Mvvm 8.3.2** | Arquitectura MVVM, comandos y propiedades observables. |
 | **SkiaSharp** *(vía `Avalonia.Skia`)* | Decodificación y renderizado de imágenes, brillo/contraste/nitidez, niveles automáticos, autorecorte de bordes, lupa y exportación a CBZ. |
 | **SharpCompress 0.50.12** | Lectura de archivos comprimidos CBZ/ZIP, CBR/RAR y CB7/7z. |
 | **PDFtoImage 5.0.0** | Renderizado de páginas desde documentos PDF. |
 | **Motor EPUB nativo** | Análisis y renderizado propio de EPUB 2 / EPUB 3 con `System.IO.Compression` y `System.Xml.Linq`. |
-| **Microsoft.Data.Sqlite 8.0.11** | Persistencia de la biblioteca, progreso de lectura, sesión y caché de miniaturas. |
-| **Microsoft.Extensions.DependencyInjection 8.0.1** | Contenedor de inyección de dependencias. |
+| **Microsoft.Data.Sqlite 11.0.1** | Persistencia de la biblioteca, progreso de lectura, sesión, atajos personalizados y caché de miniaturas. |
+| **SQLitePCLRaw.lib.e_sqlite3 3.53.4.1-pre1** | Binario nativo de SQLite incluido en la compilación. |
+| **Microsoft.Extensions.DependencyInjection 11.0.1** | Contenedor de inyección de dependencias. |
+| **Microsoft.ML.Tokenizers 1.0.2** | Tokenizador SentencePiece unigram para los modelos de traducción neuronal ONNX. |
+| **Tmds.DBus.Protocol 0.21.3** | Integración con el escritorio Linux (asociación de archivos y notificaciones). |
 | **sherpa-onnx (`org.k2fsa.sherpa.onnx` 1.12.x)** | Síntesis de voz neuronal offline (modelos Piper/VITS) multiplataforma. |
 | **ONNX Runtime (`Microsoft.ML.OnnxRuntime.Managed` 1.17.1) + Windows OCR** | Motor OCR híbrido: reconocimiento neuronal offline multiplataforma (PaddleOCR/RapidOCR) y OCR nativo de Windows (`Windows.Media.Ocr`). |
-| **Silk.NET.OpenAL + OpenAL Soft** | Reproducción de audio PCM multiplataforma para el motor TTS neuronal. |
+| **Silk.NET.OpenAL 2.22.0 + OpenAL Soft (`Silk.NET.OpenAL.Soft.Native` 1.23.1)** | Reproducción de audio PCM multiplataforma para el motor TTS neuronal. |
 | **FFmpeg** | Codificación a MP3 con metadatos ID3/portada y unión de capítulos en exportación de audio. |
-| **xUnit** | Suite de pruebas unitarias. |
+| **xUnit 2.9.2** | Suite de pruebas unitarias (11 archivos: lector de cómics, explorador, EPUB, PDF, atajos, TTS, audio, StarDict, traducción y tablas Markdown). |
 
 ---
 
 ## Atajos de teclado y ratón
+
+> Las tablas siguientes muestran los **atajos por defecto**. Todos ellos son reasignables desde el diálogo de Ayuda (`F1`), y las modificaciones se persisten entre sesiones.
 
 ### Generales y pestañas
 | Atajo | Acción |
@@ -140,7 +146,7 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 | `F11` | Alternar pantalla completa |
 | `H` | Mostrar / ocultar barras en modo ventana |
 | `S` | Abrir / cerrar Ajustes |
-| `F1` | Abrir / cerrar Ayuda |
+| `F1` | Abrir / cerrar Ayuda (incluye la personalización de atajos) |
 | `Esc` | Cancelar *scrubbing*, cerrar lupa / ayuda / ajustes / efectos / miniaturas, salir de pantalla completa o volver a la biblioteca |
 
 ### Navegación
@@ -196,7 +202,7 @@ La interfaz detecta automáticamente el idioma del sistema y permite cambiarlo *
 ## Ejecutar en modo desarrollo y pruebas
 
 ### Requisitos previos
-- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
 
 ### Restaurar y ejecutar
 ```bash
@@ -224,7 +230,7 @@ dotnet test
 
 ### Scripts rápidos en Windows
 El repositorio incluye tres scripts `.bat` en la raíz para generar compilaciones en `Release` para `win-x64`:
-- **`buildApp.bat`**: genera versión dependiente del runtime de .NET 8 en `publish/win-x64-framework`.
+- **`buildApp.bat`**: genera versión dependiente del runtime de .NET 10 en `publish/win-x64-framework`.
 - **`buildPortable.bat`**: genera versión **portable autocontenida** (no requiere .NET instalado) en `publish/win-x64-portable`.
 - **`buildAppStandAlone.bat`**: genera un **ejecutable único autocontenido** en `publish/win-x64-standalone`.
 
