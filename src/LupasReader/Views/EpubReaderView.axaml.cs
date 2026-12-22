@@ -403,6 +403,8 @@ public partial class EpubReaderView : UserControl
         Dispatcher.UIThread.Post(() =>
         {
             _contentUpdatePending = false;
+            bool chapterChanged = _vm is not null && _lastRenderedChapter != _vm.CurrentChapterIndex;
+            double savedOffsetY = _vm?.IsScrollMode == true ? ChapterScroll.Offset.Y : 0;
             RenderBlocks();
             ApplyTtsProgressToActiveControl();
             if (_vm?.IsScrollMode == true)
@@ -413,6 +415,14 @@ public partial class EpubReaderView : UserControl
                 {
                     if (_vm.TtsAutoScroll && _activeTtsControl is not null)
                         Dispatcher.UIThread.Post(() => ScrollToActiveTtsLine(onlyIfLineChanged: false), DispatcherPriority.Background);
+                }
+                else if (!chapterChanged)
+                {
+                    // Mantener la posición de lectura en re-renders dentro del mismo capítulo
+                    // (p. ej. al crear un subrayado o nota), sin saltar al inicio.
+                    ChapterScroll.UpdateLayout();
+                    double maxY = Math.Max(0, ChapterScroll.Extent.Height - ChapterScroll.Viewport.Height);
+                    ChapterScroll.Offset = new Vector(0, Math.Clamp(savedOffsetY, 0, maxY));
                 }
                 else
                     ChapterScroll.Offset = new Vector(0, 0);

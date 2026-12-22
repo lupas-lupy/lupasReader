@@ -89,7 +89,26 @@ public sealed partial class ExplorerFileItemViewModel : ObservableObject
         _ => Path.GetExtension(Name).TrimStart('.').ToUpperInvariant()
     };
 
-    [ObservableProperty] private Bitmap? _coverImage;
+    private Bitmap? _coverImage;
+    /// <summary>Portada con liberación diferida: al reemplazar, el bitmap anterior
+    /// se disposea a prioridad Background (tras el render) para evitar fugas en
+    /// directorios con miles de archivos.</summary>
+    public Bitmap? CoverImage
+    {
+        get => _coverImage;
+        set
+        {
+            if (ReferenceEquals(_coverImage, value)) return;
+            var old = _coverImage;
+            _coverImage = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasCover));
+            OnPropertyChanged(nameof(CoverStretch));
+            if (old is not null)
+                Dispatcher.UIThread.Post(() => old.Dispose(), DispatcherPriority.Background);
+        }
+    }
+
     [ObservableProperty] private bool _isSelected;
     [ObservableProperty] private bool _isInLibrary;
     [ObservableProperty] private int _readingProgressPercent;
@@ -125,12 +144,6 @@ public sealed partial class ExplorerFileItemViewModel : ObservableObject
         Kind = kind;
         _isInLibrary = isInLibrary;
         _readingProgressPercent = readingProgressPercent;
-    }
-
-    partial void OnCoverImageChanged(Bitmap? value)
-    {
-        OnPropertyChanged(nameof(HasCover));
-        OnPropertyChanged(nameof(CoverStretch));
     }
 
     partial void OnReadingProgressPercentChanged(int value)
@@ -187,11 +200,14 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     private List<ExplorerFileItemViewModel> _allFilesInDir = [];
     private CancellationTokenSource? _coverCts;
     private CancellationTokenSource? _folderPreviewCts;
+    // Generaciones de carga: descartan resultados de cargas de directorio
+    // obsoletas (navegaciones o recargas del watcher más recientes).
+    private int _folderLoadGen;
+    private int _fileLoadGen;
     private readonly ConcurrentQueue<ExplorerFileItemViewModel> _priorityQueue = new();
     private FileSystemWatcher? _watcher;
     private DispatcherTimer? _watcherDebounce;
     private bool _suppressDriveChange;
-    private bool _suppressDisplayRebuild;
     private int _anchorIndex = -1;
     public int FocusedFileIndex { get; private set; } = -1;
     public int FocusedFolderIndex { get; private set; } = -1;
@@ -766,7 +782,9 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     private void LoadDirectoryContents(string fullPath)
     {
+        var oldFolders = Folders.ToList();
         Folders.Clear();
+        DisposeBitmapsDelayed(oldFolders.SelectMany(f => f.PreviewCovers));
         FocusedFolderIndex = -1;
 
         string? parentPath = GetParentPath(fullPath);
@@ -779,36 +797,46 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                 isBookmarked: false,
                 isParentEntry: true));
         }
+        HasFolders = Folders.Count > 0;
 
         var bookmarkedSet = Bookmarks.Select(b => b.FolderPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            var dirInfos = new DirectoryInfo(fullPath)
-                .EnumerateDirectories()
-                .Where(d => !d.Attributes.HasFlag(FileAttributes.System))
-                .OrderBy(d => d.Name, NaturalSortComparer.Instance);
+        int folderGen = ++_folderLoadGen;
 
-            foreach (var d in dirInfos)
+        // Enumeración y construcción de ítems fuera del hilo UI: en carpetas
+        // grandes evita congelar la interfaz. El resultado se publica al hilo UI.
+        _ = Task.Run(() =>
+        {
+            var folderItems = new List<ExplorerFolderItemViewModel>();
+            try
             {
-                Folders.Add(new ExplorerFolderItemViewModel(
-                    d.FullName,
-                    d.Name,
-                    d.LastWriteTimeUtc,
-                    bookmarkedSet.Contains(d.FullName)));
+                foreach (var d in new DirectoryInfo(fullPath)
+                    .EnumerateDirectories()
+                    .Where(d => !d.Attributes.HasFlag(FileAttributes.System))
+                    .OrderBy(d => d.Name, NaturalSortComparer.Instance))
+                {
+                    folderItems.Add(new ExplorerFolderItemViewModel(
+                        d.FullName,
+                        d.Name,
+                        d.LastWriteTimeUtc,
+                        bookmarkedSet.Contains(d.FullName)));
+                }
             }
-        }
-        catch { }
+            catch { }
 
-        HasFolders = Folders.Count > 0;
-        _suppressDisplayRebuild = true;
-        try
-        {
-            ApplyFolderFilter();
-        }
-        finally
-        {
-            _suppressDisplayRebuild = false;
-        }
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (folderGen != _folderLoadGen) return; // hay una navegación más reciente
+                foreach (var f in folderItems)
+                    Folders.Add(f);
+
+                HasFolders = Folders.Count > 0;
+                // Sin supresión: la publicación de carpetas puede llegar después
+                // de la de archivos (cargas concurrentes), y RebuildDisplayItems
+                // es idempotente; así el estado final es correcto en cualquier orden.
+                ApplyFolderFilter();
+            });
+        });
+
         LoadDirectoryFiles(fullPath);
     }
 
@@ -835,8 +863,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     private void RebuildDisplayItems()
     {
-        if (_suppressDisplayRebuild) return;
-
         var next = new ObservableCollection<object>();
         if (ShowFoldersInGrid)
         {
@@ -855,43 +881,60 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     private void LoadDirectoryFiles(string fullPath)
     {
+        var oldItems = _allFilesInDir.ToList();
         _allFilesInDir.Clear();
         Files.Clear();
+        DisposeBitmapsDelayed(oldItems.Select(i => i.CoverImage));
         _anchorIndex = -1;
         FocusedFileIndex = -1;
         SelectedFilesCount = 0;
 
-        var libMap = _libraryRepo.GetAll().ToDictionary(e => e.FilePath, e => e, StringComparer.OrdinalIgnoreCase);
         int filter = FilterIndex;
+        int fileGen = ++_fileLoadGen;
 
-        try
+        // Consulta a la biblioteca (SQLite) y enumeración de archivos fuera del
+        // hilo UI; el repositorio ya protege su acceso con lock. El resultado se
+        // publica al hilo UI solo si sigue siendo la carga vigente.
+        _ = Task.Run(() =>
         {
-            var dirInfo = new DirectoryInfo(fullPath);
-            foreach (var f in dirInfo.EnumerateFiles())
+            var libMap = _libraryRepo.GetAll().ToDictionary(e => e.FilePath, e => e, StringComparer.OrdinalIgnoreCase);
+
+            var items = new List<ExplorerFileItemViewModel>();
+            try
             {
-                if (!ExplorerCoverService.IsFilterMatch(f.FullName, filter))
-                    continue;
+                foreach (var f in new DirectoryInfo(fullPath).EnumerateFiles())
+                {
+                    if (!ExplorerCoverService.IsFilterMatch(f.FullName, filter))
+                        continue;
 
-                bool inLib = libMap.TryGetValue(f.FullName, out var entry);
-                int pct = inLib && entry!.TotalPages > 0
-                    ? (int)Math.Round(entry.CurrentPage * 100.0 / entry.TotalPages)
-                    : 0;
+                    bool inLib = libMap.TryGetValue(f.FullName, out var entry);
+                    int pct = inLib && entry!.TotalPages > 0
+                        ? (int)Math.Round(entry.CurrentPage * 100.0 / entry.TotalPages)
+                        : 0;
 
-                _allFilesInDir.Add(new ExplorerFileItemViewModel(
-                    f.FullName,
-                    fullPath,
-                    f.Name,
-                    f.Length,
-                    f.LastWriteTimeUtc,
-                    ExplorerCoverService.ClassifyFile(f.FullName),
-                    inLib,
-                    pct));
+                    items.Add(new ExplorerFileItemViewModel(
+                        f.FullName,
+                        fullPath,
+                        f.Name,
+                        f.Length,
+                        f.LastWriteTimeUtc,
+                        ExplorerCoverService.ClassifyFile(f.FullName),
+                        inLib,
+                        pct));
+                }
             }
-        }
-        catch { }
+            catch { }
 
-        ApplyFileFilterAndSort();
-        StartBackgroundCoverLoading();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (fileGen != _fileLoadGen) return; // hay una carga de archivos más reciente
+                foreach (var item in items)
+                    _allFilesInDir.Add(item);
+
+                ApplyFileFilterAndSort();
+                StartBackgroundCoverLoading();
+            });
+        });
     }
 
     private void ApplyFileFilterAndSort()
@@ -978,11 +1021,13 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     int currentDone = Interlocked.Increment(ref done);
                     Dispatcher.UIThread.Post(() =>
                     {
-                        if (!ct.IsCancellationRequested)
+                        if (ct.IsCancellationRequested)
                         {
-                            if (bmp is not null) item.CoverImage = bmp;
-                            CoverProgressText = CoverCaption(currentDone, total);
+                            bmp?.Dispose();
+                            return;
                         }
+                        if (bmp is not null) item.CoverImage = bmp;
+                        CoverProgressText = CoverCaption(currentDone, total);
                     });
                 }
                 else
@@ -1056,12 +1101,14 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     var finalBmp = bmp;
                     Dispatcher.UIThread.Post(() =>
                     {
-                        if (!ct.IsCancellationRequested)
+                        if (ct.IsCancellationRequested)
                         {
-                            target.IsLoadingCover = false;
-                            if (finalBmp is not null) target.CoverImage = finalBmp;
-                            CoverProgressText = CoverCaption(currentDone, total);
+                            finalBmp?.Dispose();
+                            return;
                         }
+                        target.IsLoadingCover = false;
+                        if (finalBmp is not null) target.CoverImage = finalBmp;
+                        CoverProgressText = CoverCaption(currentDone, total);
                     });
                 }
             }, ct));
@@ -1093,6 +1140,18 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         }
     }
 
+    /// <summary>Disposea bitmaps ya desvinculados de la UI a prioridad Background,
+    /// después de que el render haya soltado las referencias anteriores.</summary>
+    private static void DisposeBitmapsDelayed(IEnumerable<Bitmap?> bitmaps)
+    {
+        var list = bitmaps.OfType<Bitmap>().ToList();
+        if (list.Count == 0) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            foreach (var b in list) b.Dispose();
+        }, DispatcherPriority.Background);
+    }
+
     [ObservableProperty] private string _folderProgressText = "";
     partial void OnFolderProgressTextChanged(string value) { OnPropertyChanged(nameof(ToolbarProgressText)); OnPropertyChanged(nameof(HasToolbarProgress)); }
     partial void OnCoverProgressTextChanged(string value) { OnPropertyChanged(nameof(ToolbarProgressText)); OnPropertyChanged(nameof(HasToolbarProgress)); }
@@ -1120,7 +1179,11 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         {
             if (ct.IsCancellationRequested) return;
             foreach (var f in folders)
+            {
+                var old = f.PreviewCovers.ToArray();
                 f.PreviewCovers.Clear();
+                DisposeBitmapsDelayed(old);
+            }
         });
 
         _ = Task.Run(async () =>
@@ -1180,11 +1243,21 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     var target = folder;
                     Dispatcher.UIThread.Post(() =>
                     {
-                        if (ct.IsCancellationRequested) return;
+                        if (ct.IsCancellationRequested)
+                        {
+                            DisposeBitmapsDelayed(bitmaps);
+                            return;
+                        }
+                        var old = target.PreviewCovers.ToArray();
                         target.PreviewCovers.Clear();
                         foreach (var b in bitmaps)
                             target.PreviewCovers.Add(b);
+                        DisposeBitmapsDelayed(old);
                     });
+                }
+                else
+                {
+                    DisposeBitmapsDelayed(bitmaps);
                 }
             }
             } finally
@@ -2129,6 +2202,8 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     {
         CancelCoverLoading();
         CancelFolderPreviewsLoading();
+        DisposeBitmapsDelayed(_allFilesInDir.Select(i => i.CoverImage));
+        DisposeBitmapsDelayed(Folders.SelectMany(f => f.PreviewCovers));
         _watcher?.Dispose();
         _watcherDebounce?.Stop();
     }
