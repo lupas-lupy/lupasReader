@@ -1970,7 +1970,7 @@ public sealed class ComicReaderTests : IDisposable
         libRepo.TouchOpened(f2, 20, new ComicImageSettings(), new ComicMetadata { Title = "Batman El Largo Halloween", Writer = "Jeph Loeb" });
         libRepo.TouchOpened(f3, 10, new ComicImageSettings(), new ComicMetadata { Title = "Dune", Writer = "Frank Herbert" });
 
-        var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc);
+        var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc, null!);
         vm.Refresh();
         Assert.Equal(3, vm.DisplayItems.Count);
 
@@ -2062,7 +2062,7 @@ public sealed class ComicReaderTests : IDisposable
         libRepo.CreateCollection("Col 1");
         libRepo.CreateCollection("Col 2");
 
-        var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc);
+        var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc, null!);
         vm.Refresh();
 
         var cols = vm.DisplayItems.OfType<LibraryCollectionCardViewModel>().ToList();
@@ -2238,7 +2238,7 @@ public sealed class ComicReaderTests : IDisposable
         Assert.False(libRepo.MoveCollection(dc.Id, dc.Id));
         Assert.False(libRepo.MoveCollection(dc.Id, batman.Id));
 
-        var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc);
+        var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc, null!);
         vm.Refresh();
 
         // Raíz muestra solo DC y Marvel
@@ -2338,7 +2338,7 @@ public sealed class ComicReaderTests : IDisposable
         var loc = new LocalizationService();
 
         var existing = libRepo.CreateCollection("Marvel");
-        var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc);
+        var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc, null!);
         vm.Refresh();
 
         vm.BeginCreateCollectionForMovingCollection(existing.Id);

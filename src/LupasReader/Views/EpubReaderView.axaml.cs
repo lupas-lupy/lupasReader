@@ -1300,6 +1300,32 @@ public partial class EpubReaderView : UserControl
         return widths;
     }
 
+    private sealed class TableCellTextBlock : SelectableTextBlock
+    {
+        protected override Type StyleKeyOverride => typeof(SelectableTextBlock);
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            // Reserve a small horizontal margin during Measure (when width is finite) so
+            // fractional-DPI Grid/Border pixel rounding during Arrange can never narrow the
+            // text area below the measured width and introduce an extra wrapped line.
+            double measureWidth = double.IsFinite(availableSize.Width) && availableSize.Width > 4
+                ? availableSize.Width - 2.0
+                : availableSize.Width;
+            var measured = base.MeasureOverride(new Size(measureWidth, double.PositiveInfinity));
+            return new Size(measured.Width, Math.Ceiling(measured.Height) + 1);
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            // Pass PositiveInfinity height so Avalonia's TextLayout never drops the last line
+            // when Border/Grid DPI layout-rounding or IEEE-754 subtraction produces
+            // finalSize.Height slightly below N * LineHeight (e.g. 51.99999999999999 < 52).
+            base.ArrangeOverride(new Size(finalSize.Width, double.PositiveInfinity));
+            return finalSize;
+        }
+    }
+
     private static Control? BuildTableControl(EpubContentBlock block, EpubReaderViewModel vm, int chapterBlockIndex)
     {
         var rows = block.TableRows;
@@ -1354,9 +1380,9 @@ public partial class EpubReaderView : UserControl
                     new Thickness(0),
                     align,
                     double.NaN,
-                    highlights: cellHighlights);
+                    highlights: cellHighlights,
+                    target: new TableCellTextBlock());
                 tb.LineHeight = cellLineHeight;
-                tb.UseLayoutRounding = false;
                 tb.Tag = chapterBlockIndex;
                 tb.HorizontalAlignment = HorizontalAlignment.Stretch;
                 tb.VerticalAlignment = VerticalAlignment.Center;
@@ -1385,7 +1411,7 @@ public partial class EpubReaderView : UserControl
 
         var grid = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
         for (int c = 0; c < colCount; c++)
-            grid.ColumnDefinitions.Add(new ColumnDefinition(colWidths[c], GridUnitType.Pixel));
+            grid.ColumnDefinitions.Add(new ColumnDefinition(colWidths[c], GridUnitType.Star));
         for (int r = 0; r < rows.Count; r++)
             grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
 
@@ -1395,9 +1421,7 @@ public partial class EpubReaderView : UserControl
             for (int c = 0; c < colCount; c++)
             {
                 int borderLeft = c > 0 ? 1 : 0;
-                double cellTextWidth = Math.Max(16, colWidths[c] - cellPaddingH - borderLeft);
                 var tb = cellTbs[r, c];
-                tb.Width = cellTextWidth;
                 tb.InvalidateMeasure();
 
                 IBrush? cellBg = row.IsHeader
@@ -1636,20 +1660,19 @@ public partial class EpubReaderView : UserControl
         TextAlignment alignment,
         double width,
         string? prefix = null,
-        IReadOnlyList<(int Start, int End, IBrush Brush)>? highlights = null)
+        IReadOnlyList<(int Start, int End, IBrush Brush)>? highlights = null,
+        SelectableTextBlock? target = null)
     {
-        var tb = new SelectableTextBlock
-        {
-            FontFamily = vm.ReaderFontFamily,
-            FontSize = fontSize,
-            LineHeight = fontSize * vm.LineHeight,
-            FontWeight = baseWeight,
-            Foreground = vm.PageTextBrush,
-            TextWrapping = TextWrapping.Wrap,
-            TextAlignment = alignment,
-            Width = width,
-            Margin = margin
-        };
+        var tb = target ?? new SelectableTextBlock();
+        tb.FontFamily = vm.ReaderFontFamily;
+        tb.FontSize = fontSize;
+        tb.LineHeight = fontSize * vm.LineHeight;
+        tb.FontWeight = baseWeight;
+        tb.Foreground = vm.PageTextBrush;
+        tb.TextWrapping = TextWrapping.Wrap;
+        tb.TextAlignment = alignment;
+        tb.Width = width;
+        tb.Margin = margin;
 
         var inlines = tb.Inlines ??= new InlineCollection();
         int offset = 0;
