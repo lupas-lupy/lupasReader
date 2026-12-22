@@ -119,6 +119,18 @@
       </Panel>
     </Grid>
 
+    <!-- TOAST GLOBAL DE CONFIRMACIÓN (abajo-centro, auto-oculto, no modal) -->
+    <Border IsVisible="{Binding IsToastVisible}"
+            IsHitTestVisible="False"
+            HorizontalAlignment="Center" VerticalAlignment="Bottom"
+            Margin="0,0,0,26"
+            Background="{DynamicResource BgPanelBrush}"
+            BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
+            CornerRadius="8" Padding="18,9">
+      <TextBlock Text="{Binding ToastMessage}" FontSize="13" FontWeight="SemiBold"
+                 Foreground="{DynamicResource TextPrimaryBrush}" />
+    </Border>
+
     <!-- DIÁLOGO: IMPORTAR LIBRERÍA (MANTENER / REEMPLAZAR) -->
     <Grid Background="#99000000" IsVisible="{Binding IsImportLibraryDialogOpen}">
       <Border Width="440" Background="{DynamicResource BgPanelBrush}"

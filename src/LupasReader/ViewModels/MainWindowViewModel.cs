@@ -67,6 +67,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty] private bool _isAlertOpen;
     [ObservableProperty] private string _alertText = "";
 
+    [ObservableProperty] private bool _isToastVisible;
+    [ObservableProperty] private string _toastMessage = "";
+    private CancellationTokenSource? _toastCts;
+
     [ObservableProperty] private bool _isClearLibraryDialogOpen;
 
     [ObservableProperty] private bool _isImportLibraryDialogOpen;
@@ -185,6 +189,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         UpdateNightOverlay();
 
         Library.ComicOpenRequested += fp => _ = OpenComicAsync(fp);
+        Library.ToastRequested += ShowToast;
         Library.OpenInExplorerRequested += ShowFolderInExplorer;
         Library.CopyPathRequested += fp => CopyTextToClipboard?.Invoke(fp);
         Library.SendToBatchExportRequested += paths =>
@@ -1300,6 +1305,31 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         {
             AlertText = message;
             IsAlertOpen = true;
+        });
+    }
+
+    /// <summary>Toast global no modal (abajo-centro) con auto-oculto a los 3 s.</summary>
+    public void ShowToast(string message)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            ToastMessage = message;
+            IsToastVisible = true;
+
+            _toastCts?.Cancel();
+            _toastCts?.Dispose();
+            _toastCts = new CancellationTokenSource();
+            var ct = _toastCts.Token;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(3000, ct).ConfigureAwait(false);
+                    Dispatcher.UIThread.Post(() => IsToastVisible = false);
+                }
+                catch (OperationCanceledException) { }
+            }, ct);
         });
     }
 

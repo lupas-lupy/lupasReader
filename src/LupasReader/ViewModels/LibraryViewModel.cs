@@ -400,6 +400,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
     public event Action<IReadOnlyList<string>>? SendToBatchExportRequested;
     public event Action<long>? PickCollectionCoverFileRequested;
     public event Action? CardScaleChanged;
+    public event Action<string>? ToastRequested;
 
     public LibraryViewModel(
         LibraryRepository libraryRepo,
@@ -1024,7 +1025,9 @@ public sealed partial class LibraryViewModel : ViewModelBase
     {
         var entry = _allEntries.FirstOrDefault(e => string.Equals(e.FilePath, filePath, StringComparison.OrdinalIgnoreCase));
         if (entry is null) return;
-        _libraryRepo.SetFavorite(entry.FilePath, !entry.IsFavorite);
+        bool newValue = !entry.IsFavorite;
+        _libraryRepo.SetFavorite(entry.FilePath, newValue);
+        ToastRequested?.Invoke(_loc[newValue ? "toast.favoriteAdded" : "toast.favoriteRemoved"]);
         Refresh();
     }
 
@@ -1145,6 +1148,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
         if (_editingCollectionId.HasValue)
         {
             _libraryRepo.RenameCollection(_editingCollectionId.Value, name);
+            ToastRequested?.Invoke(_loc["toast.collectionRenamed"]);
         }
         else
         {
@@ -1153,6 +1157,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
                 _libraryRepo.SetItemsCollection(_pendingCollectionMovePaths, created.Id);
             else if (_pendingMoveCollectionId.HasValue)
                 _libraryRepo.MoveCollection(_pendingMoveCollectionId.Value, created.Id);
+            ToastRequested?.Invoke(_loc["toast.collectionCreated"]);
         }
 
         IsCollectionNameDialogOpen = false;
@@ -1208,6 +1213,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
             if (CurrentCollectionId == collectionId)
                 CurrentCollectionId = col.ParentCollectionId;
             _libraryRepo.DeleteCollection(collectionId);
+            ToastRequested?.Invoke(_loc["toast.collectionDeleted"]);
             Refresh();
             return;
         }
@@ -1231,6 +1237,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
         }
         IsDeleteCollectionDialogOpen = false;
         _deletingCollectionId = null;
+        ToastRequested?.Invoke(_loc["toast.collectionDeleted"]);
         Refresh();
     }
 
@@ -1323,6 +1330,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
             CurrentCollectionId = null;
 
         _libraryRepo.DeleteCollectionWithContents(collectionId);
+        ToastRequested?.Invoke(_loc["toast.collectionDeleted"]);
         Refresh();
     }
 
@@ -1342,12 +1350,14 @@ public sealed partial class LibraryViewModel : ViewModelBase
     public void SetCollectionCoverFromBytes(long collectionId, byte[]? coverBytes)
     {
         _libraryRepo.SetCollectionCover(collectionId, coverBytes);
+        ToastRequested?.Invoke(_loc[coverBytes is { Length: > 0 } ? "toast.coverSet" : "toast.coverReset"]);
         Refresh();
     }
 
     public void ResetCollectionCover(long collectionId)
     {
         _libraryRepo.SetCollectionCover(collectionId, null);
+        ToastRequested?.Invoke(_loc["toast.coverReset"]);
         Refresh();
     }
 
@@ -1375,6 +1385,8 @@ public sealed partial class LibraryViewModel : ViewModelBase
             _libraryRepo.SetCollectionCover(_pickingCoverCollectionId.Value, item.CoverBytes);
         IsCoverPickerOpen = false;
         _pickingCoverCollectionId = null;
+        if (item is not null)
+            ToastRequested?.Invoke(_loc["toast.coverSet"]);
         Refresh();
     }
 
@@ -1454,6 +1466,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
 
         IsTagsDialogOpen = false;
         _editingTagPaths = [];
+        ToastRequested?.Invoke(_loc["toast.tagsSaved"]);
         Refresh();
     }
 
