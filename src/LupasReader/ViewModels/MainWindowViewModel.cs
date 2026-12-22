@@ -38,6 +38,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private EpubReaderViewModel? _pendingContinueEpub;
 
     public LocalizationService Loc => _loc;
+    public LogService Log => _logService;
     public AppSettings Settings => _settings;
     public LibraryViewModel Library { get; }
     public ExplorerViewModel Explorer { get; }
@@ -158,7 +159,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     {
         _settingsRepo = settingsRepo;
         _libraryRepo = libraryRepo;
-        _libraryBackup = new LibraryBackupService(db, libraryRepo, imgProc);
+        _libraryBackup = new LibraryBackupService(db, libraryRepo, imgProc, logService);
         _thumbCacheRepo = thumbCacheRepo;
         _sessionRepo = sessionRepo;
         _annotationRepo = annotationRepo;

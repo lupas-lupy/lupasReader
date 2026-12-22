@@ -42,6 +42,7 @@ public partial class LibraryView : UserControl
         {
             _attachedLibraryVm.PickCollectionCoverFileRequested -= OnPickCollectionCoverFileRequested;
             _attachedLibraryVm.PropertyChanged -= OnLibraryVmPropertyChanged;
+            LibraryScroll.SizeChanged -= OnLibraryScrollSizeChanged;
             _attachedLibraryVm = null;
         }
 
@@ -50,16 +51,25 @@ public partial class LibraryView : UserControl
             _attachedLibraryVm = vm.Library;
             _attachedLibraryVm.PickCollectionCoverFileRequested += OnPickCollectionCoverFileRequested;
             _attachedLibraryVm.PropertyChanged += OnLibraryVmPropertyChanged;
-            RefreshLibraryGridLayout();
+            LibraryScroll.SizeChanged += OnLibraryScrollSizeChanged;
+            vm.Library.ColumnsPerRow = EstimateColumnsPerRow();
         }
+    }
+
+    private void OnLibraryScrollSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (DataContext is MainWindowViewModel vm)
+            vm.Library.ColumnsPerRow = EstimateColumnsPerRow();
     }
 
     private void OnLibraryVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_attachedLibraryVm is null) return;
-        if (e.PropertyName is nameof(LibraryViewModel.CardWidth) or nameof(LibraryViewModel.CoverHeight))
+        // El zoom cambia el ancho de tarjeta: recalcular columnas y trocear filas.
+        if (e.PropertyName == nameof(LibraryViewModel.CardWidth))
         {
-            Dispatcher.UIThread.Post(RefreshLibraryGridLayout, DispatcherPriority.Render);
+            if (DataContext is MainWindowViewModel vm)
+                vm.Library.ColumnsPerRow = EstimateColumnsPerRow();
             return;
         }
         if (e.PropertyName == nameof(LibraryViewModel.IsCollectionNameDialogOpen) && _attachedLibraryVm.IsCollectionNameDialogOpen)
@@ -74,21 +84,6 @@ public partial class LibraryView : UserControl
         {
             Dispatcher.UIThread.Post(() => NewTagTextBox.Focus(), DispatcherPriority.Input);
         }
-    }
-
-    private void RefreshLibraryGridLayout()
-    {
-        if (_attachedLibraryVm is null) return;
-        LibraryItemsControl.Layout = new UniformGridLayout
-        {
-            Orientation = Orientation.Horizontal,
-            MinColumnSpacing = 18,
-            MinRowSpacing = 18,
-            MinItemWidth = _attachedLibraryVm.CardWidth,
-            ItemsStretch = UniformGridLayoutItemsStretch.None,
-            ItemsJustification = UniformGridLayoutItemsJustification.Start
-        };
-        LibraryItemsControl.InvalidateMeasure();
     }
 
     private async void OnPickCollectionCoverFileRequested(long collectionId)
@@ -118,12 +113,26 @@ public partial class LibraryView : UserControl
         {
             byte[] raw = await File.ReadAllBytesAsync(localPath);
             using var bmp = ComicSourceHelpers.DecodeBitmap(raw);
-            if (bmp is null) return;
+            if (bmp is null)
+            {
+                ReportCoverImportFailure(localPath, null);
+                return;
+            }
             var imgProc = new ImageProcessingService();
             byte[] jpeg = imgProc.CreateCoverJpeg(bmp, maxW: 540, maxH: 720, quality: 88);
             _attachedLibraryVm.SetCollectionCoverFromBytes(collectionId, jpeg);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            ReportCoverImportFailure(localPath, ex);
+        }
+    }
+
+    private void ReportCoverImportFailure(string path, Exception? ex)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        vm.Log.Warn("LibraryCover", $"No se pudo importar la portada desde '{path}'", ex);
+        vm.ShowToast(vm.Loc["toast.coverSetFailed"]);
     }
 
     private void OnLibraryPointerWheelChanged(object? sender, PointerWheelEventArgs e)
@@ -542,6 +551,20 @@ public partial class LibraryView : UserControl
                         BuildItemContextMenu(vm, card).Open(container);
                     return true;
                 }
+
+                // Tarjeta no materializada (fuera de pantalla): acercarla y
+                // abrir el menú anclado al viewport como fallback.
+                BringItemIntoView(primary);
+                if (primary is LibraryCollectionCardViewModel colOff)
+                {
+                    BuildCollectionContextMenu(vm, colOff).Open(LibraryScroll);
+                    return true;
+                }
+                if (primary is LibraryCardViewModel cardOff)
+                {
+                    BuildItemContextMenu(vm, cardOff).Open(LibraryScroll);
+                    return true;
+                }
             }
             return false;
         }
@@ -581,18 +604,8 @@ public partial class LibraryView : UserControl
 
     private Border? FindCardBorderForItem(ViewModelBase item)
     {
-        if (DataContext is MainWindowViewModel vm)
-        {
-            int idx = vm.Library.DisplayItems.IndexOf(item);
-            if (idx >= 0)
-            {
-                var elem = LibraryItemsControl.GetOrCreateElement(idx);
-                if (elem is Border b && b.Classes.Contains("lib-card"))
-                    return b;
-                return elem.GetVisualDescendants().OfType<Border>()
-                    .FirstOrDefault(x => x.Classes.Contains("lib-card"));
-            }
-        }
+        // Con virtualización, la tarjeta solo tiene contenedor si está
+        // materializada; se buscan contenedores realizados por DataContext.
         foreach (var b in LibraryItemsControl.GetVisualDescendants().OfType<Border>())
         {
             if (b.Classes.Contains("lib-card") && ReferenceEquals(b.DataContext, item))
@@ -621,13 +634,7 @@ public partial class LibraryView : UserControl
             return;
         }
 
-        var realized = LibraryItemsControl.TryGetElement(idx);
-        if (realized is not null)
-        {
-            realized.BringIntoView();
-            return;
-        }
-
+        // Geometría del grid: columnas estimadas + altura de fila aproximada.
         int cols = EstimateColumnsPerRow();
         int row = idx / Math.Max(1, cols);
         double cardH = vm.Library.CoverHeight + 92.0;

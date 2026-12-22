@@ -267,19 +267,25 @@
                   HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto"
                   PointerPressed="LibraryBackground_PointerPressed">
-      <ItemsRepeater x:Name="LibraryItemsControl"
-                     ItemsSource="{Binding Library.DisplayItems}"
-                     Margin="28,22,28,36">
-        <ItemsRepeater.Layout>
-          <UniformGridLayout Orientation="Horizontal"
-                             MinColumnSpacing="18"
-                             MinRowSpacing="18"
-                             ItemsStretch="None"
-                             ItemsJustification="Start" />
-        </ItemsRepeater.Layout>
+      <ItemsControl x:Name="LibraryItemsControl"
+                    ItemsSource="{Binding Library.DisplayRows}"
+                    Margin="28,22,10,18">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <VirtualizingStackPanel />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
 
-        <ItemsRepeater.ItemTemplate>
-          <DataTemplate x:DataType="vm:ViewModelBase">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate>
+            <ItemsControl ItemsSource="{Binding}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ViewModelBase">
             <ContentControl Content="{Binding}"
                             Focusable="False"
                             HorizontalContentAlignment="Stretch"
@@ -289,6 +295,7 @@
                 <DataTemplate DataType="vm:LibraryCollectionCardViewModel">
                   <Border Classes="lib-card" Classes.selected-card="{Binding IsSelected}"
                           Width="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardWidth}"
+                          Margin="0,0,18,18"
                           PointerPressed="CollectionCard_PointerPressed"
                           DoubleTapped="CollectionCard_DoubleTapped"
                           ContextRequested="CollectionCard_ContextRequested">
@@ -364,6 +371,7 @@
             <Border Classes="lib-card" Classes.selected-card="{Binding IsSelected}"
                     ToolTip.Tip="{Binding CardToolTip}"
                     Width="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardWidth}"
+                    Margin="0,0,18,18"
                     PointerPressed="ItemCard_PointerPressed"
                     DoubleTapped="ItemCard_DoubleTapped"
                     ContextRequested="ItemCard_ContextRequested">
@@ -471,9 +479,12 @@
           </DataTemplate>
               </ContentControl.DataTemplates>
             </ContentControl>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
           </DataTemplate>
-        </ItemsRepeater.ItemTemplate>
-      </ItemsRepeater>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
     </ScrollViewer>
 
     <!-- MODAL: CREAR / RENOMBRAR COLECCIÓN -->

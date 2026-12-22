@@ -88,16 +88,18 @@ public sealed class LibraryBackupService
     private readonly AppDatabase _db;
     private readonly LibraryRepository _libraryRepo;
     private readonly ImageProcessingService _imgProc;
+    private readonly LogService _log;
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
 
-    public LibraryBackupService(AppDatabase db, LibraryRepository libraryRepo, ImageProcessingService imgProc)
+    public LibraryBackupService(AppDatabase db, LibraryRepository libraryRepo, ImageProcessingService imgProc, LogService log)
     {
         _db = db;
         _libraryRepo = libraryRepo;
         _imgProc = imgProc;
+        _log = log;
     }
 
     private static string NowStr => DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
@@ -113,7 +115,21 @@ public sealed class LibraryBackupService
         var options = new JsonSerializerOptions { WriteIndented = true };
         string? dir = Path.GetDirectoryName(Path.GetFullPath(jsonPath));
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllText(jsonPath, JsonSerializer.Serialize(data, options));
+
+        // Escritura atómica: primero a un .tmp en el mismo directorio (rename
+        // atómico en el mismo volumen) y solo al final se reemplaza el destino.
+        // Si algo falla a mitad, el backup anterior queda intacto.
+        string tmpPath = jsonPath + ".tmp";
+        try
+        {
+            File.WriteAllText(tmpPath, JsonSerializer.Serialize(data, options));
+            File.Move(tmpPath, jsonPath, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmpPath); } catch { }
+            throw;
+        }
         return data.Items.Count;
     }
 
@@ -442,9 +458,11 @@ public sealed class LibraryBackupService
                     generated++;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Fichero dañado o formato no soportado: sin portada, se ignora.
+                // Fichero dañado o formato no soportado: sin portada, se ignora
+                // (se registra para poder diagnosticar ficheros problemáticos).
+                _log.Warn("LibraryBackup", $"No se pudo regenerar la portada de '{path}'", ex);
             }
         }
         return generated;

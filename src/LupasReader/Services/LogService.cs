@@ -78,7 +78,7 @@ public sealed class LogService
     }
 
     public void Info(string source, string message) => Write("INFO", source, message, null);
-    public void Warn(string source, string message) => Write("WARN", source, message, null);
+    public void Warn(string source, string message, Exception? ex = null) => Write("WARN", source, message, ex);
     public void Error(string source, string message, Exception? ex = null) => Write("ERROR", source, message, ex);
 
     private void Write(string level, string source, string message, Exception? ex)
