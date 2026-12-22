@@ -15,6 +15,11 @@ public sealed class LibraryRepository
         _db = db;
     }
 
+    /// <summary>
+    /// Entrada ligera: metadatos, progreso, favoritos, colecciones y etiquetas
+    /// para TODA la librería (sin límite). No incluye CoverBlob: las portadas
+    /// se cargan bajo demanda con <see cref="GetCoverBytes"/>.
+    /// </summary>
     public List<LibraryEntry> GetAll()
     {
         var list = new List<LibraryEntry>();
@@ -25,10 +30,9 @@ public sealed class LibraryRepository
 
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                SELECT FilePath, CurrentPage, TotalPages, CoverBlob, ImageSettingsJson, LastOpenedUtc, MetadataJson, EbookSettingsJson, IsFavorite, ReadingState, CollectionId
+                SELECT FilePath, CurrentPage, TotalPages, ImageSettingsJson, LastOpenedUtc, MetadataJson, EbookSettingsJson, IsFavorite, ReadingState, CollectionId
                 FROM Library
-                ORDER BY LastOpenedUtc DESC
-                LIMIT 500;
+                ORDER BY LastOpenedUtc DESC;
                 """;
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
@@ -36,14 +40,13 @@ public sealed class LibraryRepository
                 var fp = reader.GetString(0);
                 int currentPage = reader.GetInt32(1);
                 int totalPages = reader.GetInt32(2);
-                var cover = reader.IsDBNull(3) ? null : (byte[])reader.GetValue(3);
-                var imgJson = reader.IsDBNull(4) ? null : reader.GetString(4);
-                var lastUtcStr = reader.GetString(5);
-                var metaJson = reader.IsDBNull(6) ? null : reader.GetString(6);
-                var ebookJson = reader.IsDBNull(7) ? null : reader.GetString(7);
-                bool isFavorite = !reader.IsDBNull(8) && reader.GetInt32(8) != 0;
-                int rawState = reader.IsDBNull(9) ? 0 : reader.GetInt32(9);
-                long? collectionId = reader.IsDBNull(10) ? null : reader.GetInt64(10);
+                var imgJson = reader.IsDBNull(3) ? null : reader.GetString(3);
+                var lastUtcStr = reader.GetString(4);
+                var metaJson = reader.IsDBNull(5) ? null : reader.GetString(5);
+                var ebookJson = reader.IsDBNull(6) ? null : reader.GetString(6);
+                bool isFavorite = !reader.IsDBNull(7) && reader.GetInt32(7) != 0;
+                int rawState = reader.IsDBNull(8) ? 0 : reader.GetInt32(8);
+                long? collectionId = reader.IsDBNull(9) ? null : reader.GetInt64(9);
 
                 var readingState = ResolveReadingState(rawState, currentPage, totalPages);
 
@@ -79,7 +82,6 @@ public sealed class LibraryRepository
                         : Path.GetFileNameWithoutExtension(fp),
                     CurrentPage = currentPage,
                     TotalPages = totalPages,
-                    CoverBytes = cover,
                     ImageSettings = imgSettings,
                     EbookSettings = ebookSettings,
                     Metadata = metadata,
@@ -97,6 +99,38 @@ public sealed class LibraryRepository
     private static readonly string PathWhereClause = OperatingSystem.IsWindows()
         ? "WHERE FilePath = $fp COLLATE NOCASE"
         : "WHERE FilePath = $fp";
+
+    /// <summary>Rutas de elementos con portada almacenada (consulta ligera, sin BLOBs).</summary>
+    public HashSet<string> GetCoveredPaths()
+    {
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT FilePath FROM Library WHERE CoverBlob IS NOT NULL;";
+            using var r = cmd.ExecuteReader();
+            var set = new HashSet<string>(OperatingSystem.IsWindows()
+                ? StringComparer.OrdinalIgnoreCase
+                : StringComparer.Ordinal);
+            while (r.Read())
+                set.Add(r.GetString(0));
+            return set;
+        }
+    }
+
+    /// <summary>Portada (JPEG) de un elemento, o null si no tiene. Consulta puntual.</summary>
+    public byte[]? GetCoverBytes(string filePath)
+    {
+        lock (_lock)
+        {
+            using var conn = _db.CreateConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"SELECT CoverBlob FROM Library {PathWhereClause};";
+            cmd.Parameters.AddWithValue("$fp", filePath);
+            using var r = cmd.ExecuteReader();
+            return r.Read() && !r.IsDBNull(0) ? (byte[])r.GetValue(0) : null;
+        }
+    }
 
     public LibraryEntry? GetByPath(string filePath)
     {
@@ -331,6 +365,17 @@ public sealed class LibraryRepository
                 cmdCache.Parameters.AddWithValue("$fp", filePath);
                 cmdCache.ExecuteNonQuery();
             }
+            using (var cmdNotes = conn.CreateCommand())
+            {
+                cmdNotes.Transaction = tx;
+                cmdNotes.CommandText = $"""
+                    DELETE FROM EbookBookmarks {PathWhereClause};
+                    DELETE FROM ComicBookmarks {PathWhereClause};
+                    DELETE FROM EbookHighlights {PathWhereClause};
+                    """;
+                cmdNotes.Parameters.AddWithValue("$fp", filePath);
+                cmdNotes.ExecuteNonQuery();
+            }
             tx.Commit();
         }
     }
@@ -355,7 +400,10 @@ public sealed class LibraryRepository
                 "DELETE FROM LibraryItemTags;",
                 "DELETE FROM LibraryTags;",
                 "DELETE FROM LibraryCollections;",
-                "DELETE FROM ThumbnailCache;"
+                "DELETE FROM ThumbnailCache;",
+                "DELETE FROM ComicBookmarks;",
+                "DELETE FROM EbookBookmarks;",
+                "DELETE FROM EbookHighlights;"
             })
             {
                 using var cmd = conn.CreateCommand();

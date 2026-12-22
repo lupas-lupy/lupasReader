@@ -143,7 +143,7 @@ public sealed class LibraryBackupService
                 }
             }
 
-            // Elementos (sin límite, a diferencia de GetAll)
+            // Elementos (toda la librería, sin límite)
             var items = new Dictionary<string, LibraryBackupItem>(PathComparer);
             using (var cmd = conn.CreateCommand())
             {
@@ -272,10 +272,33 @@ public sealed class LibraryBackupService
     public LibraryBackupData? ReadBackup(string jsonPath)
     {
         if (!File.Exists(jsonPath)) return null;
-        string json = File.ReadAllText(jsonPath);
-        var data = JsonSerializer.Deserialize<LibraryBackupData>(json);
+
+        LibraryBackupData? data;
+        try
+        {
+            string json = File.ReadAllText(jsonPath);
+            data = JsonSerializer.Deserialize<LibraryBackupData>(json);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // Fichero ilegible, bloqueado o JSON corrupto: se trata como copia no válida.
+            return null;
+        }
+
         if (data is null || data.Version > BackupVersion) return null;
-        data.Items.RemoveAll(i => string.IsNullOrWhiteSpace(i.FilePath));
+
+        // El JSON puede traer las listas explícitamente a null; normalizarlas
+        // evita NREs en quien use el resultado (Items.RemoveAll, Import, etc.).
+        data.Items ??= [];
+        data.Collections ??= [];
+        data.Items.RemoveAll(i => i is null || string.IsNullOrWhiteSpace(i.FilePath));
+        foreach (var item in data.Items)
+        {
+            item.Tags ??= [];
+            item.ComicBookmarks ??= [];
+            item.EbookBookmarks ??= [];
+            item.Highlights ??= [];
+        }
         return data;
     }
 

@@ -145,6 +145,12 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
         }
     }
 
+    private bool _detached;
+
+    /// <summary>Marca la tarjeta como retirada de la vista (rebuild). Los
+    /// decodificados asíncronos en vuelo liberarán su bitmap ellos mismos.</summary>
+    internal void MarkDetached() => _detached = true;
+
     private async Task DecodeCustomCoverAsync(byte[] bytes)
     {
         try
@@ -154,7 +160,11 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
                 using var ms = new MemoryStream(bytes);
                 return Bitmap.DecodeToWidth(ms, 600);
             });
-            Dispatcher.UIThread.Post(() => CustomCoverImage = bmp);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_detached) { bmp.Dispose(); return; }
+                CustomCoverImage = bmp;
+            });
         }
         catch { }
     }
@@ -170,7 +180,11 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
                     using var ms = new MemoryStream(bytes);
                     return Bitmap.DecodeToWidth(ms, 260);
                 });
-                Dispatcher.UIThread.Post(() => PreviewCovers.Add(bmp));
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_detached) { bmp.Dispose(); return; }
+                    PreviewCovers.Add(bmp);
+                });
             }
             catch { }
         }
@@ -229,6 +243,8 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
 
     public LibraryCardViewModel(
         LibraryEntry entry,
+        bool hasCover,
+        Func<byte[]?> coverFetcher,
         LocalizationService loc,
         Action<string> openAction,
         Action<string> toggleFavoriteAction,
@@ -277,8 +293,8 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
                 : loc["library.stateReading"];
         }
 
-        if (entry.CoverBytes is { Length: > 0 } coverBytes)
-            _ = DecodeCoverAsync(coverBytes);
+        if (hasCover)
+            _ = LoadCoverAsync(coverFetcher);
 
         Metadata = entry.Metadata;
         HasMetadata = entry.Metadata?.HasMeaningfulInfo(entry.Title) == true;
@@ -291,16 +307,29 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
         _removeAction = removeAction;
     }
 
-    private async Task DecodeCoverAsync(byte[] coverBytes)
+    private bool _detached;
+
+    /// <summary>Marca la tarjeta como retirada de la vista (rebuild). Los
+    /// decodificados asíncronos en vuelo liberarán su bitmap ellos mismos.</summary>
+    internal void MarkDetached() => _detached = true;
+
+    private async Task LoadCoverAsync(Func<byte[]?> coverFetcher)
     {
         try
         {
             var bmp = await Task.Run(() =>
             {
-                using var ms = new MemoryStream(coverBytes);
+                var bytes = coverFetcher();
+                if (bytes is not { Length: > 0 }) return null;
+                using var ms = new MemoryStream(bytes);
                 return Bitmap.DecodeToWidth(ms, 600);
             });
-            Dispatcher.UIThread.Post(() => CoverImage = bmp);
+            if (bmp is null) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_detached) { bmp.Dispose(); return; }
+                CoverImage = bmp;
+            });
         }
         catch { }
     }
@@ -325,6 +354,9 @@ public sealed partial class LibraryViewModel : ViewModelBase
     private readonly LocalizationService _loc;
     private List<LibraryEntry> _allEntries = [];
     private List<LibraryCollection> _allCollections = [];
+    private HashSet<string> _coveredPaths = new(OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase
+        : StringComparer.Ordinal);
     private int _anchorIndex = -1;
 
     private long? _editingCollectionId;
@@ -493,6 +525,7 @@ public sealed partial class LibraryViewModel : ViewModelBase
     public void Refresh()
     {
         _allEntries = _libraryRepo.GetAll();
+        _coveredPaths = _libraryRepo.GetCoveredPaths();
         _allCollections = _libraryRepo.GetAllCollections();
 
         if (CurrentCollectionId.HasValue && !_allCollections.Any(c => c.Id == CurrentCollectionId.Value))
@@ -536,8 +569,41 @@ public sealed partial class LibraryViewModel : ViewModelBase
 
     private void RebuildDisplayItems()
     {
+        // Marcar las tarjetas viejas como desconectadas (para que sus
+        // decodificados en vuelo liberen su bitmap) y liberar sus bitmaps
+        // DESPUÉS de que la UI procese el Clear (prioridad Background),
+        // para no desmemorizar lo que aún se está renderizando.
+        var oldCards = DisplayItems.ToList();
+        foreach (var vm in oldCards)
+        {
+            if (vm is LibraryCardViewModel) ((LibraryCardViewModel)vm).MarkDetached();
+            else if (vm is LibraryCollectionCardViewModel) ((LibraryCollectionCardViewModel)vm).MarkDetached();
+        }
+
         Cards.Clear();
         DisplayItems.Clear();
+
+        if (oldCards.Count > 0)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                foreach (var vm in oldCards)
+                {
+                    switch (vm)
+                    {
+                        case LibraryCardViewModel c:
+                            if (c.CoverImage is { } cover) { c.CoverImage = null; cover.Dispose(); }
+                            break;
+                        case LibraryCollectionCardViewModel col:
+                            if (col.CustomCoverImage is { } custom) { col.CustomCoverImage = null; custom.Dispose(); }
+                            foreach (var b in col.PreviewCovers) b.Dispose();
+                            col.PreviewCovers.Clear();
+                            break;
+                    }
+                }
+            }, DispatcherPriority.Background);
+        }
+
         _anchorIndex = -1;
         SelectedCount = 0;
 
@@ -655,6 +721,8 @@ public sealed partial class LibraryViewModel : ViewModelBase
         {
             var card = new LibraryCardViewModel(
                 entry,
+                _coveredPaths.Contains(entry.FilePath),
+                () => _libraryRepo.GetCoverBytes(entry.FilePath),
                 _loc,
                 fp => ComicOpenRequested?.Invoke(fp),
                 ToggleSingleFavorite,
@@ -725,13 +793,20 @@ public sealed partial class LibraryViewModel : ViewModelBase
     private List<byte[]> ResolveAutoPreviewCovers(long collectionId)
     {
         var covers = new List<byte[]>(4);
-        var seen = new HashSet<byte[]>();
+        var seenPaths = new HashSet<string>(_coveredPaths.Comparer);
 
         void AddCover(byte[]? bytes)
         {
             if (covers.Count >= 4 || bytes is not { Length: > 0 }) return;
-            if (seen.Add(bytes))
-                covers.Add(bytes);
+            covers.Add(bytes);
+        }
+
+        // Las portadas ya no vienen en _allEntries: se cargan puntualmente
+        // por ruta (dedupe por ruta, no por referencia de array).
+        void AddCoverForPath(string path)
+        {
+            if (covers.Count >= 4 || !seenPaths.Add(path)) return;
+            AddCover(_libraryRepo.GetCoverBytes(path));
         }
 
         var directChildren = _allCollections
@@ -749,18 +824,18 @@ public sealed partial class LibraryViewModel : ViewModelBase
             }
 
             var childDesc = GetDescendantCollectionIds(child.Id);
-            var firstItemCover = _allEntries
-                .Where(e => e.CollectionId.HasValue && childDesc.Contains(e.CollectionId.Value) && e.CoverBytes is { Length: > 0 })
-                .Select(e => e.CoverBytes!)
+            var firstCoverPath = _allEntries
+                .Where(e => e.CollectionId.HasValue && childDesc.Contains(e.CollectionId.Value) && _coveredPaths.Contains(e.FilePath))
+                .Select(e => e.FilePath)
                 .FirstOrDefault();
-            AddCover(firstItemCover);
+            if (firstCoverPath is not null) AddCoverForPath(firstCoverPath);
         }
 
         if (covers.Count < 4)
         {
-            foreach (var e in _allEntries.Where(e => e.CollectionId == collectionId && e.CoverBytes is { Length: > 0 }))
+            foreach (var e in _allEntries.Where(e => e.CollectionId == collectionId && _coveredPaths.Contains(e.FilePath)))
             {
-                AddCover(e.CoverBytes);
+                AddCoverForPath(e.FilePath);
                 if (covers.Count >= 4) break;
             }
         }
@@ -768,9 +843,9 @@ public sealed partial class LibraryViewModel : ViewModelBase
         if (covers.Count < 4)
         {
             var allDesc = GetDescendantCollectionIds(collectionId);
-            foreach (var e in _allEntries.Where(e => e.CollectionId.HasValue && allDesc.Contains(e.CollectionId.Value) && e.CoverBytes is { Length: > 0 }))
+            foreach (var e in _allEntries.Where(e => e.CollectionId.HasValue && allDesc.Contains(e.CollectionId.Value) && _coveredPaths.Contains(e.FilePath)))
             {
-                AddCover(e.CoverBytes);
+                AddCoverForPath(e.FilePath);
                 if (covers.Count >= 4) break;
             }
         }
@@ -1367,12 +1442,17 @@ public sealed partial class LibraryViewModel : ViewModelBase
         CoverPickerItems.Clear();
         var descIds = GetDescendantCollectionIds(collectionId);
         var itemsWithCover = _allEntries
-            .Where(e => e.CollectionId.HasValue && descIds.Contains(e.CollectionId.Value) && e.CoverBytes is { Length: > 0 })
-            .OrderBy(e => e.Title, NaturalSortComparer.Instance);
+            .Where(e => e.CollectionId.HasValue && descIds.Contains(e.CollectionId.Value) && _coveredPaths.Contains(e.FilePath))
+            .OrderBy(e => e.Title, NaturalSortComparer.Instance)
+            .ToList();
         foreach (var e in itemsWithCover)
+        {
+            var coverBytes = _libraryRepo.GetCoverBytes(e.FilePath);
+            if (coverBytes is not { Length: > 0 }) continue;
             CoverPickerItems.Add(new LibraryCoverPickerItemViewModel(
                 !string.IsNullOrWhiteSpace(e.Metadata?.Title) ? e.Metadata.Title! : e.Title,
-                e.CoverBytes!));
+                coverBytes));
+        }
 
         if (CoverPickerItems.Count > 0)
             IsCoverPickerOpen = true;
