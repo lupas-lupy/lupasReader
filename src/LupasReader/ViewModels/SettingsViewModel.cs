@@ -151,6 +151,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private bool _mangaMode;
     [ObservableProperty] private bool _doubleCoverOffset = true;
     [ObservableProperty] private int _continueBehaviorIndex; // 0=ask, 1=auto, 2=begin
+    [ObservableProperty] private int _defaultViewModeIndex; // 0=Single, 1=Double, 2=Webtoon
     [ObservableProperty] private int _endOfComicActionIndex; // 0=ask, 1=auto, 2=none
     [ObservableProperty] private int _precachePages = 30;
     [ObservableProperty] private bool _enableThumbnailCache = true;
@@ -175,6 +176,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private double _epubMarginLeft = 36;
     [ObservableProperty] private double _epubMarginRight = 36;
     [ObservableProperty] private bool _epubJustify;
+    [ObservableProperty] private bool _epubBoldText;
     [ObservableProperty] private double _epubParagraphSpacing = 6;
     [ObservableProperty] private double _epubFirstLineIndent = 0;
     [ObservableProperty] private bool _epubHyphenation = true;
@@ -379,6 +381,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         MangaMode = _settings.MangaMode;
         DoubleCoverOffset = _settings.DoubleCoverOffset;
         ContinueBehaviorIndex = (int)_settings.ContinuePrevious;
+        DefaultViewModeIndex = (int)_settings.ViewMode;
         EndOfComicActionIndex = (int)_settings.EndOfComicAction;
         PrecachePages = _settings.PrecachePages;
         EnableThumbnailCache = _settings.EnableThumbnailCache;
@@ -403,6 +406,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         EpubMarginLeft = _settings.EpubMarginLeft;
         EpubMarginRight = _settings.EpubMarginRight;
         EpubJustify = _settings.EpubJustify;
+        EpubBoldText = _settings.EpubBoldText;
         EpubParagraphSpacing = Math.Clamp(_settings.EpubParagraphSpacing, 0, 24);
         EpubFirstLineIndent = Math.Clamp(_settings.EpubFirstLineIndent, 0, 3.0);
         EpubHyphenation = _settings.EpubHyphenation;
@@ -762,6 +766,14 @@ public sealed partial class SettingsViewModel : ViewModelBase
         _settingsRepo.Set(nameof(AppSettings.ContinuePrevious), cb);
     }
 
+    partial void OnDefaultViewModeIndexChanged(int value)
+    {
+        if (_suppressSave) return;
+        var mode = (ViewMode)Math.Clamp(value, 0, 2);
+        _settings.ViewMode = mode;
+        _settingsRepo.Set(SettingsRepository.DefaultViewModeKey, mode);
+    }
+
     partial void OnEndOfComicActionIndexChanged(int value)
     {
         if (_suppressSave) return;
@@ -773,7 +785,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     partial void OnPrecachePagesChanged(int value)
     {
         if (_suppressSave) return;
-        _settings.PrecachePages = Math.Clamp(value, 5, 200);
+        _settings.PrecachePages = Math.Clamp(value, 0, 200);
         _settingsRepo.Set(nameof(AppSettings.PrecachePages), _settings.PrecachePages);
     }
 
@@ -932,6 +944,13 @@ public sealed partial class SettingsViewModel : ViewModelBase
         if (_suppressSave) return;
         _settings.EpubJustify = value;
         _settingsRepo.Set(nameof(AppSettings.EpubJustify), value);
+    }
+
+    partial void OnEpubBoldTextChanged(bool value)
+    {
+        if (_suppressSave) return;
+        _settings.EpubBoldText = value;
+        _settingsRepo.Set(nameof(AppSettings.EpubBoldText), value);
     }
 
     partial void OnEpubParagraphSpacingChanged(double value)

@@ -134,30 +134,83 @@ public partial class MainWindow : Window
                 reader.MagnifierActive = false;
         };
 
+        HiddenControlFocusGuard.RegisterRestoreHandler(this, FocusActiveView);
+        AddHandler(KeyDownEvent, (_, _) =>
+        {
+            if (HiddenControlFocusGuard.IsFocusTrappedInHiddenControl(this))
+            {
+                FocusManager?.ClearFocus();
+                FocusActiveView();
+            }
+        }, RoutingStrategies.Tunnel);
+
         AddHandler(DragDrop.DragOverEvent, OnDragOver);
         AddHandler(DragDrop.DropEvent, OnDrop);
 
+        _vm.SettingsVm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(SettingsViewModel.IsOpen) && !_vm.SettingsVm.IsOpen)
+                Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
+        };
+        _vm.HelpVm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(HelpDialogViewModel.IsOpen) && !_vm.HelpVm.IsOpen)
+                Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
+        };
+        _vm.ExportVm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ExportDialogViewModel.IsOpen) && !_vm.ExportVm.IsOpen)
+                Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
+        };
+        _vm.BatchExportVm.PropertyChanged += (_, e) =>
+        {
+            if ((e.PropertyName == nameof(BatchExportViewModel.IsOpen) && !_vm.BatchExportVm.IsOpen) ||
+                (e.PropertyName == nameof(BatchExportViewModel.IsProgressModalOpen) && !_vm.BatchExportVm.IsProgressModalOpen))
+            {
+                Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
+            }
+        };
+
         _vm.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(MainWindowViewModel.IsAdjacentComicDialogOpen) && _vm.IsAdjacentComicDialogOpen)
+            if (e.PropertyName == nameof(MainWindowViewModel.IsAdjacentComicDialogOpen))
             {
-                Dispatcher.UIThread.Post(() => AdjacentContinueBtn.Focus(), DispatcherPriority.Input);
+                if (_vm.IsAdjacentComicDialogOpen)
+                    Dispatcher.UIThread.Post(() => AdjacentContinueBtn.Focus(), DispatcherPriority.Input);
+                else
+                    Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
             }
-            else if (e.PropertyName == nameof(MainWindowViewModel.IsContinueDialogOpen) && _vm.IsContinueDialogOpen)
+            else if (e.PropertyName == nameof(MainWindowViewModel.IsContinueDialogOpen))
             {
-                Dispatcher.UIThread.Post(() => ContinueYesBtn.Focus(), DispatcherPriority.Input);
+                if (_vm.IsContinueDialogOpen)
+                    Dispatcher.UIThread.Post(() => ContinueYesBtn.Focus(), DispatcherPriority.Input);
+                else
+                    Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
             }
-            else if (e.PropertyName == nameof(MainWindowViewModel.IsAlertOpen) && _vm.IsAlertOpen)
+            else if (e.PropertyName == nameof(MainWindowViewModel.IsAlertOpen))
             {
-                Dispatcher.UIThread.Post(() => AlertCloseBtn.Focus(), DispatcherPriority.Input);
+                if (_vm.IsAlertOpen)
+                    Dispatcher.UIThread.Post(() => AlertCloseBtn.Focus(), DispatcherPriority.Input);
+                else
+                    Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
             }
-            else if (e.PropertyName == nameof(MainWindowViewModel.IsClearLibraryDialogOpen) && _vm.IsClearLibraryDialogOpen)
+            else if (e.PropertyName == nameof(MainWindowViewModel.IsClearLibraryDialogOpen))
             {
-                Dispatcher.UIThread.Post(() => ClearLibCancelBtn.Focus(), DispatcherPriority.Input);
+                if (_vm.IsClearLibraryDialogOpen)
+                    Dispatcher.UIThread.Post(() => ClearLibCancelBtn.Focus(), DispatcherPriority.Input);
+                else
+                    Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
             }
-            else if (e.PropertyName == nameof(MainWindowViewModel.IsMissingFileDialogOpen) && _vm.IsMissingFileDialogOpen)
+            else if (e.PropertyName == nameof(MainWindowViewModel.IsMissingFileDialogOpen))
             {
-                Dispatcher.UIThread.Post(() => MissingRemoveYesBtn.Focus(), DispatcherPriority.Input);
+                if (_vm.IsMissingFileDialogOpen)
+                    Dispatcher.UIThread.Post(() => MissingRemoveYesBtn.Focus(), DispatcherPriority.Input);
+                else
+                    Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
+            }
+            else if (e.PropertyName == nameof(MainWindowViewModel.IsImportLibraryDialogOpen) && !_vm.IsImportLibraryDialogOpen)
+            {
+                Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
             }
             else if (e.PropertyName is nameof(MainWindowViewModel.ActiveTab) or nameof(MainWindowViewModel.IsEpubActive))
             {
@@ -167,6 +220,55 @@ public partial class MainWindow : Window
 
         _vm.Tabs.CollectionChanged += (_, _) => SyncActiveEpubView();
         SyncActiveEpubView();
+    }
+
+    public void FocusActiveView()
+    {
+        if (_vm is null) return;
+
+        if (_vm.HelpVm.IsOpen && this.FindDescendantOfType<HelpDialog>() is { IsEffectivelyVisible: true } helpDlg)
+        {
+            helpDlg.Focus();
+            return;
+        }
+        if (_vm.SettingsVm.IsOpen && this.FindDescendantOfType<SettingsDrawerView>() is { IsEffectivelyVisible: true } settingsView)
+        {
+            settingsView.Focus();
+            return;
+        }
+        if (_vm.ExportVm.IsOpen && this.FindDescendantOfType<ExportDialog>() is { IsEffectivelyVisible: true } exportDlg)
+        {
+            exportDlg.Focus();
+            return;
+        }
+        if (_vm.BatchExportVm.IsOpen && this.FindDescendantOfType<BatchExportDialog>() is { IsEffectivelyVisible: true } batchDlg)
+        {
+            batchDlg.Focus();
+            return;
+        }
+
+        if (_vm.IsReaderActive && this.FindDescendantOfType<ReaderView>() is { IsEffectivelyVisible: true } readerView)
+        {
+            readerView.FocusReadingSurface();
+            return;
+        }
+        if (_vm.IsEpubActive && GetActiveEpubReaderView() is { IsEffectivelyVisible: true } epubView)
+        {
+            epubView.FocusReadingSurface();
+            return;
+        }
+        if (_vm.IsExplorerActive && this.FindDescendantOfType<ExplorerView>() is { IsEffectivelyVisible: true } explorerView)
+        {
+            explorerView.Focus();
+            return;
+        }
+        if (!_vm.IsAnyReaderActive && this.FindDescendantOfType<LibraryView>() is { IsEffectivelyVisible: true } libraryView)
+        {
+            libraryView.Focus();
+            return;
+        }
+
+        Focus();
     }
 
     private void SyncActiveEpubView()

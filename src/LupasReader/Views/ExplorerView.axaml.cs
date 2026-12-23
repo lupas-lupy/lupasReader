@@ -167,37 +167,68 @@ public partial class ExplorerView : UserControl
             ScheduleExplorerGridRefresh(resetScroll: false);
             return;
         }
-        if (e.PropertyName == nameof(ExplorerViewModel.IsEditingPath) && _vm is { IsEditingPath: true })
+        if (e.PropertyName == nameof(ExplorerViewModel.IsEditingPath))
         {
-            Dispatcher.UIThread.Post(() =>
+            if (_vm is { IsEditingPath: true })
             {
-                PathEditBox.Focus();
-                PathEditBox.SelectAll();
-            }, DispatcherPriority.Input);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    PathEditBox.Focus();
+                    PathEditBox.SelectAll();
+                }, DispatcherPriority.Input);
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(() => { if (IsEffectivelyVisible) Focus(); }, DispatcherPriority.Input);
+            }
         }
-        else if (e.PropertyName == nameof(ExplorerViewModel.IsBookmarkDialogOpen) && _vm is { IsBookmarkDialogOpen: true })
+        else if (e.PropertyName == nameof(ExplorerViewModel.IsBookmarkDialogOpen))
         {
-            Dispatcher.UIThread.Post(() =>
+            if (_vm is { IsBookmarkDialogOpen: true })
             {
-                BookmarkCommentBox.Focus();
-                BookmarkCommentBox.SelectAll();
-            }, DispatcherPriority.Input);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    BookmarkCommentBox.Focus();
+                    BookmarkCommentBox.SelectAll();
+                }, DispatcherPriority.Input);
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(() => { if (IsEffectivelyVisible) Focus(); }, DispatcherPriority.Input);
+            }
         }
-        else if (e.PropertyName == nameof(ExplorerViewModel.IsNewCollectionDialogOpen) && _vm is { IsNewCollectionDialogOpen: true })
+        else if (e.PropertyName == nameof(ExplorerViewModel.IsNewCollectionDialogOpen))
         {
-            Dispatcher.UIThread.Post(() =>
+            if (_vm is { IsNewCollectionDialogOpen: true })
             {
-                NewCollectionNameBox.Focus();
-                NewCollectionNameBox.SelectAll();
-            }, DispatcherPriority.Input);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    NewCollectionNameBox.Focus();
+                    NewCollectionNameBox.SelectAll();
+                }, DispatcherPriority.Input);
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(() => { if (IsEffectivelyVisible) Focus(); }, DispatcherPriority.Input);
+            }
+        }
+        else if ((e.PropertyName == nameof(ExplorerViewModel.IsMissingBookmarkDialogOpen) && _vm is { IsMissingBookmarkDialogOpen: false }) ||
+                 (e.PropertyName == nameof(ExplorerViewModel.IsPropertiesDialogOpen) && _vm is { IsPropertiesDialogOpen: false }) ||
+                 (e.PropertyName == nameof(ExplorerViewModel.IsCollectionExistsDialogOpen) && _vm is { IsCollectionExistsDialogOpen: false }))
+        {
+            Dispatcher.UIThread.Post(() => { if (IsEffectivelyVisible) Focus(); }, DispatcherPriority.Input);
         }
         else if (e.PropertyName == nameof(ExplorerViewModel.IsSidebarOpen))
         {
             ApplySidebarLayout();
+            if (_vm is { IsSidebarOpen: false })
+                Dispatcher.UIThread.Post(() => { if (IsEffectivelyVisible) Focus(); }, DispatcherPriority.Input);
         }
         else if (e.PropertyName == nameof(ExplorerViewModel.IsBookmarksPanelOpen))
         {
             ApplyBookmarksRowLayout();
+            if (_vm is { IsBookmarksPanelOpen: false })
+                Dispatcher.UIThread.Post(() => { if (IsEffectivelyVisible) Focus(); }, DispatcherPriority.Input);
         }
         else if ((e.PropertyName == nameof(ExplorerViewModel.IsDetailView) ||
                   e.PropertyName == nameof(ExplorerViewModel.DetailScaleIndex)) &&
@@ -472,6 +503,13 @@ public partial class ExplorerView : UserControl
         if (_vm is null) return;
         if (sender is Control { DataContext: ExplorerFileItemViewModel file } && e.EffectiveViewport.Height > 0)
             _vm.PrioritizeFileCover(file);
+    }
+
+    private void FolderCard_ViewportChanged(object? sender, EffectiveViewportChangedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (sender is Control { DataContext: ExplorerFolderItemViewModel folder } && e.EffectiveViewport.Height > 0)
+            _vm.PrioritizeFolderPreview(folder);
     }
 
     private void FileCard_PointerPressed(object? sender, PointerPressedEventArgs e)

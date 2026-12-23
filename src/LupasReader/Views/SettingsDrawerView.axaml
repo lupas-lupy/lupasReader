@@ -5,7 +5,8 @@
              xmlns:ocr="using:LupasReader.Services.Ocr"
              xmlns:ctrl="using:LupasReader.Controls"
              x:Class="LupasReader.Views.SettingsDrawerView"
-             x:DataType="vm:SettingsViewModel">
+             x:DataType="vm:SettingsViewModel"
+             Focusable="True">
 
   <Border Width="720" MaxWidth="760" Height="635" MaxHeight="720"
           Background="{DynamicResource BgPanelBrush}"
@@ -121,6 +122,15 @@
               </StackPanel>
 
               <StackPanel Spacing="3">
+                <TextBlock Text="{Binding Loc[settings.defaultViewMode]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox Classes="setting-field" SelectedIndex="{Binding DefaultViewModeIndex}" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="{Binding Loc[viewMode.single]}" />
+                  <ComboBoxItem Content="{Binding Loc[viewMode.double]}" />
+                  <ComboBoxItem Content="{Binding Loc[viewMode.webtoon]}" />
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Spacing="3">
                 <TextBlock Text="{Binding Loc[settings.endOfComic]}" FontSize="13" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
                 <ComboBox Classes="setting-field" SelectedIndex="{Binding EndOfComicActionIndex}" HorizontalAlignment="Stretch">
                   <ComboBoxItem Content="{Binding Loc[endOfComic.ask]}" />
@@ -152,7 +162,7 @@
 
               <StackPanel Spacing="3">
                 <TextBlock Text="{Binding Loc[settings.precachePages]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
-                <NumericUpDown Classes="setting-field" Minimum="5" Maximum="200" Increment="5"
+                <NumericUpDown Classes="setting-field" Minimum="0" Maximum="200" Increment="5"
                                FormatString="0" HorizontalContentAlignment="Center"
                                HorizontalAlignment="Stretch"
                                Value="{Binding PrecachePages}" />
@@ -417,6 +427,11 @@
                   </ComboBox.ItemTemplate>
                 </ComboBox>
               </StackPanel>
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding Loc[epub.boldText]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding EpubBoldText}" OnContent="" OffContent="" />
+              </Grid>
 
               <Grid ColumnDefinitions="*,Auto">
                 <TextBlock Text="{Binding Loc[epub.justify]}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />

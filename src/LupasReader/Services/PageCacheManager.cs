@@ -97,10 +97,6 @@ public sealed class PageCacheManager : IDisposable
                     step1?.Dispose();
                     current = step2;
                 }
-                else if (step1 is null)
-                {
-                    current = rawSk.Copy();
-                }
 
                 procBmp = new SharedBitmap(current);
                 if (!_processedBitmaps.TryAdd(index, procBmp))
@@ -160,7 +156,7 @@ public sealed class PageCacheManager : IDisposable
         int total = _source.Pages.Count;
         if (total == 0) return;
 
-        int ahead = Math.Clamp(precacheCount, 5, 200);
+        int ahead = Math.Clamp(precacheCount, 0, 200);
         int behind = 5;
 
         int minKeep = Math.Max(0, currentIndex - behind - 5);

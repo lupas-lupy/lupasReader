@@ -8,7 +8,8 @@
              xmlns:epub="using:LupasReader.Services.Epub"
              x:Class="LupasReader.Views.ReaderView"
              x:DataType="vm:ReaderViewModel"
-             Background="{DynamicResource BgPrimaryBrush}">
+             Background="{DynamicResource BgPrimaryBrush}"
+             Focusable="True">
 
   <Grid RowDefinitions="Auto,*,Auto">
     <!-- TOOLBAR SUPERIOR -->
@@ -335,8 +336,10 @@
         <ScrollViewer x:Name="WebtoonScroll"
                       IsVisible="{Binding IsWebtoonMode}"
                       HorizontalScrollBarVisibility="Auto"
-                      VerticalScrollBarVisibility="Auto"
-                      Background="{DynamicResource ReaderBgDefaultBrush}">
+                      VerticalScrollBarVisibility="Auto">
+          <ScrollViewer.Background>
+            <SolidColorBrush Color="{Binding ReaderBgColor}" />
+          </ScrollViewer.Background>
           <LayoutTransformControl HorizontalAlignment="Center">
             <LayoutTransformControl.LayoutTransform>
               <ScaleTransform ScaleX="{Binding ZoomFactor}" ScaleY="{Binding ZoomFactor}" />
@@ -346,8 +349,18 @@
                 <DataTemplate x:DataType="vm:WebtoonPageViewModel">
                   <Border MinHeight="400" HorizontalAlignment="Stretch" Margin="0,0,0,4"
                           EffectiveViewportChanged="WebtoonPage_ViewportChanged">
-                    <Image Source="{Binding PageBitmap}" HorizontalAlignment="Center"
-                           Stretch="Uniform" MaxWidth="1100" />
+                    <Grid>
+                      <ctrl:WebtoonPageControl Source="{Binding PageSharedBitmap}"
+                                               Effects="{Binding $parent[UserControl].((vm:ReaderViewModel)DataContext).ComicImage}"
+                                               PreviewOriginal="{Binding $parent[UserControl].((vm:ReaderViewModel)DataContext).IsPreviewOriginal}"
+                                               EffectsRevision="{Binding $parent[UserControl].((vm:ReaderViewModel)DataContext).WebtoonEffectsRevision}"
+                                               HorizontalAlignment="Center"
+                                               MaxWidth="1100" />
+                      <TextBlock Text="⚠" FontSize="28"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                                 Foreground="{DynamicResource TextMutedBrush}"
+                                 IsVisible="{Binding IsCorrupt}" />
+                    </Grid>
                   </Border>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>

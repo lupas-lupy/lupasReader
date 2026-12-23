@@ -13,14 +13,22 @@ namespace LupasReader.Services.Sources;
 /// </summary>
 public abstract class SharpCompressComicSource : IComicSource
 {
+    private const long MaxSolidCacheBytes = 256L * 1024 * 1024;
+
     private readonly IArchive _archive;
     private readonly SemaphoreSlim _ioLock = new(1, 1);
     private readonly Dictionary<string, int> _relToIndex;
+    private readonly Dictionary<string, IArchiveEntry>? _entriesByKey;
     private readonly ConcurrentDictionary<int, byte[]> _solidCache = new();
+    private readonly ConcurrentQueue<(int Index, int Length)> _solidCacheOrder = new();
+    private readonly ConcurrentDictionary<int, byte> _evictedSolidPages = new();
     private readonly ConcurrentDictionary<int, TaskCompletionSource<byte[]?>> _solidWaiters = new();
     private readonly CancellationTokenSource _bgCts = new();
     private readonly Task? _bgTask;
-    private bool _disposed;
+    private long _solidCacheBytes;
+    private volatile bool _bgFinished;
+    private volatile bool _disposed;
+    private int _resourcesDisposed;
 
     private readonly byte[]? _comicInfoBytes;
     private readonly string? _comicInfoRelPath;
@@ -67,6 +75,8 @@ public abstract class SharpCompressComicSource : IComicSource
 
         var pages = new List<ComicPage>(rawEntries.Count);
         _relToIndex = new Dictionary<string, int>(rawEntries.Count, StringComparer.OrdinalIgnoreCase);
+        if (!IsSolidStream)
+            _entriesByKey = new Dictionary<string, IArchiveEntry>(rawEntries.Count, StringComparer.Ordinal);
 
         for (int i = 0; i < rawEntries.Count; i++)
         {
@@ -78,6 +88,7 @@ public abstract class SharpCompressComicSource : IComicSource
                 ComicSourceHelpers.GetFolder(rel),
                 entry.Key!));
             _relToIndex[rel] = i;
+            _entriesByKey?.TryAdd(entry.Key!, entry);
         }
 
         Pages = pages;
@@ -112,7 +123,7 @@ public abstract class SharpCompressComicSource : IComicSource
                 entryStream.CopyTo(ms);
                 var bytes = ms.ToArray();
 
-                _solidCache[pageIndex] = bytes;
+                StoreSolidPage(pageIndex, bytes);
                 if (_solidWaiters.TryRemove(pageIndex, out var tcs))
                     tcs.TrySetResult(bytes);
             }
@@ -127,11 +138,89 @@ public abstract class SharpCompressComicSource : IComicSource
         }
         finally
         {
+            _bgFinished = true;
             foreach (var kv in _solidWaiters)
             {
                 if (_solidWaiters.TryRemove(kv.Key, out var tcs))
                     tcs.TrySetResult(_solidCache.GetValueOrDefault(kv.Key));
             }
+        }
+    }
+
+    private void StoreSolidPage(int pageIndex, byte[] bytes)
+    {
+        if (_disposed) return;
+
+        _solidCache[pageIndex] = bytes;
+        _evictedSolidPages.TryRemove(pageIndex, out _);
+        _solidCacheOrder.Enqueue((pageIndex, bytes.Length));
+        Interlocked.Add(ref _solidCacheBytes, bytes.Length);
+
+        while (Interlocked.Read(ref _solidCacheBytes) > MaxSolidCacheBytes &&
+               _solidCacheOrder.TryDequeue(out var old))
+        {
+            if (old.Index == pageIndex)
+                continue;
+
+            if (_solidCache.TryRemove(old.Index, out var removed))
+            {
+                Interlocked.Add(ref _solidCacheBytes, -removed.Length);
+                _evictedSolidPages[old.Index] = 1;
+            }
+        }
+    }
+
+    private async Task<byte[]?> ExtractEvictedSolidPageAsync(int index, CancellationToken ct)
+    {
+        if (_disposed || index < 0 || index >= Pages.Count) return null;
+        string targetRel = Pages[index].RelativePath;
+
+        try
+        {
+            await _ioLock.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+
+        bool released = false;
+        try
+        {
+            if (_disposed || ct.IsCancellationRequested) return null;
+            return await Task.Run(() =>
+            {
+                if (_disposed || ct.IsCancellationRequested) return null;
+                using var fs = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var reader = OpenSequentialReader(fs);
+                while (!ct.IsCancellationRequested && !_disposed && reader.MoveToNextEntry())
+                {
+                    if (reader.Entry.IsDirectory || string.IsNullOrEmpty(reader.Entry.Key))
+                        continue;
+
+                    var rel = ComicSourceHelpers.NormalizeRelativePath(reader.Entry.Key);
+                    if (!string.Equals(rel, targetRel, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    using var entryStream = reader.OpenEntryStream();
+                    using var ms = new MemoryStream(reader.Entry.Size > 0 && reader.Entry.Size < int.MaxValue ? (int)reader.Entry.Size : 65536);
+                    entryStream.CopyTo(ms);
+                    return ms.ToArray();
+                }
+                return null;
+            }, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                _ioLock.Release();
+                released = true;
+            }
+            catch (ObjectDisposedException) { }
+
+            if (released && _disposed)
+                TryFinalizeDispose();
         }
     }
 
@@ -144,24 +233,54 @@ public abstract class SharpCompressComicSource : IComicSource
             if (_solidCache.TryGetValue(index, out var cached))
                 return cached;
 
-            var waiter = _solidWaiters.GetOrAdd(index, _ => new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously));
-            if (_solidCache.TryGetValue(index, out cached))
-                return cached;
+            if (_evictedSolidPages.ContainsKey(index))
+                return await ExtractEvictedSolidPageAsync(index, ct).ConfigureAwait(false);
 
-            if (_bgTask is { IsCompleted: true })
+            if (_bgFinished)
                 return _solidCache.GetValueOrDefault(index);
 
-            using var reg = ct.Register(() => waiter.TrySetCanceled(ct));
-            return await waiter.Task.ConfigureAwait(false);
+            var waiter = _solidWaiters.GetOrAdd(index, _ => new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously));
+
+            if (_solidCache.TryGetValue(index, out cached))
+            {
+                _solidWaiters.TryRemove(index, out _);
+                return cached;
+            }
+
+            if (_evictedSolidPages.ContainsKey(index))
+            {
+                _solidWaiters.TryRemove(index, out _);
+                return await ExtractEvictedSolidPageAsync(index, ct).ConfigureAwait(false);
+            }
+
+            if (_bgFinished || _disposed)
+            {
+                _solidWaiters.TryRemove(index, out _);
+                return _solidCache.GetValueOrDefault(index);
+            }
+
+            var result = await waiter.Task.WaitAsync(ct).ConfigureAwait(false);
+            if (result is null && _evictedSolidPages.ContainsKey(index) && !_disposed)
+                return await ExtractEvictedSolidPageAsync(index, ct).ConfigureAwait(false);
+            return result;
         }
 
         var entryKey = Pages[index].EntryKey;
-        await _ioLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await _ioLock.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+
+        bool released = false;
         try
         {
             if (_disposed) return null;
-            var entry = _archive.Entries.FirstOrDefault(e => !e.IsDirectory && string.Equals(e.Key, entryKey, StringComparison.Ordinal));
-            if (entry is null) return null;
+            if (_entriesByKey is null || !_entriesByKey.TryGetValue(entryKey, out var entry))
+                return null;
 
             await using var entryStream = entry.OpenEntryStream();
             using var ms = new MemoryStream(entry.Size > 0 && entry.Size < int.MaxValue ? (int)entry.Size : 65536);
@@ -170,7 +289,15 @@ public abstract class SharpCompressComicSource : IComicSource
         }
         finally
         {
-            _ioLock.Release();
+            try
+            {
+                _ioLock.Release();
+                released = true;
+            }
+            catch (ObjectDisposedException) { }
+
+            if (released && _disposed)
+                TryFinalizeDispose();
         }
     }
 
@@ -191,23 +318,64 @@ public abstract class SharpCompressComicSource : IComicSource
     {
         if (_disposed) return;
         _disposed = true;
-        _bgCts.Cancel();
+        try { _bgCts.Cancel(); } catch (ObjectDisposedException) { }
+
         foreach (var kv in _solidWaiters)
         {
             if (_solidWaiters.TryRemove(kv.Key, out var tcs))
-                tcs.TrySetCanceled();
+                tcs.TrySetResult(null);
         }
 
-        _ioLock.Wait();
+        if (_bgTask is not null && !_bgTask.IsCompleted)
+        {
+            _ = _bgTask.ContinueWith(_ =>
+            {
+                try { _bgCts.Dispose(); } catch (ObjectDisposedException) { }
+            }, TaskScheduler.Default);
+        }
+        else
+        {
+            try { _bgCts.Dispose(); } catch (ObjectDisposedException) { }
+        }
+
+        TryFinalizeDispose();
+    }
+
+    private void TryFinalizeDispose()
+    {
+        if (!_disposed || Volatile.Read(ref _resourcesDisposed) != 0) return;
+
+        bool lockTaken;
         try
         {
+            lockTaken = _ioLock.Wait(0);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        if (!lockTaken) return;
+
+        if (Interlocked.Exchange(ref _resourcesDisposed, 1) != 0)
+        {
+            try { _ioLock.Release(); } catch (ObjectDisposedException) { }
+            return;
+        }
+
+        try
+        {
+            _solidCache.Clear();
+            while (_solidCacheOrder.TryDequeue(out _)) { }
+            _evictedSolidPages.Clear();
+            Interlocked.Exchange(ref _solidCacheBytes, 0);
             _archive.Dispose();
         }
+        catch { }
         finally
         {
-            _ioLock.Release();
-            _ioLock.Dispose();
-            _bgCts.Dispose();
+            try { _ioLock.Release(); } catch (ObjectDisposedException) { }
+            try { _ioLock.Dispose(); } catch (ObjectDisposedException) { }
         }
     }
 }

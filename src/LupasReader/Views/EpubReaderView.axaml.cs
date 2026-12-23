@@ -184,32 +184,49 @@ public partial class EpubReaderView : UserControl
             Dispatcher.UIThread.Post(UpdateFullscreenBarsOverlay);
                 ApplyBarsLayoutMode();
         }
-        else if (e.PropertyName == nameof(EpubReaderViewModel.IsOptionsOpen) && !_vm.IsOptionsOpen)
+        else if (e.PropertyName == nameof(EpubReaderViewModel.IsOptionsOpen))
         {
-            Dispatcher.UIThread.Post(() => ReadingHost.Focus(), DispatcherPriority.Input);
+            if (_vm.IsOptionsOpen)
+                Dispatcher.UIThread.Post(PositionOrClampOptionsPanel, DispatcherPriority.Loaded);
+            else
+                Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
         }
         else if (e.PropertyName == nameof(EpubReaderViewModel.IsSearchOpen))
         {
             if (_vm.IsSearchOpen)
                 Dispatcher.UIThread.Post(() => { SearchBox.Focus(); SearchBox.SelectAll(); }, DispatcherPriority.Input);
             else
-                Dispatcher.UIThread.Post(RestoreSelectionFocusOrReadingHost, DispatcherPriority.Input);
+                Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
         }
         else if (e.PropertyName == nameof(EpubReaderViewModel.ShowHighlights))
         {
             _preserveSelectionOnNextRender = true;
         }
-        else if (e.PropertyName == nameof(EpubReaderViewModel.IsTtsSettingsOpen) && _vm.IsTtsSettingsOpen)
+        else if (e.PropertyName == nameof(EpubReaderViewModel.IsTtsSettingsOpen))
         {
-            Dispatcher.UIThread.Post(PositionTtsSettingsPanel, DispatcherPriority.Loaded);
+            if (_vm.IsTtsSettingsOpen)
+                Dispatcher.UIThread.Post(PositionTtsSettingsPanel, DispatcherPriority.Loaded);
+            else
+                Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
         }
-        else if (e.PropertyName == nameof(EpubReaderViewModel.IsTtsBarOpen) && _vm.IsTtsBarOpen)
+        else if (e.PropertyName == nameof(EpubReaderViewModel.IsTtsBarOpen))
         {
-            Dispatcher.UIThread.Post(ClampTtsPlayerPosition, DispatcherPriority.Loaded);
+            if (_vm.IsTtsBarOpen)
+                Dispatcher.UIThread.Post(ClampTtsPlayerPosition, DispatcherPriority.Loaded);
+            else
+                Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
         }
-        else if (e.PropertyName == nameof(EpubReaderViewModel.IsOptionsOpen) && _vm.IsOptionsOpen)
+        else if (e.PropertyName == nameof(EpubReaderViewModel.IsMetadataOpen) && !_vm.IsMetadataOpen)
         {
-            Dispatcher.UIThread.Post(PositionOrClampOptionsPanel, DispatcherPriority.Loaded);
+            Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
+        }
+        else if (e.PropertyName == nameof(EpubReaderViewModel.IsFootnotePopupOpen) && !_vm.IsFootnotePopupOpen)
+        {
+            Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
+        }
+        else if (e.PropertyName == nameof(EpubReaderViewModel.IsTocVisible) && !_vm.IsTocVisible)
+        {
+            Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
         }
         else if (e.PropertyName == nameof(EpubReaderViewModel.IsDictionaryOpen))
         {
@@ -571,6 +588,12 @@ public partial class EpubReaderView : UserControl
         }
     }
 
+    public void FocusReadingSurface()
+    {
+        if (!IsEffectivelyVisible) return;
+        RestoreSelectionFocusOrReadingHost();
+    }
+
     private void RestoreSelectionFocusOrReadingHost()
     {
         if (_vm is null) return;
@@ -583,7 +606,10 @@ public partial class EpubReaderView : UserControl
                 return;
             }
         }
-        ReadingHost.Focus();
+        if (ReadingHost.IsEffectivelyVisible)
+            ReadingHost.Focus();
+        else if (IsEffectivelyVisible)
+            Focus();
     }
 
     private string GetSelectedText()
@@ -932,6 +958,7 @@ public partial class EpubReaderView : UserControl
         {
             FontFamily = vm.ReaderFontFamily,
             FontSize = vm.FontSize,
+            FontWeight = vm.BaseTextWeight,
             LineHeight = vm.FontSize * vm.LineHeight,
             Foreground = vm.PageTextBrush,
             TextWrapping = TextWrapping.Wrap,
@@ -957,8 +984,8 @@ public partial class EpubReaderView : UserControl
             FontWeight blockWeight = block.Kind switch
             {
                 EpubBlockKind.Heading1 or EpubBlockKind.Heading2 => FontWeight.Bold,
-                EpubBlockKind.Heading3 => FontWeight.SemiBold,
-                _ => FontWeight.Normal
+                EpubBlockKind.Heading3 => vm.Heading3Weight,
+                _ => vm.BaseTextWeight
             };
 
             if (block.Kind == EpubBlockKind.ListItem)
@@ -1111,7 +1138,7 @@ public partial class EpubReaderView : UserControl
                 double qExtraPad = qStyle?.HasBoxDecoration == true
                     ? (qStyle.PaddingLeftPx ?? 14) + (qStyle.PaddingRightPx ?? 14) + (qStyle.BorderLeftPx ?? 3) + (qStyle.BorderRightPx ?? 0)
                     : 31;
-                var tb = CreateTextBlock(block, vm, vm.FontSize * 0.96, FontWeight.Normal, new Thickness(0), widthOverride: Math.Max(100, vm.EffectiveColumnWidth - qExtraPad), chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
+                var tb = CreateTextBlock(block, vm, vm.FontSize * 0.96, vm.BaseTextWeight, new Thickness(0), widthOverride: Math.Max(100, vm.EffectiveColumnWidth - qExtraPad), chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
                 Color pageBg = vm.PageBackgroundColor;
                 IBrush qBg = vm.PageQuoteBgBrush;
                 IBrush qBorder = vm.PageMutedBrush;
@@ -1138,7 +1165,7 @@ public partial class EpubReaderView : UserControl
 
             case EpubBlockKind.ListItem:
             {
-                var tb = CreateTextBlock(block, vm, vm.FontSize, FontWeight.Normal, new Thickness(18, 2, 0, 2), prefix: "• ", chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
+                var tb = CreateTextBlock(block, vm, vm.FontSize, vm.BaseTextWeight, new Thickness(18, 2, 0, 2), prefix: "• ", chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
                 return tb;
             }
 
@@ -1149,14 +1176,14 @@ public partial class EpubReaderView : UserControl
                 return CreateTextBlock(block, vm, vm.FontSize * 1.32, FontWeight.Bold, new Thickness(0, 8, 0, 3), forceLeftAlign: true, chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
 
             case EpubBlockKind.Heading3:
-                return CreateTextBlock(block, vm, vm.FontSize * 1.15, FontWeight.SemiBold, new Thickness(0, 6, 0, 2), forceLeftAlign: true, chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
+                return CreateTextBlock(block, vm, vm.FontSize * 1.15, vm.Heading3Weight, new Thickness(0, 6, 0, 2), forceLeftAlign: true, chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
 
             default:
             {
                 double bottomMargin = block.ContinuesOnNextPage ? 0 : vm.EffectiveParagraphSpacing;
                 if (vm.EffectiveRespectPublisherCss && block.Style?.HasBoxDecoration == true)
                     bottomMargin = 0;
-                return CreateTextBlock(block, vm, vm.FontSize, FontWeight.Normal, new Thickness(0, 0, 0, bottomMargin), chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
+                return CreateTextBlock(block, vm, vm.FontSize, vm.BaseTextWeight, new Thickness(0, 0, 0, bottomMargin), chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
             }
         }
     }
@@ -1369,7 +1396,7 @@ public partial class EpubReaderView : UserControl
                     EpubTableAlignment.Right => TextAlignment.Right,
                     _ => TextAlignment.Left
                 };
-                FontWeight baseWeight = row.IsHeader ? FontWeight.SemiBold : FontWeight.Normal;
+                FontWeight baseWeight = row.IsHeader ? vm.TableHeaderWeight : vm.BaseTextWeight;
                 string cellText = string.Concat(cell.Inlines.Select(s => s.Text));
                 var cellHighlights = CollectTextHighlights(cellText, vm, chapterBlockIndex);
                 var tb = BuildSingleSelectableText(

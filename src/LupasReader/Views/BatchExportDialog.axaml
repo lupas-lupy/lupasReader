@@ -4,7 +4,8 @@
              xmlns:v="using:LupasReader.Views"
              x:Class="LupasReader.Views.BatchExportDialog"
              x:DataType="vm:BatchExportViewModel"
-             DragDrop.AllowDrop="True">
+             DragDrop.AllowDrop="True"
+             Focusable="True">
 
   <Grid Background="#99000000">
     <Border Width="860" Height="640"

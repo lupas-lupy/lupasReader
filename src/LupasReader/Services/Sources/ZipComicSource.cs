@@ -12,7 +12,8 @@ public sealed class ZipComicSource : IComicSource
     private readonly FileStream _stream;
     private readonly ZipArchive _archive;
     private readonly SemaphoreSlim _ioLock = new(1, 1);
-    private bool _disposed;
+    private volatile bool _disposed;
+    private int _resourcesDisposed;
 
     private readonly byte[]? _comicInfoBytes;
     private readonly string? _comicInfoRelPath;
@@ -28,45 +29,57 @@ public sealed class ZipComicSource : IComicSource
     {
         FilePath = filePath;
         _stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        _archive = new ZipArchive(_stream, ZipArchiveMode.Read, leaveOpen: false);
-
-        var xmlEntry = _archive.Entries.FirstOrDefault(e =>
-            !string.IsNullOrEmpty(e.Name) &&
-            string.Equals(e.Name, "ComicInfo.xml", StringComparison.OrdinalIgnoreCase));
-        if (xmlEntry is not null)
+        ZipArchive? archive = null;
+        try
         {
-            try
+            archive = new ZipArchive(_stream, ZipArchiveMode.Read, leaveOpen: false);
+            _archive = archive;
+
+            var xmlEntry = _archive.Entries.FirstOrDefault(e =>
+                !string.IsNullOrEmpty(e.Name) &&
+                string.Equals(e.Name, "ComicInfo.xml", StringComparison.OrdinalIgnoreCase));
+            if (xmlEntry is not null)
             {
-                using var xs = xmlEntry.Open();
-                using var ms = new MemoryStream();
-                xs.CopyTo(ms);
-                _comicInfoBytes = ms.ToArray();
-                _comicInfoRelPath = ComicSourceHelpers.NormalizeRelativePath(xmlEntry.FullName);
-                Metadata = ComicInfoParser.Parse(_comicInfoBytes);
+                try
+                {
+                    using var xs = xmlEntry.Open();
+                    using var ms = new MemoryStream();
+                    xs.CopyTo(ms);
+                    _comicInfoBytes = ms.ToArray();
+                    _comicInfoRelPath = ComicSourceHelpers.NormalizeRelativePath(xmlEntry.FullName);
+                    Metadata = ComicInfoParser.Parse(_comicInfoBytes);
+                }
+                catch { }
             }
-            catch { }
+
+            var rawEntries = _archive.Entries
+                .Where(e => !string.IsNullOrEmpty(e.Name) && ComicSourceHelpers.IsImageFile(e.FullName))
+                .Select(e => (Entry: e, Rel: ComicSourceHelpers.NormalizeRelativePath(e.FullName)))
+                .OrderBy(x => x.Rel, NaturalSortComparer.Instance)
+                .ToList();
+
+            var pages = new List<ComicPage>(rawEntries.Count);
+            for (int i = 0; i < rawEntries.Count; i++)
+            {
+                var (entry, rel) = rawEntries[i];
+                pages.Add(new ComicPage(
+                    i,
+                    ComicSourceHelpers.GetFileName(rel),
+                    rel,
+                    ComicSourceHelpers.GetFolder(rel),
+                    entry.FullName));
+            }
+
+            Pages = pages;
+            Chapters = ComicSourceHelpers.BuildChapters(pages);
         }
-
-        var rawEntries = _archive.Entries
-            .Where(e => !string.IsNullOrEmpty(e.Name) && ComicSourceHelpers.IsImageFile(e.FullName))
-            .Select(e => (Entry: e, Rel: ComicSourceHelpers.NormalizeRelativePath(e.FullName)))
-            .OrderBy(x => x.Rel, NaturalSortComparer.Instance)
-            .ToList();
-
-        var pages = new List<ComicPage>(rawEntries.Count);
-        for (int i = 0; i < rawEntries.Count; i++)
+        catch
         {
-            var (entry, rel) = rawEntries[i];
-            pages.Add(new ComicPage(
-                i,
-                ComicSourceHelpers.GetFileName(rel),
-                rel,
-                ComicSourceHelpers.GetFolder(rel),
-                entry.FullName));
+            try { archive?.Dispose(); } catch { }
+            try { _stream.Dispose(); } catch { }
+            try { _ioLock.Dispose(); } catch { }
+            throw;
         }
-
-        Pages = pages;
-        Chapters = ComicSourceHelpers.BuildChapters(pages);
     }
 
     public async Task<byte[]?> GetPageBytesAsync(int index, CancellationToken ct = default)
@@ -74,7 +87,16 @@ public sealed class ZipComicSource : IComicSource
         if (_disposed || index < 0 || index >= Pages.Count) return null;
         var entryKey = Pages[index].EntryKey;
 
-        await _ioLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await _ioLock.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+
+        bool released = false;
         try
         {
             if (_disposed) return null;
@@ -88,7 +110,15 @@ public sealed class ZipComicSource : IComicSource
         }
         finally
         {
-            _ioLock.Release();
+            try
+            {
+                _ioLock.Release();
+                released = true;
+            }
+            catch (ObjectDisposedException) { }
+
+            if (released && _disposed)
+                TryFinalizeDispose();
         }
     }
 
@@ -109,15 +139,40 @@ public sealed class ZipComicSource : IComicSource
     {
         if (_disposed) return;
         _disposed = true;
-        _ioLock.Wait();
+        TryFinalizeDispose();
+    }
+
+    private void TryFinalizeDispose()
+    {
+        if (!_disposed || Volatile.Read(ref _resourcesDisposed) != 0) return;
+
+        bool lockTaken;
+        try
+        {
+            lockTaken = _ioLock.Wait(0);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        if (!lockTaken) return;
+
+        if (Interlocked.Exchange(ref _resourcesDisposed, 1) != 0)
+        {
+            try { _ioLock.Release(); } catch (ObjectDisposedException) { }
+            return;
+        }
+
         try
         {
             _archive.Dispose();
         }
+        catch { }
         finally
         {
-            _ioLock.Release();
-            _ioLock.Dispose();
+            try { _ioLock.Release(); } catch (ObjectDisposedException) { }
+            try { _ioLock.Dispose(); } catch (ObjectDisposedException) { }
         }
     }
 }

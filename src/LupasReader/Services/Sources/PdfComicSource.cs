@@ -18,6 +18,7 @@ public sealed class PdfComicSource : IComicSource
     private readonly SizeF[] _pageSizes;
     private readonly SemaphoreSlim _renderLock = new(1, 1);
     private volatile bool _disposed;
+    private int _resourcesDisposed;
 
     public string FilePath { get; }
     public IReadOnlyList<ComicPage> Pages { get; }
@@ -66,7 +67,16 @@ public sealed class PdfComicSource : IComicSource
     {
         if (_disposed || index < 0 || index >= Pages.Count) return null;
 
-        await _renderLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await _renderLock.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+
+        bool released = false;
         try
         {
             if (_disposed || ct.IsCancellationRequested) return null;
@@ -97,7 +107,15 @@ public sealed class PdfComicSource : IComicSource
         }
         finally
         {
-            _renderLock.Release();
+            try
+            {
+                _renderLock.Release();
+                released = true;
+            }
+            catch (ObjectDisposedException) { }
+
+            if (released && _disposed)
+                TryFinalizeDispose();
         }
     }
 
@@ -122,16 +140,40 @@ public sealed class PdfComicSource : IComicSource
     {
         if (_disposed) return;
         _disposed = true;
+        TryFinalizeDispose();
+    }
 
-        _renderLock.Wait();
+    private void TryFinalizeDispose()
+    {
+        if (!_disposed || Volatile.Read(ref _resourcesDisposed) != 0) return;
+
+        bool lockTaken;
+        try
+        {
+            lockTaken = _renderLock.Wait(0);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        if (!lockTaken) return;
+
+        if (Interlocked.Exchange(ref _resourcesDisposed, 1) != 0)
+        {
+            try { _renderLock.Release(); } catch (ObjectDisposedException) { }
+            return;
+        }
+
         try
         {
             _pdfStream.Dispose();
         }
+        catch { }
         finally
         {
-            _renderLock.Release();
-            _renderLock.Dispose();
+            try { _renderLock.Release(); } catch (ObjectDisposedException) { }
+            try { _renderLock.Dispose(); } catch (ObjectDisposedException) { }
         }
     }
 }

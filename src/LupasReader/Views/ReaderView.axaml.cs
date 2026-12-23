@@ -92,9 +92,10 @@ public partial class ReaderView : UserControl
 
         AddHandler(PointerMovedEvent, OnRootPointerMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
         PointerExited += OnRootPointerExited;
-        CanvasControl.AddHandler(PointerPressedEvent, (_, _) => CanvasControl.Focus(), RoutingStrategies.Tunnel);
+        CanvasControl.AddHandler(PointerPressedEvent, (_, _) => FocusReadingSurface(), RoutingStrategies.Tunnel);
         CanvasControl.DoubleTapped += CanvasControl_DoubleTapped;
         CanvasControl.ContextRequested += CanvasControl_ContextRequested;
+        WebtoonScroll.AddHandler(PointerPressedEvent, (_, _) => FocusReadingSurface(), RoutingStrategies.Tunnel);
         WebtoonScroll.AddHandler(PointerWheelChangedEvent, WebtoonScroll_PointerWheelChanged, RoutingStrategies.Tunnel);
         WebtoonScroll.SizeChanged += (_, _) => UpdateWebtoonBaseWidth();
         GuidedOptionsPanel.RenderTransform = _guidedOptionsTransform;
@@ -170,6 +171,14 @@ public partial class ReaderView : UserControl
         UpdateBusyCursor();
     }
 
+    public void FocusReadingSurface()
+    {
+        if (_vm is { IsWebtoonMode: false } && CanvasControl.IsEffectivelyVisible)
+            CanvasControl.Focus();
+        else if (IsEffectivelyVisible)
+            Focus();
+    }
+
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(ReaderViewModel.ShowBars))
@@ -177,19 +186,31 @@ public partial class ReaderView : UserControl
         else if (e.PropertyName == nameof(ReaderViewModel.IsLoadingThumbnails))
             ApplyThumbsCursor();
         else if (e.PropertyName == nameof(ReaderViewModel.IsEffectsOpen) && _vm is { IsEffectsOpen: false })
-            Dispatcher.UIThread.Post(() => CanvasControl.Focus(), DispatcherPriority.Input);
+            Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
         else if (e.PropertyName == nameof(ReaderViewModel.IsMetadataOpen) && _vm is { IsMetadataOpen: false })
-            Dispatcher.UIThread.Post(() => CanvasControl.Focus(), DispatcherPriority.Input);
+            Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
         else if (e.PropertyName == nameof(ReaderViewModel.IsBookmarkDialogOpen))
         {
             if (_vm?.IsBookmarkDialogOpen == true)
                 Dispatcher.UIThread.Post(() => BookmarkInputBox.Focus(), DispatcherPriority.Input);
             else
-                Dispatcher.UIThread.Post(() => CanvasControl.Focus(), DispatcherPriority.Input);
+                Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
         }
-        else if (e.PropertyName == nameof(ReaderViewModel.IsWebtoonMode) && _vm is { IsWebtoonMode: true })
+        else if (e.PropertyName == nameof(ReaderViewModel.IsOcrResultOpen) && _vm is { IsOcrResultOpen: false })
+            Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
+        else if (e.PropertyName == nameof(ReaderViewModel.IsOcrTtsConfigOpen) && _vm is { IsOcrTtsConfigOpen: false })
+            Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
+        else if (e.PropertyName == nameof(ReaderViewModel.IsGuidedViewOptionsOpen) && _vm is { IsGuidedViewOptionsOpen: false })
+            Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
+        else if (e.PropertyName == nameof(ReaderViewModel.IsGuidedPanelTextOpen) && _vm is { IsGuidedPanelTextOpen: false })
+            Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
+        else if (e.PropertyName == nameof(ReaderViewModel.ThumbsVisible) && _vm is { ThumbsVisible: false })
+            Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
+        else if (e.PropertyName == nameof(ReaderViewModel.IsWebtoonMode))
         {
-            ScrollWebtoonToPage(_vm.CurrentIndex);
+            if (_vm is { IsWebtoonMode: true })
+                ScrollWebtoonToPage(_vm.CurrentIndex);
+            Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
         }
         else if (e.PropertyName == nameof(ReaderViewModel.IsFullscreen))
         {
@@ -274,13 +295,13 @@ public partial class ReaderView : UserControl
     private void EffectsBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
         _vm?.CloseEffects();
-        CanvasControl.Focus();
+        FocusReadingSurface();
     }
 
     private void MetadataBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
         _vm?.CloseMetadata();
-        CanvasControl.Focus();
+        FocusReadingSurface();
     }
 
     private void BookmarkInputBox_KeyDown(object? sender, KeyEventArgs e)
@@ -801,7 +822,7 @@ public partial class ReaderView : UserControl
         if (e.Key == Key.Enter && _vm is not null)
         {
             _vm.JumpToPageText(PageInputBox.Text);
-            CanvasControl.Focus();
+            FocusReadingSurface();
             e.Handled = true;
         }
     }
@@ -876,22 +897,35 @@ public partial class ReaderView : UserControl
             return;
 
         SkiaSharp.SKBitmap? crop = null;
-        if (!_vm.IsWebtoonMode)
+        bool cropTransferred = false;
+        try
         {
-            var topLeftInCanvas = OcrSelectionOverlay.TranslatePoint(screenRect.TopLeft, CanvasControl);
-            if (topLeftInCanvas.HasValue)
+            if (!_vm.IsWebtoonMode)
             {
-                var canvasRect = new Rect(topLeftInCanvas.Value, screenRect.Size);
-                crop = CanvasControl.CaptureRegionAtOriginalResolution(canvasRect);
+                var topLeftInCanvas = OcrSelectionOverlay.TranslatePoint(screenRect.TopLeft, CanvasControl);
+                if (topLeftInCanvas.HasValue)
+                {
+                    var canvasRect = new Rect(topLeftInCanvas.Value, screenRect.Size);
+                    crop = CanvasControl.CaptureRegionAtOriginalResolution(canvasRect);
+                }
+            }
+            else
+            {
+                crop = await CaptureWebtoonRegionAsync(screenRect);
+            }
+
+            if (crop is not null)
+            {
+                cropTransferred = true;
+                await _vm.ProcessOcrCropAsync(crop);
             }
         }
-        else
+        catch (Exception ex)
         {
-            crop = await CaptureWebtoonRegionAsync(screenRect);
+            if (!cropTransferred)
+                crop?.Dispose();
+            _vm?.ReportOcrError(ex);
         }
-
-        if (crop is not null)
-            await _vm.ProcessOcrCropAsync(crop);
     }
 
     private void OcrOverlay_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
@@ -943,7 +977,7 @@ public partial class ReaderView : UserControl
         foreach (var b in WebtoonItems.GetVisualDescendants().OfType<Border>())
         {
             if (b.DataContext is not WebtoonPageViewModel page) continue;
-            var img = b.GetVisualDescendants().OfType<Image>().FirstOrDefault();
+            var img = b.GetVisualDescendants().OfType<Controls.WebtoonPageControl>().FirstOrDefault();
             if (img is null || img.Bounds.Width <= 0 || img.Bounds.Height <= 0) continue;
 
             var topLeft = img.TranslatePoint(new Point(0, 0), OcrSelectionOverlay);

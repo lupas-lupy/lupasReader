@@ -88,13 +88,13 @@ public sealed class LibraryBackupService
     private readonly AppDatabase _db;
     private readonly LibraryRepository _libraryRepo;
     private readonly ImageProcessingService _imgProc;
-    private readonly LogService _log;
+    private readonly LogService? _log;
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
 
-    public LibraryBackupService(AppDatabase db, LibraryRepository libraryRepo, ImageProcessingService imgProc, LogService log)
+    public LibraryBackupService(AppDatabase db, LibraryRepository libraryRepo, ImageProcessingService imgProc, LogService? log)
     {
         _db = db;
         _libraryRepo = libraryRepo;
@@ -439,37 +439,48 @@ public sealed class LibraryBackupService
     // ═══════════════════════════════════════════════════════════════
 
     /// <summary>
-    /// Recrea las portadas de los elementos indicados abriendo cada fichero
-    /// y extrayendo su primera página (o la portada del libro). Devuelve
-    /// cuántas portadas se han generado.
+    /// Recrea de forma asíncrona (fuera del hilo de la UI) las portadas de los
+    /// elementos indicados abriendo cada fichero y extrayendo su primera página
+    /// (o la portada del libro). Devuelve cuántas portadas se han generado.
     /// </summary>
-    public int RegenerateCovers(IEnumerable<string> paths)
+    public Task<int> RegenerateCoversAsync(IEnumerable<string> paths, CancellationToken cancellationToken = default)
     {
-        int generated = 0;
-        foreach (var path in paths)
+        var pathList = paths as IReadOnlyList<string> ?? paths.ToList();
+        return Task.Run(async () =>
         {
-            try
+            int generated = 0;
+            foreach (var path in pathList)
             {
-                if (!File.Exists(path) && !Directory.Exists(path)) continue;
-                byte[]? cover = GenerateCoverBytes(path);
-                if (cover is { Length: > 0 })
+                cancellationToken.ThrowIfCancellationRequested();
+                try
                 {
-                    _libraryRepo.UpdateCover(path, cover);
-                    generated++;
+                    if (!File.Exists(path) && !Directory.Exists(path)) continue;
+                    byte[]? cover = await GenerateCoverBytesAsync(path, cancellationToken).ConfigureAwait(false);
+                    if (cover is { Length: > 0 })
+                    {
+                        _libraryRepo.UpdateCover(path, cover);
+                        generated++;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Fichero dañado o formato no soportado: sin portada, se ignora
+                    // (se registra para poder diagnosticar ficheros problemáticos).
+                    _log?.Warn("LibraryBackup", $"No se pudo regenerar la portada de '{path}'", ex);
                 }
             }
-            catch (Exception ex)
-            {
-                // Fichero dañado o formato no soportado: sin portada, se ignora
-                // (se registra para poder diagnosticar ficheros problemáticos).
-                _log.Warn("LibraryBackup", $"No se pudo regenerar la portada de '{path}'", ex);
-            }
-        }
-        return generated;
+            return generated;
+        }, cancellationToken);
     }
 
-    private byte[]? GenerateCoverBytes(string path)
+    private async Task<byte[]?> GenerateCoverBytesAsync(string path, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         // Libros (EPUB/FB2/TXT/MD no tipo cómic): portada propia del libro.
         if (ComicSourceHelpers.IsEbookFile(path))
         {
@@ -481,7 +492,7 @@ public sealed class LibraryBackupService
         // Cómics y carpetas: primera página.
         using var source = ComicSourceFactory.Open(path);
         if (source.Pages.Count == 0) return null;
-        byte[]? raw = source.GetPageBytesAsync(0, CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
+        byte[]? raw = await source.GetPageBytesAsync(0, cancellationToken).ConfigureAwait(false);
         if (raw is not { Length: > 0 }) return null;
 
         using var bmp = ComicSourceHelpers.DecodeBitmap(raw);

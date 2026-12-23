@@ -11,6 +11,19 @@
       <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
       <Setter Property="BorderThickness" Value="2" />
     </Style>
+    <Style Selector="Border.lib-card.dragging-card">
+      <Setter Property="Opacity" Value="0.45" />
+    </Style>
+    <Style Selector="Border.lib-card.drop-target">
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentLightBrush}" />
+      <Setter Property="BorderThickness" Value="2.5" />
+      <Setter Property="Background" Value="#286366F1" />
+    </Style>
+    <Style Selector="Button.drop-target">
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentLightBrush}" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="Background" Value="#306366F1" />
+    </Style>
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,Auto,*">
@@ -118,7 +131,8 @@
       <Grid ColumnDefinitions="Auto,*,Auto">
         <!-- Izquierda: Home, migas de pan y Nueva colección -->
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-          <Button Classes="tb-icon"
+          <Button x:Name="HomeDropButton"
+                  Classes="tb-icon"
                   Command="{Binding Library.GoHomeCommand}"
                   ToolTip.Tip="{Binding Loc[library.homeTooltip]}"
                   Padding="8,0">
@@ -140,7 +154,7 @@
               <DataTemplate x:DataType="vm:LibraryBreadcrumbItem">
                 <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                   <TextBlock Text="›" FontSize="14" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-                  <Button Classes="tb-icon"
+                  <Button Classes="tb-icon breadcrumb-drop-btn"
                           Padding="6,0"
                           Command="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.NavigateToBreadcrumbCommand}"
                           CommandParameter="{Binding}">
@@ -293,7 +307,10 @@
               <ContentControl.DataTemplates>
                 <!-- PLANTILLA DE COLECCIÓN (ESTILO CARPETA) -->
                 <DataTemplate DataType="vm:LibraryCollectionCardViewModel">
-                  <Border Classes="lib-card" Classes.selected-card="{Binding IsSelected}"
+                  <Border Classes="lib-card"
+                          Classes.selected-card="{Binding IsSelected}"
+                          Classes.dragging-card="{Binding IsDragging}"
+                          Classes.drop-target="{Binding IsDropTarget}"
                           Width="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardWidth}"
                           Margin="0,0,18,18"
                           PointerPressed="CollectionCard_PointerPressed"
@@ -368,7 +385,9 @@
 
           <!-- PLANTILLA DE OBRA (CÓMIC / EBOOK) -->
           <DataTemplate DataType="vm:LibraryCardViewModel">
-            <Border Classes="lib-card" Classes.selected-card="{Binding IsSelected}"
+            <Border Classes="lib-card"
+                    Classes.selected-card="{Binding IsSelected}"
+                    Classes.dragging-card="{Binding IsDragging}"
                     ToolTip.Tip="{Binding CardToolTip}"
                     Width="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.CardWidth}"
                     Margin="0,0,18,18"
@@ -633,26 +652,39 @@
           <TextBlock Grid.Row="0" Text="{Binding Loc[library.pickItemCoverTitle]}" FontSize="15" FontWeight="Bold"
                      Foreground="{DynamicResource AccentLightBrush}" Margin="0,0,0,10" />
 
-          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-            <ItemsControl ItemsSource="{Binding Library.CoverPickerItems}">
+          <ScrollViewer Grid.Row="1"
+                        HorizontalScrollBarVisibility="Disabled"
+                        VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding Library.CoverPickerRows}">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
-                  <WrapPanel Orientation="Horizontal" />
+                  <VirtualizingStackPanel />
                 </ItemsPanelTemplate>
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:LibraryCoverPickerItemViewModel">
-                  <Button Margin="6" Padding="4" Background="Transparent" BorderThickness="1"
-                          BorderBrush="{DynamicResource BorderSubtleBrush}" CornerRadius="8"
-                          Command="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.SelectCoverFromItemCommand}"
-                          CommandParameter="{Binding}" Cursor="Hand">
-                    <StackPanel Width="105" Spacing="4">
-                      <Border Height="140" CornerRadius="5" ClipToBounds="True" Background="#000000">
-                        <Image Source="{Binding CoverImage}" Stretch="UniformToFill" />
-                      </Border>
-                      <TextBlock Text="{Binding Title}" FontSize="11" TextTrimming="CharacterEllipsis" MaxLines="1" />
-                    </StackPanel>
-                  </Button>
+                <DataTemplate>
+                  <ItemsControl ItemsSource="{Binding}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:LibraryCoverPickerItemViewModel">
+                        <Button Margin="6" Padding="4" Background="Transparent" BorderThickness="1"
+                                BorderBrush="{DynamicResource BorderSubtleBrush}" CornerRadius="8"
+                                Command="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).Library.SelectCoverFromItemCommand}"
+                                CommandParameter="{Binding}" Cursor="Hand">
+                          <StackPanel Width="105" Spacing="4">
+                            <Border Height="140" CornerRadius="5" ClipToBounds="True" Background="#000000">
+                              <Image Source="{Binding CoverImage}" Stretch="UniformToFill" />
+                            </Border>
+                            <TextBlock Text="{Binding Title}" FontSize="11" TextTrimming="CharacterEllipsis" MaxLines="1" />
+                          </StackPanel>
+                        </Button>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
@@ -727,5 +759,25 @@
         </Grid>
       </Border>
     </Panel>
+
+    <!-- OVERLAY FLOTANTE: DRAG & DROP INTERNO -->
+    <Canvas x:Name="DragOverlayCanvas"
+            Grid.Row="0" Grid.RowSpan="3"
+            ZIndex="70"
+            IsVisible="False"
+            IsHitTestVisible="False">
+      <Border x:Name="DragGhostBadge"
+              Padding="12,7"
+              CornerRadius="8"
+              Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource AccentLightBrush}"
+              BorderThickness="1.5">
+        <StackPanel Orientation="Horizontal" Spacing="7">
+          <TextBlock x:Name="DragGhostIcon" Text="📦" FontSize="13.5" VerticalAlignment="Center" />
+          <TextBlock x:Name="DragGhostText" FontSize="12.5" FontWeight="SemiBold"
+                     Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+        </StackPanel>
+      </Border>
+    </Canvas>
   </Grid>
 </UserControl>

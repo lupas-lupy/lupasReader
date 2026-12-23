@@ -273,44 +273,6 @@ public sealed class ComicPanelDetectorService
         return isContent;
     }
 
-    private static bool[] DilateContent(bool[] src, int w, int h, int radius)
-    {
-        if (radius <= 0) return src;
-        var dst = new bool[w * h];
-        for (int y = 0; y < h; y++)
-        {
-            int y0 = Math.Max(0, y - radius);
-            int y1 = Math.Min(h - 1, y + radius);
-            int rowOff = y * w;
-            for (int x = 0; x < w; x++)
-            {
-                if (src[rowOff + x])
-                {
-                    dst[rowOff + x] = true;
-                    continue;
-                }
-
-                int x0 = Math.Max(0, x - radius);
-                int x1 = Math.Min(w - 1, x + radius);
-                bool hit = false;
-                for (int ny = y0; ny <= y1 && !hit; ny++)
-                {
-                    int nOff = ny * w;
-                    for (int nx = x0; nx <= x1; nx++)
-                    {
-                        if (src[nOff + nx])
-                        {
-                            hit = true;
-                            break;
-                        }
-                    }
-                }
-                dst[rowOff + x] = hit;
-            }
-        }
-        return dst;
-    }
-
     private static bool[] FloodFillGutters(bool[] sealedContent, int w, int h)
     {
         var visited = new bool[w * h];

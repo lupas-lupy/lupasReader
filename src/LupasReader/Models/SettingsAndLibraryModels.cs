@@ -25,6 +25,7 @@ public sealed class ComicImageSettings
     public double? WebtoonZoom { get; set; } = null;
     public int GuidedViewTtsBlockDelayMs { get; set; } = 700;
     public int GuidedViewAdvanceDelayMs { get; set; } = 1500;
+    public ViewMode? ViewMode { get; set; } = null;
 
     public ComicImageSettings Clone() => new()
     {
@@ -48,7 +49,8 @@ public sealed class ComicImageSettings
         ThumbColumns = ThumbColumns,
         WebtoonZoom = WebtoonZoom,
         GuidedViewTtsBlockDelayMs = GuidedViewTtsBlockDelayMs,
-        GuidedViewAdvanceDelayMs = GuidedViewAdvanceDelayMs
+        GuidedViewAdvanceDelayMs = GuidedViewAdvanceDelayMs,
+        ViewMode = ViewMode
     };
 
     public static ComicImageSettings FromDefaults(AppSettings s) => new()
@@ -72,6 +74,7 @@ public sealed class EbookReaderSettings
     public EpubFontFamily FontFamily { get; set; } = EpubFontFamily.Serif;
     public string FontKey { get; set; } = "preset:serif";
     public bool Justify { get; set; } = false;
+    public bool BoldText { get; set; } = false;
     public string CustomBg { get; set; } = "#FAF9F5";
     public string CustomFg { get; set; } = "#1F1F24";
     public double FontSize { get; set; } = 18;
@@ -99,6 +102,7 @@ public sealed class EbookReaderSettings
         FontFamily = FontFamily,
         FontKey = FontKey,
         Justify = Justify,
+        BoldText = BoldText,
         CustomBg = CustomBg,
         CustomFg = CustomFg,
         FontSize = FontSize,
@@ -127,6 +131,7 @@ public sealed class EbookReaderSettings
         FontFamily = s.EpubFontFamily,
         FontKey = string.IsNullOrWhiteSpace(s.EpubFontKey) ? "preset:serif" : s.EpubFontKey,
         Justify = s.EpubJustify,
+        BoldText = s.EpubBoldText,
         CustomBg = string.IsNullOrWhiteSpace(s.EpubCustomBg) ? "#FAF9F5" : s.EpubCustomBg,
         CustomFg = string.IsNullOrWhiteSpace(s.EpubCustomFg) ? "#1F1F24" : s.EpubCustomFg,
         FontSize = Math.Clamp(s.EpubFontSize, 12, 36),
@@ -224,6 +229,7 @@ public sealed class AppSettings
     public EpubFontFamily EpubFontFamily { get; set; } = EpubFontFamily.Serif;
     public string EpubFontKey { get; set; } = "preset:serif";
     public bool EpubJustify { get; set; } = false;
+    public bool EpubBoldText { get; set; } = false;
     public string EpubCustomBg { get; set; } = "#FAF9F5";
     public string EpubCustomFg { get; set; } = "#1F1F24";
     public double EpubFontSize { get; set; } = 18;

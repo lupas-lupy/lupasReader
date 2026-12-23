@@ -161,6 +161,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private int _themeIndex; // 0=Dark, 1=Light, 2=Sepia, 3=Custom
     [ObservableProperty] private int _fontChoiceIndex;
     [ObservableProperty] private bool _justifyText;
+    [ObservableProperty] private bool _boldText;
+    public FontWeight BaseTextWeight => BoldText ? FontWeight.SemiBold : FontWeight.Normal;
+    public FontWeight Heading3Weight => BoldText ? FontWeight.Bold : FontWeight.SemiBold;
+    public FontWeight TableHeaderWeight => BoldText ? FontWeight.Bold : FontWeight.SemiBold;
     [ObservableProperty] private Color _customBgColor = Color.Parse("#FAF9F5");
     [ObservableProperty] private Color _customFgColor = Color.Parse("#1F1F24");
     [ObservableProperty]
@@ -463,6 +467,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         ThemeIndex = (int)_ebookSettings.Theme;
         FontChoiceIndex = EpubFontService.FindFontIndex(_ebookSettings.FontKey, AvailableFonts, _ebookSettings.FontFamily);
         JustifyText = _ebookSettings.Justify;
+        BoldText = _ebookSettings.BoldText;
         CustomBgColor = Color.TryParse(_ebookSettings.CustomBg, out var cbg) ? cbg : Color.Parse("#FAF9F5");
         CustomFgColor = Color.TryParse(_ebookSettings.CustomFg, out var cfg) ? cfg : Color.Parse("#1F1F24");
         FontSize = Math.Clamp(_ebookSettings.FontSize, 12, 36);
@@ -1052,6 +1057,20 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         else ContentUpdated?.Invoke();
     }
 
+    partial void OnBoldTextChanged(bool value)
+    {
+        OnPropertyChanged(nameof(BaseTextWeight));
+        OnPropertyChanged(nameof(Heading3Weight));
+        OnPropertyChanged(nameof(TableHeaderWeight));
+        if (!_suppressOptionSave)
+        {
+            _ebookSettings.BoldText = value;
+            SaveBookOptions();
+        }
+        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        else ContentUpdated?.Invoke();
+    }
+
     partial void OnCustomBgColorChanged(Color value)
     {
         string hex = $"#{value.R:X2}{value.G:X2}{value.B:X2}";
@@ -1177,6 +1196,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             ThemeIndex = (int)defaults.Theme;
             FontChoiceIndex = EpubFontService.FindFontIndex(defaults.FontKey, AvailableFonts, defaults.FontFamily);
             JustifyText = defaults.Justify;
+            BoldText = defaults.BoldText;
             CustomBgColor = Color.TryParse(defaults.CustomBg, out var cbg) ? cbg : Color.Parse("#FAF9F5");
             CustomFgColor = Color.TryParse(defaults.CustomFg, out var cfg) ? cfg : Color.Parse("#1F1F24");
             FontSize = defaults.FontSize;
@@ -1197,6 +1217,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             _ebookSettings.FontFamily = defaults.FontFamily;
             _ebookSettings.FontKey = defaults.FontKey;
             _ebookSettings.Justify = defaults.Justify;
+            _ebookSettings.BoldText = defaults.BoldText;
             _ebookSettings.CustomBg = defaults.CustomBg;
             _ebookSettings.CustomFg = defaults.CustomFg;
             _ebookSettings.FontSize = defaults.FontSize;

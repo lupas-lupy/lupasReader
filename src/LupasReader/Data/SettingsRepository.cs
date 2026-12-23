@@ -6,6 +6,8 @@ namespace LupasReader.Data;
 
 public sealed class SettingsRepository
 {
+    public const string DefaultViewModeKey = "DefaultViewMode";
+
     private readonly AppDatabase _db;
     private readonly object _lock = new();
 
@@ -34,7 +36,7 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.Theme), out v)) s.Theme = v;
         if (map.TryGetValue(nameof(AppSettings.LibraryCardScaleIndex), out v) && int.TryParse(v, out var lcs)) s.LibraryCardScaleIndex = Math.Clamp(lcs, 0, 3);
         if (map.TryGetValue(nameof(AppSettings.ReaderBg), out v)) s.ReaderBg = v;
-        if (map.TryGetValue(nameof(AppSettings.ViewMode), out v) && Enum.TryParse<ViewMode>(v, true, out var vm)) s.ViewMode = vm;
+        if (map.TryGetValue(DefaultViewModeKey, out v) && Enum.TryParse<ViewMode>(v, true, out var vm)) s.ViewMode = vm;
         if (map.TryGetValue(nameof(AppSettings.FitMode), out v) && Enum.TryParse<FitMode>(v, true, out var fm)) s.FitMode = fm;
         if (map.TryGetValue(nameof(AppSettings.MangaMode), out v) && bool.TryParse(v, out var b)) s.MangaMode = b;
         if (map.TryGetValue(nameof(AppSettings.DoubleCoverOffset), out v) && bool.TryParse(v, out b)) s.DoubleCoverOffset = b;
@@ -48,7 +50,7 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.AutoCrop), out v) && bool.TryParse(v, out b)) s.AutoCrop = b;
         if (map.TryGetValue(nameof(AppSettings.Rotation), out v) && int.TryParse(v, out i)) s.Rotation = ((i % 360) + 360) % 360;
 
-        if (map.TryGetValue(nameof(AppSettings.PrecachePages), out v) && int.TryParse(v, out i)) s.PrecachePages = Math.Clamp(i, 5, 200);
+        if (map.TryGetValue(nameof(AppSettings.PrecachePages), out v) && int.TryParse(v, out i)) s.PrecachePages = Math.Clamp(i, 0, 200);
         if (map.TryGetValue(nameof(AppSettings.EnableThumbnailCache), out v) && bool.TryParse(v, out b)) s.EnableThumbnailCache = b;
         if (map.TryGetValue(nameof(AppSettings.ShowThumbFolders), out v) && bool.TryParse(v, out b)) s.ShowThumbFolders = b;
         if (map.TryGetValue(nameof(AppSettings.ThumbnailCacheMinPages), out v) && int.TryParse(v, out i)) s.ThumbnailCacheMinPages = Math.Clamp(i, 1, 500);
@@ -81,6 +83,7 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.EpubFontFamily), out v) && Enum.TryParse<EpubFontFamily>(v, true, out var ef)) s.EpubFontFamily = ef;
         if (map.TryGetValue(nameof(AppSettings.EpubFontKey), out v) && !string.IsNullOrWhiteSpace(v)) s.EpubFontKey = v;
         if (map.TryGetValue(nameof(AppSettings.EpubJustify), out v) && bool.TryParse(v, out b)) s.EpubJustify = b;
+        if (map.TryGetValue(nameof(AppSettings.EpubBoldText), out v) && bool.TryParse(v, out b)) s.EpubBoldText = b;
         if (map.TryGetValue(nameof(AppSettings.EpubCustomBg), out v) && !string.IsNullOrWhiteSpace(v)) s.EpubCustomBg = v;
         if (map.TryGetValue(nameof(AppSettings.EpubCustomFg), out v) && !string.IsNullOrWhiteSpace(v)) s.EpubCustomFg = v;
         if (map.TryGetValue(nameof(AppSettings.EpubFontSize), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubFontSize = Math.Clamp(d, 12, 36);
@@ -204,7 +207,7 @@ public sealed class SettingsRepository
             (nameof(AppSettings.Theme), s.Theme),
             (nameof(AppSettings.LibraryCardScaleIndex), s.LibraryCardScaleIndex),
             (nameof(AppSettings.ReaderBg), s.ReaderBg),
-            (nameof(AppSettings.ViewMode), s.ViewMode),
+            (DefaultViewModeKey, s.ViewMode),
             (nameof(AppSettings.FitMode), s.FitMode),
             (nameof(AppSettings.MangaMode), s.MangaMode),
             (nameof(AppSettings.DoubleCoverOffset), s.DoubleCoverOffset),
@@ -245,6 +248,7 @@ public sealed class SettingsRepository
             (nameof(AppSettings.EpubFontFamily), s.EpubFontFamily),
             (nameof(AppSettings.EpubFontKey), s.EpubFontKey),
             (nameof(AppSettings.EpubJustify), s.EpubJustify),
+            (nameof(AppSettings.EpubBoldText), s.EpubBoldText),
             (nameof(AppSettings.EpubCustomBg), s.EpubCustomBg),
             (nameof(AppSettings.EpubCustomFg), s.EpubCustomFg),
             (nameof(AppSettings.EpubFontSize), s.EpubFontSize),

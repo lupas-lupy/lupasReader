@@ -404,6 +404,7 @@
                             BorderThickness="1"
                             Cursor="Hand"
                             ToolTip.Tip="{Binding FullPath}"
+                            EffectiveViewportChanged="FolderCard_ViewportChanged"
                             PointerPressed="FolderItem_PointerPressed"
                             DoubleTapped="FolderItem_DoubleTapped"
                             ContextRequested="FolderItem_ContextRequested">
@@ -676,6 +677,7 @@
                               BorderThickness="1"
                               Cursor="Hand"
                               ToolTip.Tip="{Binding FullPath}"
+                              EffectiveViewportChanged="FolderCard_ViewportChanged"
                               PointerPressed="FolderItem_PointerPressed"
                               DoubleTapped="FolderItem_DoubleTapped"
                               ContextRequested="FolderItem_ContextRequested">

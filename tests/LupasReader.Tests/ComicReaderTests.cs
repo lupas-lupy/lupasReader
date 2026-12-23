@@ -2074,9 +2074,9 @@ public sealed class ComicReaderTests : IDisposable
         vm.HandleItemClick(cols[0], ctrl: false, shift: false);
         Assert.True(vm.CanShowContextMenuForSelection());
 
-        // 2 colecciones -> sin menú contextual
+        // 2 colecciones -> permitido (borrado múltiple)
         vm.HandleItemClick(cols[1], ctrl: true, shift: false);
-        Assert.False(vm.CanShowContextMenuForSelection());
+        Assert.True(vm.CanShowContextMenuForSelection());
 
         // 1 colección + 1 cómic (mixta) -> sin menú contextual
         vm.HandleItemClick(cols[0], ctrl: false, shift: false);

@@ -213,6 +213,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             BatchExportVm.AddFolders(folders, recursive: true);
         };
         Explorer.LibraryChanged += () => Library.Refresh();
+        Library.LibraryRefreshed += () => Explorer.InvalidateLibraryCache();
         Explorer.AlertRequested += ShowAlert;
         Explorer.CopyTextRequested += text => CopyTextToClipboard?.Invoke(text);
         Explorer.SettingsRequested += () => SettingsVm.Toggle();
@@ -1218,11 +1219,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (Library.IsEmpty)
         {
             // Librería vacía: no hay nada que preguntar, importar directamente.
-            await ImportLibraryCoreAsync(path, replace: true);
+            await ImportLibraryCoreAsync(path, replace: true, preloadedData: data);
         }
         else
         {
             _pendingImportPath = path;
+            _pendingImportData = data;
             IsImportLibraryDialogOpen = true;
         }
     }
@@ -1231,14 +1233,14 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private async Task ConfirmImportKeepLibraryAsync()
     {
         IsImportLibraryDialogOpen = false;
-        await ImportLibraryCoreAsync(_pendingImportPath, replace: false);
+        await ImportLibraryCoreAsync(_pendingImportPath, replace: false, preloadedData: _pendingImportData);
     }
 
     [RelayCommand]
     private async Task ConfirmImportReplaceLibraryAsync()
     {
         IsImportLibraryDialogOpen = false;
-        await ImportLibraryCoreAsync(_pendingImportPath, replace: true);
+        await ImportLibraryCoreAsync(_pendingImportPath, replace: true, preloadedData: _pendingImportData);
     }
 
     [RelayCommand]
@@ -1246,9 +1248,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     {
         IsImportLibraryDialogOpen = false;
         _pendingImportPath = null;
+        _pendingImportData = null;
     }
 
-    private async Task ImportLibraryCoreAsync(string? path, bool replace)
+    private async Task ImportLibraryCoreAsync(string? path, bool replace, LibraryBackupData? preloadedData = null)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
         try
@@ -1256,7 +1259,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             LoadingMessage = _loc["library.importing"];
             IsLoading = true;
 
-            var data = _libraryBackup.ReadBackup(path)
+            var data = preloadedData
+                ?? await Task.Run(() => _libraryBackup.ReadBackup(path))
                 ?? throw new InvalidOperationException(_loc["library.importInvalid"]);
 
             var stats = await Task.Run(() => _libraryBackup.Import(data, replace));
@@ -1264,7 +1268,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             // Recrear las portadas desde los ficheros originales.
             LoadingMessage = _loc["library.regenCovers"];
             var paths = replace ? data.Items.Select(i => i.FilePath).ToList() : stats.AddedPaths;
-            await Task.Run(() => _libraryBackup.RegenerateCovers(paths));
+            await _libraryBackup.RegenerateCoversAsync(paths);
 
             Library.Refresh();
             ShowAlert(_loc.Translate("library.importDone", ("added", stats.Added), ("skipped", stats.Skipped)));
@@ -1278,10 +1282,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         {
             IsLoading = false;
             _pendingImportPath = null;
+            _pendingImportData = null;
         }
     }
 
     private string? _pendingImportPath;
+    private LibraryBackupData? _pendingImportData;
 
     [RelayCommand]
     private void ConfirmRemoveMissing()
@@ -1337,6 +1343,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public void PersistSession()
     {
         if (_isRestoringSession) return;
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(PersistSession);
+            return;
+        }
         var list = new List<SessionTabEntry>();
         int order = 0;
         bool savedLibrary = false;

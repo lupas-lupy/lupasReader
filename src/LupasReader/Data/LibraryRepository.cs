@@ -15,6 +15,9 @@ public sealed class LibraryRepository
         _db = db;
     }
 
+    private const string LibraryBaseSelectColumns =
+        "FilePath, CurrentPage, TotalPages, ImageSettingsJson, LastOpenedUtc, MetadataJson, EbookSettingsJson, IsFavorite, ReadingState, CollectionId";
+
     /// <summary>
     /// Entrada ligera: metadatos, progreso, favoritos, colecciones y etiquetas
     /// para TODA la librería (sin límite). No incluye CoverBlob: las portadas
@@ -29,8 +32,8 @@ public sealed class LibraryRepository
             var tagMap = LoadAllItemTagsMap(conn);
 
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                SELECT FilePath, CurrentPage, TotalPages, ImageSettingsJson, LastOpenedUtc, MetadataJson, EbookSettingsJson, IsFavorite, ReadingState, CollectionId
+            cmd.CommandText = $"""
+                SELECT {LibraryBaseSelectColumns}
                 FROM Library
                 ORDER BY LastOpenedUtc DESC;
                 """;
@@ -38,59 +41,8 @@ public sealed class LibraryRepository
             while (reader.Read())
             {
                 var fp = reader.GetString(0);
-                int currentPage = reader.GetInt32(1);
-                int totalPages = reader.GetInt32(2);
-                var imgJson = reader.IsDBNull(3) ? null : reader.GetString(3);
-                var lastUtcStr = reader.GetString(4);
-                var metaJson = reader.IsDBNull(5) ? null : reader.GetString(5);
-                var ebookJson = reader.IsDBNull(6) ? null : reader.GetString(6);
-                bool isFavorite = !reader.IsDBNull(7) && reader.GetInt32(7) != 0;
-                int rawState = reader.IsDBNull(8) ? 0 : reader.GetInt32(8);
-                long? collectionId = reader.IsDBNull(9) ? null : reader.GetInt64(9);
-
-                var readingState = ResolveReadingState(rawState, currentPage, totalPages);
-
-                ComicImageSettings? imgSettings = null;
-                if (!string.IsNullOrWhiteSpace(imgJson))
-                {
-                    try { imgSettings = JsonSerializer.Deserialize<ComicImageSettings>(imgJson); }
-                    catch { /* ignore corrupt json */ }
-                }
-
-                EbookReaderSettings? ebookSettings = null;
-                if (!string.IsNullOrWhiteSpace(ebookJson))
-                {
-                    try { ebookSettings = JsonSerializer.Deserialize<EbookReaderSettings>(ebookJson); }
-                    catch { /* ignore corrupt json */ }
-                }
-
-                ComicMetadata? metadata = null;
-                if (!string.IsNullOrWhiteSpace(metaJson))
-                {
-                    try { metadata = JsonSerializer.Deserialize<ComicMetadata>(metaJson); }
-                    catch { }
-                }
-
-                if (!DateTime.TryParse(lastUtcStr, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var lastUtc))
-                    lastUtc = DateTime.UtcNow;
-
-                list.Add(new LibraryEntry
-                {
-                    FilePath = fp,
-                    Title = Path.GetFileName(fp.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) is var baseName && Directory.Exists(fp)
-                        ? baseName
-                        : Path.GetFileNameWithoutExtension(fp),
-                    CurrentPage = currentPage,
-                    TotalPages = totalPages,
-                    ImageSettings = imgSettings,
-                    EbookSettings = ebookSettings,
-                    Metadata = metadata,
-                    IsFavorite = isFavorite,
-                    ReadingState = readingState,
-                    CollectionId = collectionId,
-                    Tags = tagMap.TryGetValue(fp, out var tags) ? tags : [],
-                    LastOpenedUtc = lastUtc
-                });
+                var tags = tagMap.TryGetValue(fp, out var existingTags) ? existingTags : [];
+                list.Add(ReadLibraryEntry(reader, tags, includeCover: false));
             }
         }
         return list;
@@ -139,7 +91,7 @@ public sealed class LibraryRepository
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = $"""
-                SELECT FilePath, CurrentPage, TotalPages, CoverBlob, ImageSettingsJson, LastOpenedUtc, MetadataJson, EbookSettingsJson, IsFavorite, ReadingState, CollectionId
+                SELECT {LibraryBaseSelectColumns}, CoverBlob
                 FROM Library {PathWhereClause}
                 LIMIT 1;
                 """;
@@ -148,62 +100,53 @@ public sealed class LibraryRepository
             if (!reader.Read()) return null;
 
             var storedPath = reader.GetString(0);
-            int currentPage = reader.GetInt32(1);
-            int totalPages = reader.GetInt32(2);
-            var cover = reader.IsDBNull(3) ? null : (byte[])reader.GetValue(3);
-            var imgJson = reader.IsDBNull(4) ? null : reader.GetString(4);
-            var metaJson = reader.IsDBNull(6) ? null : reader.GetString(6);
-            var ebookJson = reader.IsDBNull(7) ? null : reader.GetString(7);
-            bool isFavorite = !reader.IsDBNull(8) && reader.GetInt32(8) != 0;
-            int rawState = reader.IsDBNull(9) ? 0 : reader.GetInt32(9);
-            long? collectionId = reader.IsDBNull(10) ? null : reader.GetInt64(10);
-
-            var readingState = ResolveReadingState(rawState, currentPage, totalPages);
-
-            ComicImageSettings? imgSettings = null;
-            if (!string.IsNullOrWhiteSpace(imgJson))
-            {
-                try { imgSettings = JsonSerializer.Deserialize<ComicImageSettings>(imgJson); }
-                catch { }
-            }
-
-            EbookReaderSettings? ebookSettings = null;
-            if (!string.IsNullOrWhiteSpace(ebookJson))
-            {
-                try { ebookSettings = JsonSerializer.Deserialize<EbookReaderSettings>(ebookJson); }
-                catch { }
-            }
-
-            ComicMetadata? metadata = null;
-            if (!string.IsNullOrWhiteSpace(metaJson))
-            {
-                try { metadata = JsonSerializer.Deserialize<ComicMetadata>(metaJson); }
-                catch { }
-            }
-
-            DateTime.TryParse(reader.GetString(5), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var lastUtc);
-
             var tags = LoadItemTags(conn, storedPath);
-
-            return new LibraryEntry
-            {
-                FilePath = storedPath,
-                Title = Directory.Exists(storedPath)
-                    ? Path.GetFileName(storedPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-                    : Path.GetFileNameWithoutExtension(storedPath),
-                CurrentPage = currentPage,
-                TotalPages = totalPages,
-                CoverBytes = cover,
-                ImageSettings = imgSettings,
-                EbookSettings = ebookSettings,
-                Metadata = metadata,
-                IsFavorite = isFavorite,
-                ReadingState = readingState,
-                CollectionId = collectionId,
-                Tags = tags,
-                LastOpenedUtc = lastUtc
-            };
+            return ReadLibraryEntry(reader, tags, includeCover: true);
         }
+    }
+
+    private static LibraryEntry ReadLibraryEntry(SqliteDataReader reader, List<string> tags, bool includeCover)
+    {
+        var fp = reader.GetString(0);
+        int currentPage = reader.GetInt32(1);
+        int totalPages = reader.GetInt32(2);
+        var imgJson = reader.IsDBNull(3) ? null : reader.GetString(3);
+        var lastUtcStr = reader.GetString(4);
+        var metaJson = reader.IsDBNull(5) ? null : reader.GetString(5);
+        var ebookJson = reader.IsDBNull(6) ? null : reader.GetString(6);
+        bool isFavorite = !reader.IsDBNull(7) && reader.GetInt32(7) != 0;
+        int rawState = reader.IsDBNull(8) ? 0 : reader.GetInt32(8);
+        long? collectionId = reader.IsDBNull(9) ? null : reader.GetInt64(9);
+        var cover = includeCover && !reader.IsDBNull(10) ? (byte[])reader.GetValue(10) : null;
+
+        if (!DateTime.TryParse(lastUtcStr, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var lastUtc))
+            lastUtc = DateTime.UtcNow;
+
+        return new LibraryEntry
+        {
+            FilePath = fp,
+            Title = Directory.Exists(fp)
+                ? Path.GetFileName(fp.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                : Path.GetFileNameWithoutExtension(fp),
+            CurrentPage = currentPage,
+            TotalPages = totalPages,
+            CoverBytes = cover,
+            ImageSettings = DeserializeJson<ComicImageSettings>(imgJson),
+            EbookSettings = DeserializeJson<EbookReaderSettings>(ebookJson),
+            Metadata = DeserializeJson<ComicMetadata>(metaJson),
+            IsFavorite = isFavorite,
+            ReadingState = ResolveReadingState(rawState, currentPage, totalPages),
+            CollectionId = collectionId,
+            Tags = tags,
+            LastOpenedUtc = lastUtc
+        };
+    }
+
+    private static T? DeserializeJson<T>(string? json) where T : class
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<T>(json); }
+        catch { return null; }
     }
 
     public void TouchOpened(string filePath, int totalPages, ComicImageSettings defaultImageSettings, ComicMetadata? metadata = null)

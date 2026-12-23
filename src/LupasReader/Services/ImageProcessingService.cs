@@ -491,28 +491,6 @@ public sealed class ImageProcessingService
         return (origW, origH);
     }
 
-    private static void ApplyBrightnessContrastInPlace(SKBitmap bmp, int brightness, int contrast)
-    {
-        float b = brightness / 100f;
-        float c = contrast / 100f;
-        float slope = b * c;
-        float intercept = 127.5f * (1f - c);
-
-        var lut = new byte[256];
-        for (int i = 0; i < 256; i++)
-        {
-            lut[i] = (byte)Math.Clamp((int)Math.Round(i * slope + intercept), 0, 255);
-        }
-
-        var pixels = bmp.GetPixelSpan();
-        for (int i = 0; i < pixels.Length; i += 4)
-        {
-            pixels[i] = lut[pixels[i]];
-            pixels[i + 1] = lut[pixels[i + 1]];
-            pixels[i + 2] = lut[pixels[i + 2]];
-        }
-    }
-
     private static SKBitmap ApplyConvolveSharp(SKBitmap src, int sharpLevel)
     {
         int w = src.Width;

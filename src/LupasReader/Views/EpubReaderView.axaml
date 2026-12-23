@@ -7,11 +7,15 @@
              xmlns:views="using:LupasReader.Views"
              x:Class="LupasReader.Views.EpubReaderView"
              x:DataType="vm:EpubReaderViewModel"
-             Background="{Binding PageBgBrush}">
+             Background="{Binding PageBgBrush}"
+             Focusable="True">
 
   <UserControl.Styles>
     <Style Selector="#TopToolbar Button, #BottomBar Button, #SelectionToolbar Button">
       <Setter Property="Focusable" Value="False" />
+    </Style>
+    <Style Selector="#TocTree /template/ ItemsPresenter">
+      <Setter Property="Margin" Value="4,4,4,20" />
     </Style>
   </UserControl.Styles>
 
@@ -152,7 +156,7 @@
                       IsVisible="{Binding IsSideTocTab}"
                       ItemsSource="{Binding TocItems}"
                       SelectionChanged="TocTree_SelectionChanged"
-                      Padding="4">
+                      Padding="0">
               <TreeView.ItemTemplate>
                 <TreeDataTemplate x:DataType="epub:EpubTocItem" ItemsSource="{Binding Children}">
                   <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"
@@ -163,8 +167,12 @@
               </TreeView.ItemTemplate>
             </TreeView>
 
-            <ScrollViewer Grid.Row="1" IsVisible="{Binding IsSideAnnotationsTab}"
-                          HorizontalScrollBarVisibility="Disabled" Padding="10">
+            <ScrollViewer x:Name="AnnotationsScroll" Grid.Row="1"
+                          IsVisible="{Binding IsSideAnnotationsTab}"
+                          HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollBarVisibility="Auto"
+                          Padding="0">
+              <Border Padding="10,10,14,24">
               <StackPanel Spacing="12">
                 <TextBlock Text="{Binding Loc[epub.bookmarks]}" FontWeight="Bold" FontSize="12.5"
                            Foreground="{DynamicResource AccentLightBrush}" />
@@ -217,6 +225,7 @@
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
               </StackPanel>
+              </Border>
             </ScrollViewer>
           </Grid>
         </Border>
@@ -559,20 +568,25 @@
               </StackPanel>
             </Grid>
 
-            <!-- Fila 2: Tipografía + Justificado -->
-            <Grid ColumnDefinitions="*,14,*">
-              <StackPanel Grid.Column="0" Spacing="3">
-                <TextBlock Text="{Binding Loc[epub.fontFamily]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
-                <ComboBox Classes="setting-field" ItemsSource="{Binding AvailableFonts}" SelectedIndex="{Binding FontChoiceIndex}" HorizontalAlignment="Stretch">
-                  <ComboBox.ItemTemplate>
-                    <DataTemplate x:DataType="epub:EpubFontChoice">
-                      <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
-                    </DataTemplate>
-                  </ComboBox.ItemTemplate>
-                </ComboBox>
-              </StackPanel>
+            <!-- Fila 2: Tipografía (ancho completo) + Texto en negrita / Justificado -->
+            <StackPanel Spacing="3">
+              <TextBlock Text="{Binding Loc[epub.fontFamily]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Classes="setting-field" ItemsSource="{Binding AvailableFonts}" SelectedIndex="{Binding FontChoiceIndex}" HorizontalAlignment="Stretch">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="epub:EpubFontChoice">
+                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
 
-              <Grid Grid.Column="2" ColumnDefinitions="*,Auto" VerticalAlignment="Center" Margin="0,12,0,0">
+            <Grid ColumnDefinitions="*,14,*">
+              <Grid Grid.Column="0" ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                <TextBlock Text="{Binding Loc[epub.boldText]}" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding BoldText}" OnContent="" OffContent="" />
+              </Grid>
+
+              <Grid Grid.Column="2" ColumnDefinitions="*,Auto" VerticalAlignment="Center">
                 <TextBlock Text="{Binding Loc[epub.justify]}" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
                 <ToggleSwitch Grid.Column="1" IsChecked="{Binding JustifyText}" OnContent="" OffContent="" />
               </Grid>
