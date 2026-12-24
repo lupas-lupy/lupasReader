@@ -331,6 +331,10 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
 
     public void SetSelection(int a, int b)
     {
+        // Ensure text is composed before clamping: selection may be restored
+        // right after the control is created, before its first measure/layout.
+        if (_fullText.Length == 0)
+            EnsureComposed(Bounds.Width > 0 ? Bounds.Width : _targetWidth);
         int s = Math.Clamp(Math.Min(a, b), 0, _fullText.Length);
         int e = Math.Clamp(Math.Max(a, b), 0, _fullText.Length);
         if (s == _selStart && e == _selEnd) return;
