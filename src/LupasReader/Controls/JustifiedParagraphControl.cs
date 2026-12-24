@@ -1,8 +1,10 @@
+using System.Collections.Concurrent;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using Avalonia.Media.TextFormatting;
 using Avalonia.Utilities;
 using LupasReader.Services.Epub;
@@ -16,7 +18,14 @@ namespace LupasReader.Controls;
 /// </summary>
 public sealed class JustifiedParagraphControl : Control, IDisposable
 {
-    private static readonly IBrush SelectionBrush = new SolidColorBrush(Color.FromArgb(115, 124, 92, 191));
+    private static readonly IBrush SelectionBrush = new ImmutableSolidColorBrush(Color.FromArgb(115, 124, 92, 191));
+    private static readonly FontFamily MonospaceFontFamily = new("Cascadia Code, Consolas, Courier New, monospace");
+    private static readonly ConcurrentDictionary<Color, IBrush> BrushCache = new();
+    private static readonly IBrush LinkBrushDark = new ImmutableSolidColorBrush(Color.Parse("#A78BFA"));
+    private static readonly IBrush LinkBrushLight = new ImmutableSolidColorBrush(Color.Parse("#5B21B6"));
+
+    private static IBrush GetCachedBrush(Color color)
+        => BrushCache.GetOrAdd(color, static c => new ImmutableSolidColorBrush(c));
     private static Cursor? s_ibeamCursor;
     private static Cursor? s_handCursor;
     private static Cursor IbeamCursor => s_ibeamCursor ??= new Cursor(StandardCursorType.Ibeam);
@@ -150,6 +159,9 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
     public event Action? SelectionStarted;
     public event Action? SelectionCompleted;
     public event Action<string, bool, Point>? LinkClicked;
+
+    public bool HasLinkAt(Point localPoint)
+        => _linkSpans.Count > 0 && FindLinkAt(HitTestCharIndex(localPoint)).HasValue;
 
     public void SetHighlights(IReadOnlyList<(int Start, int End, IBrush Brush)>? highlights)
     {
@@ -595,9 +607,8 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
             sb.Append(_prefix);
 
         Color bgColor = _pageBgColor ?? Colors.Black;
-        Color accentFallback = EpubContrastHelper.RelativeLuminance(bgColor) < 0.35
-            ? Color.Parse("#A78BFA")
-            : Color.Parse("#5B21B6");
+        bool isDarkBg = EpubContrastHelper.RelativeLuminance(bgColor) < 0.35;
+        IBrush linkBrush = isDarkBg ? LinkBrushDark : LinkBrushLight;
 
         foreach (var span in _inlines)
         {
@@ -627,27 +638,27 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
                 var adaptedBg = _pageBgColor.HasValue
                     ? EpubContrastHelper.AdaptBoxBackground(rawBg, _pageBgColor.Value)
                     : rawBg;
-                _inlineBgSpans.Add((start, end, new SolidColorBrush(adaptedBg)));
+                _inlineBgSpans.Add((start, end, GetCachedBrush(adaptedBg)));
             }
 
             if (span.Bold || span.Italic || span.Code || span.Underline || span.Strikethrough || span.SmallCaps || hasColor || hasScale || hasLink || span.IsSuperscript)
             {
                 var tf = new Typeface(
-                    span.Code ? new FontFamily("Cascadia Code, Consolas, Courier New, monospace") : _fontFamily,
+                    span.Code ? MonospaceFontFamily : _fontFamily,
                     span.Italic ? FontStyle.Italic : FontStyle.Normal,
                     span.Bold ? FontWeight.Bold : _baseWeight);
 
                 IBrush fgBrush = _foreground;
                 if (hasLink)
                 {
-                    fgBrush = new SolidColorBrush(accentFallback);
+                    fgBrush = linkBrush;
                 }
                 else if (hasColor && Color.TryParse(span.ColorHex, out var rawFg))
                 {
                     var safeFg = _pageBgColor.HasValue
                         ? EpubContrastHelper.EnsureReadableForeground(rawFg, bgColor)
                         : rawFg;
-                    fgBrush = new SolidColorBrush(safeFg);
+                    fgBrush = GetCachedBrush(safeFg);
                 }
 
                 TextDecorationCollection? decs = null;
@@ -977,7 +988,7 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         // Fade the text that has already been read (drawn over the glyphs with the page colour).
         if (_ttsActive && _ttsDimRead && _ttsWordStart > 0 && _pageBgColor is { } pageBg)
         {
-            var fade = new SolidColorBrush(Color.FromArgb(isDarkPage ? (byte)120 : (byte)105, pageBg.R, pageBg.G, pageBg.B));
+            IBrush fade = GetCachedBrush(Color.FromArgb(isDarkPage ? (byte)120 : (byte)105, pageBg.R, pageBg.G, pageBg.B));
             foreach (var line in _composedLines)
             {
                 if (line.StartChar >= _ttsWordStart) break;
@@ -986,12 +997,12 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         }
     }
 
-    private static readonly IBrush TtsLineBrushLight = new SolidColorBrush(Color.FromArgb(46, 109, 79, 230));
-    private static readonly IBrush TtsLineBrushDark = new SolidColorBrush(Color.FromArgb(52, 167, 139, 250));
-    private static readonly IBrush TtsMarkerBrushLight = new SolidColorBrush(Color.FromArgb(235, 109, 79, 230));
-    private static readonly IBrush TtsMarkerBrushDark = new SolidColorBrush(Color.FromArgb(235, 180, 156, 255));
-    private static readonly IBrush TtsWordBrushLight = new SolidColorBrush(Color.FromArgb(120, 255, 196, 61));
-    private static readonly IBrush TtsWordBrushDark = new SolidColorBrush(Color.FromArgb(110, 255, 200, 87));
+    private static readonly IBrush TtsLineBrushLight = new ImmutableSolidColorBrush(Color.FromArgb(46, 109, 79, 230));
+    private static readonly IBrush TtsLineBrushDark = new ImmutableSolidColorBrush(Color.FromArgb(52, 167, 139, 250));
+    private static readonly IBrush TtsMarkerBrushLight = new ImmutableSolidColorBrush(Color.FromArgb(235, 109, 79, 230));
+    private static readonly IBrush TtsMarkerBrushDark = new ImmutableSolidColorBrush(Color.FromArgb(235, 180, 156, 255));
+    private static readonly IBrush TtsWordBrushLight = new ImmutableSolidColorBrush(Color.FromArgb(120, 255, 196, 61));
+    private static readonly IBrush TtsWordBrushDark = new ImmutableSolidColorBrush(Color.FromArgb(110, 255, 200, 87));
 
     private static void DrawCharRangeHighlight(
         DrawingContext context,

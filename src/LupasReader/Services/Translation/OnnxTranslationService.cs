@@ -128,32 +128,57 @@ public sealed class OnnxTranslationService : ITranslationService
         TryFinalizeDispose();
     }
 
-    private async Task<string> TranslateBridgeAsync(
+    private sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
+    {
+        public void Report(T value) => onReport(value);
+    }
+
+    internal static async Task<string> ExecuteBridgeAsync(
+        string text,
+        Func<string, IProgress<TranslationProgress>?, CancellationToken, Task<string>> runHop1,
+        Func<string, IProgress<TranslationProgress>?, CancellationToken, Task<string>> runHop2,
+        IProgress<TranslationProgress>? progress,
+        CancellationToken ct)
+    {
+        var hop1Segments = SplitIntoSegments(text);
+        if (hop1Segments.Count == 0)
+            return string.Empty;
+
+        int estimatedTotal = hop1Segments.Count * 2;
+        var hop1Progress = progress is null
+            ? null
+            : new SyncProgress<TranslationProgress>(p =>
+                progress.Report(new TranslationProgress(p.CompletedSegments, estimatedTotal, p.PartialText)));
+
+        string intermediate = await runHop1(text, hop1Progress, ct).ConfigureAwait(false);
+
+        var hop2Segments = SplitIntoSegments(intermediate);
+        if (hop2Segments.Count == 0)
+        {
+            progress?.Report(new TranslationProgress(hop1Segments.Count, hop1Segments.Count, string.Empty));
+            return string.Empty;
+        }
+
+        int exactTotal = hop1Segments.Count + hop2Segments.Count;
+        var hop2Progress = progress is null
+            ? null
+            : new SyncProgress<TranslationProgress>(p =>
+                progress.Report(new TranslationProgress(hop1Segments.Count + p.CompletedSegments, exactTotal, p.PartialText)));
+
+        return await runHop2(intermediate, hop2Progress, ct).ConfigureAwait(false);
+    }
+
+    private Task<string> TranslateBridgeAsync(
         string text,
         DiscoveredBridgePair bridge,
         IProgress<TranslationProgress>? progress,
         CancellationToken ct)
-    {
-        var segments = SplitIntoSegments(text);
-        int total = segments.Count * 2;
-        if (total == 0) return string.Empty;
-
-        var hop1Progress = progress is null
-            ? null
-            : new Progress<TranslationProgress>(p =>
-                progress.Report(new TranslationProgress(p.CompletedSegments, total, p.PartialText)));
-
-        string intermediate = await TranslateWithSingleModelAsync(
-            text, bridge.FirstHop, null, null, hop1Progress, ct).ConfigureAwait(false);
-
-        var hop2Progress = progress is null
-            ? null
-            : new Progress<TranslationProgress>(p =>
-                progress.Report(new TranslationProgress(segments.Count + p.CompletedSegments, total, p.PartialText)));
-
-        return await TranslateWithSingleModelAsync(
-            intermediate, bridge.SecondHop, null, null, hop2Progress, ct).ConfigureAwait(false);
-    }
+        => ExecuteBridgeAsync(
+            text,
+            (src, p, token) => TranslateWithSingleModelAsync(src, bridge.FirstHop, null, null, p, token),
+            (mid, p, token) => TranslateWithSingleModelAsync(mid, bridge.SecondHop, null, null, p, token),
+            progress,
+            ct);
 
     private async Task<string> TranslateWithSingleModelAsync(
         string text,
@@ -302,14 +327,11 @@ public sealed class OnnxTranslationService : ITranslationService
             NamedOnnxValue.CreateFromTensor("attention_mask", attnMaskTensor)
         };
 
-        DenseTensor<float> encoderHiddenStates;
-        using (var encoderResults = model.Encoder.Run(encoderInputs))
-        {
-            var hidden = encoderResults.First(r =>
-                string.Equals(r.Name, "last_hidden_state", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(r.Name, "encoder_hidden_states", StringComparison.OrdinalIgnoreCase));
-            encoderHiddenStates = CloneTensor(hidden.AsTensor<float>());
-        }
+        using var encoderResults = model.Encoder.Run(encoderInputs);
+        var hidden = encoderResults.First(r =>
+            string.Equals(r.Name, "last_hidden_state", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r.Name, "encoder_hidden_states", StringComparison.OrdinalIgnoreCase));
+        Tensor<float> encoderHiddenStates = hidden.AsTensor<float>();
 
         List<long> generated = model.CreateInitialDecoderIds(nllbTgt);
         int prefixCount = generated.Count;
@@ -317,113 +339,135 @@ public sealed class OnnxTranslationService : ITranslationService
         bool hasUseCacheBranch = model.DecoderInputNames.Contains("use_cache_branch");
         string decInputName = model.DecoderInputNames.Contains("input_ids") ? "input_ids" : "decoder_input_ids";
 
-        Dictionary<string, DenseTensor<float>>? pastDecoder = null;
+        Dictionary<string, Tensor<float>>? pastDecoder = null;
         Dictionary<string, DenseTensor<float>>? cachedEncoder = null;
 
         if (hasUseCacheBranch)
-            pastDecoder = model.CreateEmptyPastTensors();
+        {
+            pastDecoder = new Dictionary<string, Tensor<float>>(StringComparer.Ordinal);
+            foreach (var kv in model.CreateEmptyPastTensors())
+                pastDecoder[kv.Key] = kv.Value;
+        }
 
         int maxSteps = Math.Min(MaxGeneratedTokens, Math.Max(32, inputIds.Length * 3 + 16));
         long lastToken = -1;
         int repeatCount = 0;
 
-        for (int step = 0; step < maxSteps; step++)
+        var decoderInputs = new List<NamedOnnxValue>(model.DecoderInputNames.Count);
+        IDisposableReadOnlyCollection<DisposableNamedOnnxValue>? prevDecoderResults = null;
+        try
         {
-            ct.ThrowIfCancellationRequested();
-
-            bool useCache = hasUseCacheBranch && step > 0;
-            long[] stepIds = useCache
-                ? [generated[^1]]
-                : generated.ToArray();
-
-            var decoderInputs = new List<NamedOnnxValue>
+            for (int step = 0; step < maxSteps; step++)
             {
-                NamedOnnxValue.CreateFromTensor(decInputName, new DenseTensor<long>(stepIds, [1, stepIds.Length]))
-            };
+                ct.ThrowIfCancellationRequested();
 
-            if (model.DecoderInputNames.Contains("encoder_hidden_states"))
-                decoderInputs.Add(NamedOnnxValue.CreateFromTensor("encoder_hidden_states", encoderHiddenStates));
+                bool useCache = hasUseCacheBranch && step > 0;
+                long[] stepIds = useCache
+                    ? [generated[^1]]
+                    : generated.ToArray();
 
-            if (model.DecoderInputNames.Contains("encoder_attention_mask"))
-                decoderInputs.Add(NamedOnnxValue.CreateFromTensor("encoder_attention_mask", attnMaskTensor));
+                decoderInputs.Clear();
+                decoderInputs.Add(NamedOnnxValue.CreateFromTensor(decInputName, new DenseTensor<long>(stepIds, [1, stepIds.Length])));
 
-            if (hasUseCacheBranch)
-            {
-                decoderInputs.Add(NamedOnnxValue.CreateFromTensor(
-                    "use_cache_branch",
-                    new DenseTensor<bool>(new[] { useCache }, [1])));
+                if (model.DecoderInputNames.Contains("encoder_hidden_states"))
+                    decoderInputs.Add(NamedOnnxValue.CreateFromTensor("encoder_hidden_states", encoderHiddenStates));
 
-                foreach (var pastName in model.PastKeyValueNames)
-                {
-                    DenseTensor<float> tensor;
-                    if (useCache && pastName.Contains(".encoder.", StringComparison.Ordinal) &&
-                        cachedEncoder is not null && cachedEncoder.TryGetValue(pastName, out var encKv))
-                    {
-                        tensor = encKv;
-                    }
-                    else if (pastDecoder is not null && pastDecoder.TryGetValue(pastName, out var decKv))
-                    {
-                        tensor = decKv;
-                    }
-                    else
-                    {
-                        tensor = model.CreateEmptyPastTensor(pastName);
-                    }
-
-                    decoderInputs.Add(NamedOnnxValue.CreateFromTensor(pastName, tensor));
-                }
-            }
-
-            long nextToken;
-            using (var decoderResults = model.Decoder.Run(decoderInputs))
-            {
-                var logitsTensor = decoderResults.First(r =>
-                    string.Equals(r.Name, "logits", StringComparison.OrdinalIgnoreCase)).AsTensor<float>();
-                nextToken = ArgMaxLastPosition(logitsTensor);
+                if (model.DecoderInputNames.Contains("encoder_attention_mask"))
+                    decoderInputs.Add(NamedOnnxValue.CreateFromTensor("encoder_attention_mask", attnMaskTensor));
 
                 if (hasUseCacheBranch)
                 {
-                    var nextDecoder = new Dictionary<string, DenseTensor<float>>(StringComparer.Ordinal);
-                    if (step == 0)
-                        cachedEncoder = new Dictionary<string, DenseTensor<float>>(StringComparer.Ordinal);
+                    decoderInputs.Add(NamedOnnxValue.CreateFromTensor(
+                        "use_cache_branch",
+                        new DenseTensor<bool>(new[] { useCache }, [1])));
 
-                    foreach (var res in decoderResults)
+                    foreach (var pastName in model.PastKeyValueNames)
                     {
-                        if (!res.Name.StartsWith("present.", StringComparison.Ordinal))
-                            continue;
-
-                        string pastKey = "past_key_values." + res.Name["present.".Length..];
-                        if (res.Name.Contains(".encoder.", StringComparison.Ordinal))
+                        Tensor<float> tensor;
+                        if (useCache && pastName.Contains(".encoder.", StringComparison.Ordinal) &&
+                            cachedEncoder is not null && cachedEncoder.TryGetValue(pastName, out var encKv))
                         {
-                            if (step == 0 && cachedEncoder is not null)
-                                cachedEncoder[pastKey] = CloneTensor(res.AsTensor<float>());
+                            tensor = encKv;
+                        }
+                        else if (pastDecoder is not null && pastDecoder.TryGetValue(pastName, out var decKv))
+                        {
+                            tensor = decKv;
                         }
                         else
                         {
-                            nextDecoder[pastKey] = CloneTensor(res.AsTensor<float>());
+                            tensor = model.CreateEmptyPastTensor(pastName);
                         }
+
+                        decoderInputs.Add(NamedOnnxValue.CreateFromTensor(pastName, tensor));
                     }
-
-                    pastDecoder = nextDecoder;
                 }
-            }
 
-            if (nextToken == model.EosTokenId)
-                break;
+                long nextToken;
+                var currentResults = model.Decoder.Run(decoderInputs);
+                bool transferred = false;
+                try
+                {
+                    var logitsTensor = currentResults.First(r =>
+                        string.Equals(r.Name, "logits", StringComparison.OrdinalIgnoreCase)).AsTensor<float>();
+                    nextToken = ArgMaxLastPosition(logitsTensor);
 
-            if (nextToken == lastToken)
-            {
-                repeatCount++;
-                if (repeatCount >= 12)
+                    if (hasUseCacheBranch)
+                    {
+                        pastDecoder ??= new Dictionary<string, Tensor<float>>(StringComparer.Ordinal);
+                        if (step == 0)
+                            cachedEncoder = new Dictionary<string, DenseTensor<float>>(StringComparer.Ordinal);
+
+                        foreach (var res in currentResults)
+                        {
+                            if (!res.Name.StartsWith("present.", StringComparison.Ordinal))
+                                continue;
+
+                            string pastKey = "past_key_values." + res.Name["present.".Length..];
+                            if (res.Name.Contains(".encoder.", StringComparison.Ordinal))
+                            {
+                                if (step == 0 && cachedEncoder is not null)
+                                    cachedEncoder[pastKey] = CloneTensor(res.AsTensor<float>());
+                            }
+                            else
+                            {
+                                pastDecoder[pastKey] = res.AsTensor<float>();
+                            }
+                        }
+
+                        // Keep currentResults alive so pastDecoder tensors stay backed by native memory
+                        // until the next Decoder.Run completes (zero-copy double buffering).
+                        prevDecoderResults?.Dispose();
+                        prevDecoderResults = currentResults;
+                        transferred = true;
+                    }
+                }
+                finally
+                {
+                    if (!transferred)
+                        currentResults.Dispose();
+                }
+
+                if (nextToken == model.EosTokenId)
                     break;
-            }
-            else
-            {
-                lastToken = nextToken;
-                repeatCount = 0;
-            }
 
-            generated.Add(nextToken);
+                if (nextToken == lastToken)
+                {
+                    repeatCount++;
+                    if (repeatCount >= 12)
+                        break;
+                }
+                else
+                {
+                    lastToken = nextToken;
+                    repeatCount = 0;
+                }
+
+                generated.Add(nextToken);
+            }
+        }
+        finally
+        {
+            prevDecoderResults?.Dispose();
         }
 
         var outputIds = generated.Skip(prefixCount);
@@ -513,22 +557,60 @@ public sealed class OnnxTranslationService : ITranslationService
                 continue;
             }
 
+            const int hardMaxSegmentChars = 320;
             int start = 0;
             for (int i = 0; i < line.Length; i++)
             {
                 char c = line[i];
-                bool isBoundary = (c == '.' || c == '!' || c == '?' || c == '…' || c == ';') &&
-                                  (i + 1 >= line.Length || char.IsWhiteSpace(line[i + 1]));
-                if (!isBoundary)
-                    continue;
+                bool isCjkBoundary = c is '。' or '！' or '？' or '；' or '｡';
+                bool isAsciiBoundary = (c == '.' || c == '!' || c == '?' || c == '…' || c == ';') &&
+                                       (i + 1 >= line.Length || char.IsWhiteSpace(line[i + 1]));
+                bool isBoundary = isCjkBoundary || isAsciiBoundary;
 
-                int len = i - start + 1;
-                if (len >= 40 || i + 1 >= line.Length)
+                if (isBoundary)
                 {
-                    string chunk = line.Substring(start, len).Trim();
+                    if (isCjkBoundary)
+                    {
+                        while (i + 1 < line.Length && line[i + 1] is '」' or '』' or '”' or '）' or '】' or '》')
+                            i++;
+                    }
+
+                    int len = i - start + 1;
+                    if (len >= 40 || isCjkBoundary || i + 1 >= line.Length)
+                    {
+                        string chunk = line.Substring(start, len).Trim();
+                        if (!string.IsNullOrEmpty(chunk))
+                            result.Add(new TextSegment(chunk, IsLineBreak: false));
+                        start = i + 1;
+                    }
+                    continue;
+                }
+
+                if (i - start + 1 >= hardMaxSegmentChars)
+                {
+                    int cutEnd = i + 1;
+                    int minPreferred = start + hardMaxSegmentChars / 2;
+                    int softCut = -1;
+                    for (int k = i; k >= minPreferred; k--)
+                    {
+                        char kc = line[k];
+                        if (char.IsWhiteSpace(kc) || kc is ',' or '、' or '，')
+                        {
+                            softCut = k + 1;
+                            break;
+                        }
+                    }
+
+                    if (softCut > start)
+                        cutEnd = softCut;
+                    else if (cutEnd < line.Length && char.IsHighSurrogate(line[cutEnd - 1]))
+                        cutEnd--;
+
+                    string chunk = line.Substring(start, cutEnd - start).Trim();
                     if (!string.IsNullOrEmpty(chunk))
                         result.Add(new TextSegment(chunk, IsLineBreak: false));
-                    start = i + 1;
+                    start = cutEnd;
+                    i = cutEnd - 1;
                 }
             }
 
@@ -615,7 +697,7 @@ public sealed class OnnxTranslationService : ITranslationService
 
         public static LoadedTranslationModel Load(DiscoveredTranslationModel model)
         {
-            var sessionOptions = new SessionOptions
+            using var sessionOptions = new SessionOptions
             {
                 IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount / 2, 2, 6),
                 InterOpNumThreads = 1,

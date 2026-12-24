@@ -19,10 +19,12 @@ namespace LupasReader.Services;
 public sealed class PdfExportService
 {
     private readonly ImageProcessingService _imgProc;
+    private readonly LogService? _log;
 
-    public PdfExportService(ImageProcessingService imgProc)
+    public PdfExportService(ImageProcessingService imgProc, LogService? log = null)
     {
         _imgProc = imgProc;
+        _log = log;
     }
 
     public async Task ExportAsync(
@@ -37,6 +39,7 @@ public sealed class PdfExportService
             throw new InvalidOperationException("El cómic no tiene páginas.");
 
         bool useJpeg = options.Format.ToLowerInvariant() is "jpg" or "jpeg";
+        int threads = Math.Clamp(options.Threads, 1, Math.Max(1, Environment.ProcessorCount));
 
         // Índices de páginas en el orden natural del cómic, ignorando metadatos de macOS (__MACOSX / ._)
         var pageIndexes = new List<int>(source.Pages.Count);
@@ -70,83 +73,114 @@ public sealed class PdfExportService
         Array.Fill(offsets, -1L);
         var kids = new List<int>();
 
+        string tmpPath = options.OutputPath + $".tmp_{Guid.NewGuid():N}";
         int completed = 0;
+        var inFlight = new Queue<Task<(byte[] ImageBytes, string Filter, int Width, int Height)?>>(threads);
+        int nextToStart = 0;
+
+        Task<(byte[] ImageBytes, string Filter, int Width, int Height)?> StartPageTask(int slot)
+        {
+            int pageIdx = pageIndexes[slot];
+            return Task.Run(async () =>
+            {
+                byte[]? rawBytes = await source.GetPageBytesAsync(pageIdx, ct).ConfigureAwait(false);
+                if (!ComicSourceHelpers.IsValidImageBytes(rawBytes))
+                    return null;
+
+                try
+                {
+                    if (useJpeg)
+                    {
+                        byte[] converted = _imgProc.ProcessForExport(rawBytes!, options, pageIdx);
+                        if (converted.Length == 0) return null;
+                        var bounds = SKBitmap.DecodeBounds(converted);
+                        if (bounds.Width <= 0 || bounds.Height <= 0) return null;
+                        return ((byte[] ImageBytes, string Filter, int Width, int Height)?)(converted, "DCTDecode", bounds.Width, bounds.Height);
+                    }
+
+                    using var processedBmp = _imgProc.ProcessForExportBitmap(rawBytes!, options, pageIdx);
+                    return BuildImagePayloadFromBitmap(processedBmp);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _log?.Warn("PdfExport", $"Página #{pageIdx + 1} omitida al exportar PDF", ex);
+                    return null;
+                }
+            }, ct);
+        }
+
         try
         {
-            using var fs = new FileStream(options.OutputPath, FileMode.Create, FileAccess.Write, FileShare.None);
-
-            // Cabecera + comentario binario (recomendado por la especificación)
-            WriteAscii(fs, "%PDF-1.4\n");
-            fs.Write(new byte[] { 0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A });
-
-            for (int i = 0; i < total; i++)
+            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                ct.ThrowIfCancellationRequested();
+                // Cabecera + comentario binario (recomendado por la especificación)
+                WriteAscii(fs, "%PDF-1.4\n");
+                fs.Write(new byte[] { 0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A });
 
-                byte[]? rawBytes = await source.GetPageBytesAsync(pageIndexes[i], ct).ConfigureAwait(false);
-                (byte[] ImageBytes, string Filter, int Width, int Height)? payload = null;
-                if (ComicSourceHelpers.IsValidImageBytes(rawBytes))
+                while (nextToStart < total && inFlight.Count < threads)
+                    inFlight.Enqueue(StartPageTask(nextToStart++));
+
+                for (int i = 0; i < total; i++)
                 {
-                    byte[] converted;
-                    try
+                    ct.ThrowIfCancellationRequested();
+                    var payload = await inFlight.Dequeue().ConfigureAwait(false);
+
+                    if (nextToStart < total)
+                        inFlight.Enqueue(StartPageTask(nextToStart++));
+
+                    if (payload is not null)
                     {
-                        converted = _imgProc.ProcessForExport(rawBytes!, options, pageIndexes[i]);
-                    }
-                    catch
-                    {
-                        converted = [];
+                        int pageObj = 1 + i * 3;
+                        WriteObject(fs, offsets, pageObj,
+                            $"<< /Type /Page /Parent {pagesObj} 0 R /MediaBox [0 0 {payload.Value.Width} {payload.Value.Height}] " +
+                            $"/Resources << /XObject << /Im0 {pageObj + 2} 0 R >> >> /Contents {pageObj + 1} 0 R >>");
+
+                        byte[] content = Encoding.ASCII.GetBytes(
+                            $"q\n{payload.Value.Width} 0 0 {payload.Value.Height} 0 0 cm\n/Im0 Do\nQ\n");
+                        WriteStreamObject(fs, offsets, pageObj + 1, $"<< /Length {content.Length} >>", content);
+
+                        WriteStreamObject(fs, offsets, pageObj + 2,
+                            $"<< /Type /XObject /Subtype /Image /Width {payload.Value.Width} /Height {payload.Value.Height} " +
+                            $"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /{payload.Value.Filter} /Length {payload.Value.ImageBytes.Length} >>",
+                            payload.Value.ImageBytes);
+
+                        kids.Add(pageObj);
                     }
 
-                    if (converted.Length > 0)
-                        payload = BuildImagePayload(converted, useJpeg);
+                    completed++;
+                    progress?.Report((completed, total));
                 }
 
-                if (payload is not null)
-                {
-                    int pageObj = 1 + i * 3;
-                    WriteObject(fs, offsets, pageObj,
-                        $"<< /Type /Page /Parent {pagesObj} 0 R /MediaBox [0 0 {payload.Value.Width} {payload.Value.Height}] " +
-                        $"/Resources << /XObject << /Im0 {pageObj + 2} 0 R >> >> /Contents {pageObj + 1} 0 R >>");
+                if (kids.Count == 0)
+                    throw new InvalidOperationException("El cómic no tiene páginas de imagen válidas.");
 
-                    byte[] content = Encoding.ASCII.GetBytes(
-                        $"q\n{payload.Value.Width} 0 0 {payload.Value.Height} 0 0 cm\n/Im0 Do\nQ\n");
-                    WriteStreamObject(fs, offsets, pageObj + 1, $"<< /Length {content.Length} >>", content);
+                WriteObject(fs, offsets, pagesObj,
+                    $"<< /Type /Pages /Count {kids.Count} /Kids [{string.Join(" ", kids.Select(k => $"{k} 0 R"))}] >>");
+                WriteObject(fs, offsets, catalogObj, $"<< /Type /Catalog /Pages {pagesObj} 0 R >>");
 
-                    WriteStreamObject(fs, offsets, pageObj + 2,
-                        $"<< /Type /XObject /Subtype /Image /Width {payload.Value.Width} /Height {payload.Value.Height} " +
-                        $"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /{payload.Value.Filter} /Length {payload.Value.ImageBytes.Length} >>",
-                        payload.Value.ImageBytes);
+                var info = new StringBuilder("<<");
+                if (!string.IsNullOrWhiteSpace(title)) info.Append($" /Title {PdfHexString(title)}");
+                if (!string.IsNullOrWhiteSpace(author)) info.Append($" /Author {PdfHexString(author)}");
+                if (!string.IsNullOrWhiteSpace(meta?.Summary)) info.Append($" /Subject {PdfHexString(meta!.Summary!)}");
+                info.Append(" /Producer (LupasReader) >>");
+                WriteObject(fs, offsets, infoObj, info.ToString());
 
-                    kids.Add(pageObj);
-                }
-
-                completed++;
-                progress?.Report((completed, total));
+                WriteXrefAndTrailer(fs, offsets, infoObj, catalogObj, infoObj, title, options.OutputPath);
             }
 
-            if (kids.Count == 0)
-                throw new InvalidOperationException("El cómic no tiene páginas de imagen válidas.");
-
-            WriteObject(fs, offsets, pagesObj,
-                $"<< /Type /Pages /Count {kids.Count} /Kids [{string.Join(" ", kids.Select(k => $"{k} 0 R"))}] >>");
-            WriteObject(fs, offsets, catalogObj, $"<< /Type /Catalog /Pages {pagesObj} 0 R >>");
-
-            var info = new StringBuilder("<<");
-            if (!string.IsNullOrWhiteSpace(title)) info.Append($" /Title {PdfHexString(title)}");
-            if (!string.IsNullOrWhiteSpace(author)) info.Append($" /Author {PdfHexString(author)}");
-            if (!string.IsNullOrWhiteSpace(meta?.Summary)) info.Append($" /Subject {PdfHexString(meta!.Summary!)}");
-            info.Append(" /Producer (LupasReader) >>");
-            WriteObject(fs, offsets, infoObj, info.ToString());
-
-            WriteXrefAndTrailer(fs, offsets, infoObj, catalogObj, infoObj, title, options.OutputPath);
+            File.Move(tmpPath, options.OutputPath, overwrite: true);
         }
         catch
         {
-            // Eliminar archivo parcial si falla o se cancela
+            // Eliminar únicamente el archivo temporal; preservar cualquier destino previo.
             try
             {
-                if (File.Exists(options.OutputPath))
-                    File.Delete(options.OutputPath);
+                if (File.Exists(tmpPath))
+                    File.Delete(tmpPath);
             }
             catch { }
             throw;
@@ -154,21 +188,11 @@ public sealed class PdfExportService
     }
 
     /// <summary>
-    /// Construye el payload del XObject de imagen: el JPG se incrusta tal cual
-    /// (DCTDecode) y el resto se decodifica a RGB sin pérdida y se comprime con
-    /// zlib (FlateDecode).
+    /// Convierte un SKBitmap ya procesado a RGB sin pérdida comprimido con zlib (FlateDecode).
     /// </summary>
-    private static (byte[] ImageBytes, string Filter, int Width, int Height)? BuildImagePayload(byte[] converted, bool useJpeg)
+    private static (byte[] ImageBytes, string Filter, int Width, int Height)? BuildImagePayloadFromBitmap(SKBitmap bmp)
     {
-        if (useJpeg)
-        {
-            var bounds = SKBitmap.DecodeBounds(converted);
-            if (bounds.Width <= 0 || bounds.Height <= 0) return null;
-            return (converted, "DCTDecode", bounds.Width, bounds.Height);
-        }
-
-        using var bmp = SKBitmap.Decode(converted);
-        if (bmp is null || bmp.Width <= 0 || bmp.Height <= 0) return null;
+        if (bmp.Width <= 0 || bmp.Height <= 0) return null;
 
         int w = bmp.Width, h = bmp.Height;
         long size = (long)w * h * 3;
@@ -176,13 +200,16 @@ public sealed class PdfExportService
 
         // Composición sobre blanco en BGRA (las transparencias se vuelven opacas)
         using var bgra = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
+        long srcByteCount = (long)bgra.RowBytes * h;
+        if (srcByteCount <= 0 || srcByteCount > int.MaxValue) return null;
+
         using (var canvas = new SKCanvas(bgra))
         {
             canvas.Clear(SKColors.White);
             canvas.DrawBitmap(bmp, 0, 0);
         }
 
-        byte[] src = new byte[(long)bgra.RowBytes * h];
+        byte[] src = new byte[srcByteCount];
         Marshal.Copy(bgra.GetPixels(), src, 0, src.Length);
 
         // Conversión manual BGRA (32 bpp) → RGB (24 bpp), des-premultiplicando si hace falta

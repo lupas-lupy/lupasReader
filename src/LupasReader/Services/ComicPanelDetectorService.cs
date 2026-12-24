@@ -15,6 +15,11 @@ public sealed class ComicPanelDetectorService
         if (bitmap.Width < 120 || bitmap.Height < 120)
             return [fullPage];
 
+        // Tiras Webtoon muy altas: escalar por ancho y detectar franjas horizontales
+        // separadas por calles continuas para no aplastar el contenido en AnalysisMaxDim.
+        if (bitmap.Height > bitmap.Width * 2.5)
+            return DetectPanelsForTallStrip(bitmap);
+
         // 1. Preprocesado con SkiaSharp: reescalado + escala de grises + suavizado gaussiano ligero
         double scale = Math.Min(1.0, (double)AnalysisMaxDim / Math.Max(bitmap.Width, bitmap.Height));
         int aw = Math.Max(1, (int)Math.Round(bitmap.Width * scale));
@@ -108,6 +113,116 @@ public sealed class ComicPanelDetectorService
         return SortReadingOrder(scaledPanels, mangaMode);
     }
 
+    private static IReadOnlyList<SKRectI> DetectPanelsForTallStrip(SKBitmap bitmap)
+    {
+        var fullPage = new SKRectI(0, 0, bitmap.Width, bitmap.Height);
+        double scale = Math.Min(1.0, 400.0 / bitmap.Width);
+        int aw = Math.Max(1, (int)Math.Round(bitmap.Width * scale));
+        int ah = Math.Max(1, (int)Math.Round(bitmap.Height * scale));
+        if (ah > 24000)
+        {
+            scale *= 24000.0 / ah;
+            aw = Math.Max(1, (int)Math.Round(bitmap.Width * scale));
+            ah = Math.Max(1, (int)Math.Round(bitmap.Height * scale));
+        }
+
+        byte[] gray = RenderGrayscale(bitmap, aw, ah);
+        bool darkGutter = DetectGutterPolarity(gray, aw, ah, out int medianBorderLum);
+        const int bgTolerance = 18;
+
+        bool[] rowHasContent = new bool[ah];
+        int minContentPerRow = Math.Max(2, (int)(aw * 0.015));
+        for (int y = 0; y < ah; y++)
+        {
+            int rowOff = y * aw;
+            int content = 0;
+            for (int x = 0; x < aw; x++)
+            {
+                int lum = gray[rowOff + x];
+                bool isInk = darkGutter
+                    ? lum > medianBorderLum + bgTolerance
+                    : lum < medianBorderLum - bgTolerance;
+                if (isInk && ++content >= minContentPerRow)
+                {
+                    rowHasContent[y] = true;
+                    break;
+                }
+            }
+        }
+
+        int minGutterRows = Math.Max(4, aw / 40);
+        int minPanelH = Math.Max(20, (int)(aw * 0.12));
+        int minPanelW = Math.Max(20, (int)(aw * 0.10));
+        var bands = new List<SKRectI>();
+
+        int yIdx = 0;
+        while (yIdx < ah)
+        {
+            while (yIdx < ah && !rowHasContent[yIdx]) yIdx++;
+            if (yIdx >= ah) break;
+            int startY = yIdx;
+            int gutterRun = 0;
+            int endY = yIdx;
+            while (yIdx < ah)
+            {
+                if (rowHasContent[yIdx])
+                {
+                    endY = yIdx;
+                    gutterRun = 0;
+                }
+                else if (++gutterRun >= minGutterRows)
+                {
+                    break;
+                }
+                yIdx++;
+            }
+
+            if (endY - startY + 1 < minPanelH) continue;
+
+            // Trim left/right gutter columns inside this vertical band
+            int minX = aw, maxX = -1;
+            int minContentPerCol = Math.Max(2, (int)((endY - startY + 1) * 0.015));
+            for (int x = 0; x < aw; x++)
+            {
+                int content = 0;
+                for (int y = startY; y <= endY; y++)
+                {
+                    int lum = gray[y * aw + x];
+                    bool isInk = darkGutter
+                        ? lum > medianBorderLum + bgTolerance
+                        : lum < medianBorderLum - bgTolerance;
+                    if (isInk && ++content >= minContentPerCol)
+                    {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        break;
+                    }
+                }
+            }
+
+            if (maxX >= minX && maxX - minX + 1 >= minPanelW)
+                bands.Add(new SKRectI(minX, startY, maxX + 1, endY + 1));
+        }
+
+        if (bands.Count < 2)
+            return [fullPage];
+
+        int padX = Math.Max(3, (int)Math.Round(4.0 / scale));
+        int padY = Math.Max(3, (int)Math.Round(4.0 / scale));
+        var scaled = new List<SKRectI>(bands.Count);
+        foreach (var r in bands)
+        {
+            int l = Math.Max(0, (int)Math.Floor(r.Left / scale) - padX);
+            int t = Math.Max(0, (int)Math.Floor(r.Top / scale) - padY);
+            int ri = Math.Min(bitmap.Width, (int)Math.Ceiling(r.Right / scale) + padX);
+            int b = Math.Min(bitmap.Height, (int)Math.Ceiling(r.Bottom / scale) + padY);
+            if (ri - l > 20 && b - t > 20)
+                scaled.Add(new SKRectI(l, t, ri, b));
+        }
+
+        return scaled.Count >= 2 ? scaled : [fullPage];
+    }
+
     private static unsafe byte[] RenderGrayscale(SKBitmap bitmap, int w, int h)
     {
         using var surface = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
@@ -127,7 +242,11 @@ public sealed class ComicPanelDetectorService
         }
 
         var gray = new byte[w * h];
-        byte* ptr = (byte*)surface.GetPixels().ToPointer();
+        IntPtr pixels = surface.GetPixels();
+        if (pixels == IntPtr.Zero)
+            return gray;
+
+        byte* ptr = (byte*)pixels.ToPointer();
         int rowBytes = surface.RowBytes;
         for (int y = 0; y < h; y++)
         {

@@ -21,6 +21,7 @@ public sealed class PageCacheManager : IDisposable
     private readonly object _precacheLock = new();
 
     private CancellationTokenSource? _precacheCts;
+    private int _processedGeneration;
     private int _disposed;
     private int _activeLoaders;
     private int _gateDisposed;
@@ -135,6 +136,7 @@ public sealed class PageCacheManager : IDisposable
                 var rawSk = rawBmp.Bitmap;
                 if (rawSk is null || IsDisposed || ct.IsCancellationRequested) return null;
 
+                int procGen = Volatile.Read(ref _processedGeneration);
                 SKBitmap current = rawSk;
                 SKBitmap? step1 = null;
                 try
@@ -165,6 +167,11 @@ public sealed class PageCacheManager : IDisposable
                     return null;
                 }
 
+                // If InvalidateProcessedCache() ran while we were processing, return the
+                // bitmap to the caller without poisoning _processedBitmaps.
+                if (procGen != Volatile.Read(ref _processedGeneration))
+                    return new SharedBitmap(current, initialRefCount: 1);
+
                 procBmp = new SharedBitmap(current, initialRefCount: 2);
                 if (!_processedBitmaps.TryAdd(index, procBmp))
                 {
@@ -175,12 +182,11 @@ public sealed class PageCacheManager : IDisposable
                     return null;
                 }
 
-                if (IsDisposed)
+                if (IsDisposed || procGen != Volatile.Read(ref _processedGeneration))
                 {
                     if (_processedBitmaps.TryRemove(new KeyValuePair<int, SharedBitmap>(index, procBmp)))
                         procBmp.Release();
-                    procBmp.Release();
-                    return null;
+                    return procBmp;
                 }
 
                 return procBmp;
@@ -220,6 +226,7 @@ public sealed class PageCacheManager : IDisposable
 
     public void InvalidateProcessedCache()
     {
+        Interlocked.Increment(ref _processedGeneration);
         foreach (var kv in _processedBitmaps)
         {
             if (_processedBitmaps.TryRemove(kv.Key, out var bmp))

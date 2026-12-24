@@ -11,7 +11,7 @@ public sealed class EpubComicSource : IComicSource
 {
     private readonly EpubBook _book;
     private readonly IReadOnlyList<string> _entries;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public string FilePath => _book.FilePath;
     public IReadOnlyList<ComicPage> Pages { get; }
@@ -45,8 +45,13 @@ public sealed class EpubComicSource : IComicSource
         if (_disposed || index < 0 || index >= _entries.Count)
             return Task.FromResult<byte[]?>(null);
 
-        ct.ThrowIfCancellationRequested();
-        return Task.FromResult(_book.ReadResourceBytes(_entries[index]));
+        string entryKey = _entries[index];
+        return Task.Run(() =>
+        {
+            if (_disposed || ct.IsCancellationRequested)
+                return null;
+            return _book.ReadResourceBytes(entryKey);
+        }, ct);
     }
 
     public async Task<SKBitmap?> DecodePageAsync(int index, CancellationToken ct = default)

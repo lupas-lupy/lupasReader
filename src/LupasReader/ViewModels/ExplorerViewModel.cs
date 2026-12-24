@@ -54,6 +54,7 @@ public sealed partial class ExplorerFolderItemViewModel : ObservableObject
     public ObservableCollection<Bitmap> PreviewCovers { get; } = [];
     public bool HasPreviewCovers => PreviewCovers.Count > 0;
     internal bool PreviewQueuedOrLoaded;
+    internal bool PreviewLoadedOrAttempted;
 
     public ExplorerFolderItemViewModel(string fullPath, string name, DateTime modifiedUtc, bool isBookmarked, bool isParentEntry = false)
     {
@@ -208,7 +209,12 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     private List<ExplorerFileItemViewModel> _allFilesInDir = [];
     private CancellationTokenSource? _coverCts;
+    private CancellationTokenSource? _incrementalCoverCts;
+    private readonly SemaphoreSlim _incrementalCoverSemaphore = new(Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
     private CancellationTokenSource? _folderPreviewCts;
+    private int _drivesRefreshGen;
+    private int _quickAccessRefreshGen;
+    private volatile bool _disposed;
     // Generaciones de carga: descartan resultados de cargas de directorio
     // obsoletas (navegaciones o recargas del watcher más recientes).
     private int _folderLoadGen;
@@ -223,6 +229,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     private FileSystemWatcher? _watcher;
     private DispatcherTimer? _watcherDebounce;
     private readonly ConcurrentQueue<FsWatchChange> _pendingFsChanges = new();
+    private readonly ConcurrentDictionary<string, byte> _pendingChangedPaths = new(StringComparer.OrdinalIgnoreCase);
     private volatile bool _watcherNeedsFullReload;
     private DispatcherTimer? _searchDebounce;
     internal int SearchDebounceMs { get; set; } = 180;
@@ -304,10 +311,11 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     private ExplorerFolderItemViewModel? _pendingCollectionFolder;
     private List<ExplorerFileItemViewModel>? _pendingCollectionFiles;
 
-    // Diálogo de colección duplicada al añadir una carpeta
+    // Diálogo de colección duplicada al añadir una carpeta o archivos
     [ObservableProperty] private bool _isCollectionExistsDialogOpen;
     [ObservableProperty] private string _collectionExistsPromptText = "";
     private ExplorerFolderItemViewModel? _pendingExistingCollectionFolder;
+    private List<ExplorerFileItemViewModel>? _pendingExistingCollectionFiles;
     private long? _pendingExistingCollectionId;
 
     private string _typeAheadBuffer = "";
@@ -385,11 +393,11 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         LoadDriveLastPaths();
         RefreshDrives();
         RefreshBookmarks();
-        RefreshQuickAccess();
+        _ = RefreshQuickAccessAsync();
 
         _onLocChanged = (_, _) =>
         {
-            RefreshQuickAccess();
+            _ = RefreshQuickAccessAsync();
             UpdateStatusText();
         };
         _loc.PropertyChanged += _onLocChanged;
@@ -453,22 +461,57 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     public void RefreshDrives()
     {
+        var list = EnumerateReadyDrives();
+        ApplyDrivesList(list);
+    }
+
+    public Task RefreshDrivesAsync()
+    {
+        int gen = Interlocked.Increment(ref _drivesRefreshGen);
+        return Task.Run(() =>
+        {
+            if (_disposed) return;
+            var list = EnumerateReadyDrives();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed || gen != Volatile.Read(ref _drivesRefreshGen)) return;
+                ApplyDrivesList(list);
+            });
+        });
+    }
+
+    private List<string> EnumerateReadyDrives()
+    {
+        var list = new List<string>();
+        foreach (var d in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (d.IsReady)
+                    list.Add(d.Name);
+            }
+            catch (Exception ex)
+            {
+                _log?.Warn("Explorer", $"No se pudo consultar la unidad '{d.Name}'", ex);
+            }
+        }
+        return list;
+    }
+
+    private void ApplyDrivesList(List<string> list)
+    {
         _suppressDriveChange = true;
         try
         {
             Drives.Clear();
-            foreach (var d in DriveInfo.GetDrives())
-            {
-                try
-                {
-                    if (d.IsReady)
-                        Drives.Add(d.Name);
-                }
-                catch { }
-            }
+            foreach (var name in list)
+                Drives.Add(name);
+
             if (!string.IsNullOrEmpty(CurrentPath))
             {
                 string? root = Path.GetPathRoot(CurrentPath);
+                if (!string.IsNullOrEmpty(root) && !Drives.Any(x => string.Equals(x, root, StringComparison.OrdinalIgnoreCase)))
+                    Drives.Add(root);
                 SelectedDrive = Drives.FirstOrDefault(x => string.Equals(x, root, StringComparison.OrdinalIgnoreCase));
             }
         }
@@ -480,32 +523,85 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     public void RefreshQuickAccess()
     {
-        QuickAccess.Clear();
-        AddQuickFolder(_loc["explorer.desktop"], "🖥", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
-        AddQuickFolder(_loc["explorer.documents"], "📄", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+        var items = ComputeQuickAccessItems();
+        ApplyQuickAccessItems(items);
+    }
+
+    public Task RefreshQuickAccessAsync()
+    {
+        int gen = Interlocked.Increment(ref _quickAccessRefreshGen);
+        string desktopLabel = _loc["explorer.desktop"];
+        string documentsLabel = _loc["explorer.documents"];
+        string downloadsLabel = _loc["explorer.downloads"];
+        return Task.Run(() =>
+        {
+            if (_disposed) return;
+            var items = ComputeQuickAccessItems(desktopLabel, documentsLabel, downloadsLabel);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed || gen != Volatile.Read(ref _quickAccessRefreshGen)) return;
+                ApplyQuickAccessItems(items);
+            });
+        });
+    }
+
+    private List<ExplorerQuickAccessItem> ComputeQuickAccessItems(
+        string? desktopLabel = null,
+        string? documentsLabel = null,
+        string? downloadsLabel = null)
+    {
+        var items = new List<ExplorerQuickAccessItem>();
+        void TryAdd(string label, string icon, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            try
+            {
+                if (!Directory.Exists(path)) return;
+            }
+            catch (Exception ex)
+            {
+                _log?.Warn("Explorer", $"No se pudo comprobar acceso rápido '{path}'", ex);
+                return;
+            }
+            if (items.Any(q => string.Equals(q.FolderPath, path, StringComparison.OrdinalIgnoreCase))) return;
+            items.Add(new ExplorerQuickAccessItem(label, icon, path));
+        }
+
+        TryAdd(desktopLabel ?? _loc["explorer.desktop"], "🖥", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+        TryAdd(documentsLabel ?? _loc["explorer.documents"], "📄", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
         string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
-        AddQuickFolder(_loc["explorer.downloads"], "⬇", downloads);
+        TryAdd(downloadsLabel ?? _loc["explorer.downloads"], "⬇", downloads);
 
         var (entries, _) = GetLibrarySnapshot();
         var libFolders = entries
             .Select(e => Path.GetDirectoryName(e.FilePath))
-            .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Take(3);
+            .Where(d => !string.IsNullOrWhiteSpace(d))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        int addedLib = 0;
         foreach (var folder in libFolders)
         {
             if (folder is null) continue;
+            bool exists;
+            try { exists = Directory.Exists(folder); }
+            catch (Exception ex)
+            {
+                _log?.Warn("Explorer", $"No se pudo comprobar carpeta de biblioteca '{folder}'", ex);
+                continue;
+            }
+            if (!exists) continue;
             string label = Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             if (string.IsNullOrWhiteSpace(label)) label = folder;
-            AddQuickFolder(label, "📚", folder);
+            TryAdd(label, "📚", folder);
+            if (++addedLib >= 3) break;
         }
+        return items;
     }
 
-    private void AddQuickFolder(string label, string icon, string path)
+    private void ApplyQuickAccessItems(List<ExplorerQuickAccessItem> items)
     {
-        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path)) return;
-        if (QuickAccess.Any(q => string.Equals(q.FolderPath, path, StringComparison.OrdinalIgnoreCase))) return;
-        QuickAccess.Add(new ExplorerQuickAccessItem(label, icon, path));
+        QuickAccess.Clear();
+        foreach (var item in items)
+            QuickAccess.Add(item);
     }
 
     public void RefreshBookmarks()
@@ -522,23 +618,50 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     private void UpdateCurrentBookmarkFlag()
     {
-        IsCurrentFolderBookmarked = !string.IsNullOrEmpty(CurrentPath) && _explorerRepo.IsBookmarked(CurrentPath);
         var bookmarkedSet = Bookmarks.Select(b => b.FolderPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        IsCurrentFolderBookmarked = !string.IsNullOrEmpty(CurrentPath) &&
+                                    bookmarkedSet.Contains(NormalizeDirPath(CurrentPath));
         foreach (var f in Folders)
             f.IsBookmarked = !f.IsParentEntry && bookmarkedSet.Contains(f.FullPath);
     }
 
-    partial void OnSelectedDriveChanged(string? value)
+    public void SwitchDrive(string? drive)
     {
-        if (_suppressDriveChange || string.IsNullOrWhiteSpace(value)) return;
-        string target = value;
+        if (string.IsNullOrWhiteSpace(drive)) return;
+
+        if (!string.IsNullOrEmpty(CurrentPath) &&
+            string.Equals(Path.GetPathRoot(CurrentPath), drive, StringComparison.OrdinalIgnoreCase))
+        {
+            string? matching = Drives.FirstOrDefault(d => string.Equals(d, drive, StringComparison.OrdinalIgnoreCase)) ?? drive;
+            if (!string.Equals(SelectedDrive, matching, StringComparison.OrdinalIgnoreCase))
+            {
+                _suppressDriveChange = true;
+                try
+                {
+                    SelectedDrive = matching;
+                }
+                finally
+                {
+                    _suppressDriveChange = false;
+                }
+            }
+            return;
+        }
+
+        string target = drive;
         if (_settings.ExplorerRememberDriveFolder &&
-            _driveLastPaths.TryGetValue(value, out var remembered) &&
+            _driveLastPaths.TryGetValue(drive, out var remembered) &&
             Directory.Exists(remembered))
         {
             target = remembered;
         }
         NavigateTo(target);
+    }
+
+    partial void OnSelectedDriveChanged(string? value)
+    {
+        if (_suppressDriveChange || string.IsNullOrWhiteSpace(value)) return;
+        SwitchDrive(value);
     }
 
     partial void OnFilterIndexChanged(int value)
@@ -550,7 +673,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         {
             ReloadCurrentDirectoryFilesOnly();
             if (ShowFoldersInGrid && HasFilteredFolders)
-                StartFolderPreviewsLoading();
+                StartFolderPreviewsLoading(forceReload: true);
         }
     }
 
@@ -830,8 +953,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     AlertRequested?.Invoke(_loc.Translate("explorer.dirNotFound", ("path", path)));
                 return false;
             }
-            // Comprobar permisos enumerando entradas iniciales
-            _ = Directory.EnumerateFileSystemEntries(fullPath).Any();
         }
         catch (Exception ex)
         {
@@ -873,13 +994,23 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         if (!string.IsNullOrEmpty(root))
         {
             _driveLastPaths[root] = fullPath;
-            SaveDriveLastPaths();
+            string driveJson = JsonSerializer.Serialize(_driveLastPaths);
+            _settings.ExplorerDrivePathsJson = driveJson;
+            _ = Task.Run(() =>
+            {
+                if (_disposed) return;
+                try { _settingsRepo.Set(nameof(AppSettings.ExplorerDrivePathsJson), driveJson); }
+                catch (Exception ex) { _log?.Warn("Explorer", "No se pudo guardar las últimas rutas por unidad", ex); }
+            });
 
             _suppressDriveChange = true;
             try
             {
                 if (!Drives.Any(d => string.Equals(d, root, StringComparison.OrdinalIgnoreCase)))
-                    RefreshDrives();
+                {
+                    Drives.Add(root);
+                    _ = RefreshDrivesAsync();
+                }
                 SelectedDrive = Drives.FirstOrDefault(d => string.Equals(d, root, StringComparison.OrdinalIgnoreCase));
             }
             finally
@@ -889,10 +1020,15 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         }
 
         _settings.ExplorerLastFolder = fullPath;
-        _settingsRepo.Set(nameof(AppSettings.ExplorerLastFolder), fullPath);
+        _ = Task.Run(() =>
+        {
+            if (_disposed) return;
+            try { _settingsRepo.Set(nameof(AppSettings.ExplorerLastFolder), fullPath); }
+            catch (Exception ex) { _log?.Warn("Explorer", "No se pudo guardar ExplorerLastFolder", ex); }
+        });
 
         BuildBreadcrumbs(fullPath);
-        LoadDirectoryContents(fullPath);
+        LoadDirectoryContents(fullPath, showAlerts);
         SetupWatcher(fullPath);
         UpdateNavCanExecute();
         UpdateCurrentBookmarkFlag();
@@ -906,7 +1042,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         LoadDirectoryFiles(CurrentPath);
     }
 
-    private void LoadDirectoryContents(string fullPath)
+    private void LoadDirectoryContents(string fullPath, bool showAlerts = false)
     {
         var oldFolders = Folders.ToList();
         var oldFolderBitmaps = new List<Bitmap>();
@@ -947,6 +1083,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         _ = Task.Run(() =>
         {
             var folderItems = new List<ExplorerFolderItemViewModel>();
+            string? accessError = null;
             try
             {
                 foreach (var d in new DirectoryInfo(fullPath)
@@ -961,18 +1098,23 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                         bookmarkedSet.Contains(d.FullName)));
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _log?.Warn("Explorer", $"No se pudieron enumerar subcarpetas en '{fullPath}'", ex);
+                if (ex is UnauthorizedAccessException or IOException)
+                    accessError = ex.Message;
+            }
 
             Dispatcher.UIThread.Post(() =>
             {
-                if (folderGen != _folderLoadGen) return; // hay una navegación más reciente
+                if (_disposed || folderGen != _folderLoadGen) return; // hay una navegación más reciente
+                if (showAlerts && accessError is not null)
+                    AlertRequested?.Invoke(_loc.Translate("explorer.dirAccessError", ("msg", accessError)));
+
                 foreach (var f in folderItems)
                     Folders.Add(f);
 
                 HasFolders = Folders.Count > 0;
-                // Sin supresión: la publicación de carpetas puede llegar después
-                // de la de archivos (cargas concurrentes), y RebuildDisplayItems
-                // es idempotente; así el estado final es correcto en cualquier orden.
                 ApplyFolderFilter();
             });
         });
@@ -1066,11 +1208,14 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                         pct));
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _log?.Warn("Explorer", $"No se pudieron enumerar archivos en '{fullPath}'", ex);
+            }
 
             Dispatcher.UIThread.Post(() =>
             {
-                if (fileGen != _fileLoadGen) return; // hay una carga de archivos más reciente
+                if (_disposed || fileGen != _fileLoadGen) return; // hay una carga de archivos más reciente
                 foreach (var item in items)
                     _allFilesInDir.Add(item);
 
@@ -1147,167 +1292,181 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         IsLoadingCovers = true;
         CoverProgressText = CoverCaption(0, total);
 
+        // Do NOT pass ct to the outer Task.Run so finally { cts.Dispose(); } always runs
+        // strictly after all worker tasks have stopped using ct (EXPL-07).
         _ = Task.Run(async () =>
         {
-            // 1. Carga rápida desde SQLite para todos los archivos con caché válida
-            var pending = new List<ExplorerFileItemViewModel>();
-            foreach (var item in items)
+            try
             {
                 if (ct.IsCancellationRequested) return;
-                byte[]? cached = null;
-                try
-                {
-                    cached = _explorerRepo.GetCover(item.FilePath, item.FileSize, item.ModifiedTicks);
-                }
-                catch { }
 
-                if (cached is { Length: > 0 })
+                // 1. Carga rápida desde SQLite para todos los archivos con caché válida
+                var pending = new List<ExplorerFileItemViewModel>();
+                foreach (var item in items)
                 {
-                    var bmp = DecodeUiBitmap(cached);
-                    item.CoverQueuedOrLoaded = true;
-                    item.CoverLoadedOrAttempted = true;
-                    int currentDone = Interlocked.Increment(ref done);
+                    if (ct.IsCancellationRequested) return;
+                    byte[]? cached = null;
+                    try
+                    {
+                        cached = _explorerRepo.GetCover(item.FilePath, item.FileSize, item.ModifiedTicks);
+                    }
+                    catch (Exception ex)
+                    {
+                        _log?.Warn("ExplorerCover", $"Error al leer caché de portada '{item.FilePath}'", ex);
+                    }
+
+                    if (cached is { Length: > 0 })
+                    {
+                        var bmp = DecodeUiBitmap(cached);
+                        item.CoverQueuedOrLoaded = true;
+                        item.CoverLoadedOrAttempted = true;
+                        int currentDone = Interlocked.Increment(ref done);
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (ct.IsCancellationRequested || _disposed)
+                            {
+                                bmp?.Dispose();
+                                item.CoverLoadedOrAttempted = false;
+                                item.CoverQueuedOrLoaded = false;
+                                return;
+                            }
+                            if (bmp is not null) item.CoverImage = bmp;
+                            CoverProgressText = CoverCaption(currentDone, total);
+                        });
+                    }
+                    else
+                    {
+                        pending.Add(item);
+                    }
+                }
+
+                if (pending.Count == 0 || ct.IsCancellationRequested)
+                {
                     Dispatcher.UIThread.Post(() =>
                     {
-                        if (ct.IsCancellationRequested)
+                        if (!ct.IsCancellationRequested && !_disposed)
+                        {
+                            IsLoadingCovers = false;
+                            CoverProgressText = "";
+                        }
+                    });
+                    return;
+                }
+
+                // 2. Extracción paralela controlada priorizando elementos visibles
+                int workers = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
+                var remainingSet = new ConcurrentDictionary<string, ExplorerFileItemViewModel>(StringComparer.OrdinalIgnoreCase);
+                foreach (var p in pending) remainingSet[p.FilePath] = p;
+                var fallbackQueue = new ConcurrentQueue<ExplorerFileItemViewModel>(pending);
+
+                var tasks = Enumerable.Range(0, workers).Select(_ => Task.Run(async () =>
+                {
+                    while (!ct.IsCancellationRequested)
+                    {
+                        ExplorerFileItemViewModel? next = null;
+                        while (_priorityQueue.TryDequeue(out var prio))
+                        {
+                            if (remainingSet.TryRemove(prio.FilePath, out next))
+                                break;
+                            next = null;
+                        }
+                        if (next is null)
+                        {
+                            while (fallbackQueue.TryDequeue(out var fb))
+                            {
+                                if (remainingSet.TryRemove(fb.FilePath, out next))
+                                    break;
+                                next = null;
+                            }
+                        }
+                        if (next is null) break;
+
+                        next.CoverQueuedOrLoaded = true;
+                        Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested && !_disposed) next.IsLoadingCover = true; });
+
+                        Bitmap? bmp = null;
+                        bool cancelled = false;
+                        try
+                        {
+                            byte[]? jpg = await _coverService.ExtractCoverJpegAsync(next.FilePath, ct).ConfigureAwait(false);
+                            if (ct.IsCancellationRequested)
+                            {
+                                cancelled = true;
+                            }
+                            else if (jpg is { Length: > 0 })
+                            {
+                                _explorerRepo.UpsertCover(next.FilePath, next.FolderPath, next.FileSize, next.ModifiedTicks, jpg);
+                                bmp = DecodeUiBitmap(jpg);
+                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            cancelled = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            _log?.Warn("ExplorerCover", $"No se pudo procesar la portada de '{next.FilePath}'", ex);
+                        }
+
+                        if (cancelled || ct.IsCancellationRequested)
                         {
                             bmp?.Dispose();
-                            item.CoverLoadedOrAttempted = false;
-                            item.CoverQueuedOrLoaded = false;
-                            return;
+                            next.CoverQueuedOrLoaded = false;
+                            next.CoverLoadedOrAttempted = false;
+                            var cancelledTarget = next;
+                            Dispatcher.UIThread.Post(() => cancelledTarget.IsLoadingCover = false);
+                            break;
                         }
-                        if (bmp is not null) item.CoverImage = bmp;
-                        CoverProgressText = CoverCaption(currentDone, total);
-                    });
-                }
-                else
-                {
-                    pending.Add(item);
-                }
-            }
 
-            if (pending.Count == 0 || ct.IsCancellationRequested)
+                        next.CoverLoadedOrAttempted = true;
+                        int currentDone = Interlocked.Increment(ref done);
+                        var target = next;
+                        var finalBmp = bmp;
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (ct.IsCancellationRequested || _disposed)
+                            {
+                                finalBmp?.Dispose();
+                                target.IsLoadingCover = false;
+                                target.CoverLoadedOrAttempted = false;
+                                target.CoverQueuedOrLoaded = false;
+                                return;
+                            }
+                            target.IsLoadingCover = false;
+                            if (finalBmp is not null) target.CoverImage = finalBmp;
+                            CoverProgressText = CoverCaption(currentDone, total);
+                        });
+                    }
+                }, ct)).ToArray();
+
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            finally
             {
                 Dispatcher.UIThread.Post(() =>
                 {
-                    if (!ct.IsCancellationRequested)
+                    if (!ct.IsCancellationRequested && !_disposed)
                     {
                         IsLoadingCovers = false;
                         CoverProgressText = "";
                     }
                 });
-                return;
+                cts.Dispose();
             }
-
-            // 2. Extracción paralela controlada priorizando elementos visibles
-            int workers = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
-            var remainingSet = new ConcurrentDictionary<string, ExplorerFileItemViewModel>(StringComparer.OrdinalIgnoreCase);
-            foreach (var p in pending) remainingSet[p.FilePath] = p;
-            var fallbackQueue = new ConcurrentQueue<ExplorerFileItemViewModel>(pending);
-
-            var tasks = Enumerable.Range(0, workers).Select(_ => Task.Run(async () =>
-            {
-                while (!ct.IsCancellationRequested)
-                {
-                    ExplorerFileItemViewModel? next = null;
-                    while (_priorityQueue.TryDequeue(out var prio))
-                    {
-                        if (remainingSet.TryRemove(prio.FilePath, out next))
-                            break;
-                        next = null;
-                    }
-                    if (next is null)
-                    {
-                        while (fallbackQueue.TryDequeue(out var fb))
-                        {
-                            if (remainingSet.TryRemove(fb.FilePath, out next))
-                                break;
-                            next = null;
-                        }
-                    }
-                    if (next is null) break;
-
-                    next.CoverQueuedOrLoaded = true;
-                    Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested) next.IsLoadingCover = true; });
-
-                    Bitmap? bmp = null;
-                    bool cancelled = false;
-                    try
-                    {
-                        byte[]? jpg = await _coverService.ExtractCoverJpegAsync(next.FilePath, ct).ConfigureAwait(false);
-                        if (ct.IsCancellationRequested)
-                        {
-                            cancelled = true;
-                        }
-                        else if (jpg is { Length: > 0 })
-                        {
-                            _explorerRepo.UpsertCover(next.FilePath, next.FolderPath, next.FileSize, next.ModifiedTicks, jpg);
-                            bmp = DecodeUiBitmap(jpg);
-                        }
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        cancelled = true;
-                    }
-                    catch (Exception ex)
-                    {
-                        _log?.Warn("ExplorerCover", $"No se pudo procesar la portada de '{next.FilePath}'", ex);
-                    }
-
-                    if (cancelled || ct.IsCancellationRequested)
-                    {
-                        bmp?.Dispose();
-                        next.CoverQueuedOrLoaded = false;
-                        next.CoverLoadedOrAttempted = false;
-                        var cancelledTarget = next;
-                        Dispatcher.UIThread.Post(() => cancelledTarget.IsLoadingCover = false);
-                        break;
-                    }
-
-                    next.CoverLoadedOrAttempted = true;
-                    int currentDone = Interlocked.Increment(ref done);
-                    var target = next;
-                    var finalBmp = bmp;
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        if (ct.IsCancellationRequested)
-                        {
-                            finalBmp?.Dispose();
-                            target.IsLoadingCover = false;
-                            target.CoverLoadedOrAttempted = false;
-                            target.CoverQueuedOrLoaded = false;
-                            return;
-                        }
-                        target.IsLoadingCover = false;
-                        if (finalBmp is not null) target.CoverImage = finalBmp;
-                        CoverProgressText = CoverCaption(currentDone, total);
-                    });
-                }
-            }, ct));
-
-            try { await Task.WhenAll(tasks).ConfigureAwait(false); }
-            catch (OperationCanceledException) { }
-
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (!ct.IsCancellationRequested)
-                {
-                    IsLoadingCovers = false;
-                    CoverProgressText = "";
-                }
-            });
-        }, ct);
+        });
     }
 
-    private static Bitmap? DecodeUiBitmap(byte[] bytes, int decodeWidth = 600)
+    private Bitmap? DecodeUiBitmap(byte[] bytes, int decodeWidth = 600)
     {
         try
         {
             using var ms = new MemoryStream(bytes);
             return Bitmap.DecodeToWidth(ms, decodeWidth);
         }
-        catch
+        catch (Exception ex)
         {
+            _log?.Warn("ExplorerCover", "No se pudo decodificar la miniatura de portada", ex);
             return null;
         }
     }
@@ -1339,10 +1498,28 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         _folderPriorityQueue.Enqueue(folder);
     }
 
-    private void StartFolderPreviewsLoading()
+    private void StartFolderPreviewsLoading(bool forceReload = false)
     {
         CancelFolderPreviewsLoading();
-        var folders = FilteredFolders.Where(f => !f.IsParentEntry).ToList();
+        var candidates = FilteredFolders.Where(f => !f.IsParentEntry).ToList();
+        if (forceReload)
+        {
+            foreach (var f in candidates)
+            {
+                f.PreviewLoadedOrAttempted = false;
+                f.PreviewQueuedOrLoaded = false;
+            }
+            var oldBitmaps = new List<Bitmap>();
+            foreach (var f in candidates)
+            {
+                if (f.PreviewCovers.Count == 0) continue;
+                oldBitmaps.AddRange(f.PreviewCovers);
+                f.PreviewCovers.Clear();
+            }
+            DisposeBitmapsDelayed(oldBitmaps);
+        }
+
+        var folders = candidates.Where(f => forceReload || !f.PreviewLoadedOrAttempted).ToList();
         if (folders.Count == 0) { FolderProgressText = ""; return; }
 
         int filter = FilterIndex;
@@ -1356,151 +1533,173 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         foreach (var f in folders)
             f.PreviewQueuedOrLoaded = false;
 
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (ct.IsCancellationRequested) return;
-            foreach (var f in folders)
-            {
-                var old = f.PreviewCovers.ToArray();
-                f.PreviewCovers.Clear();
-                DisposeBitmapsDelayed(old);
-            }
-        });
-
         int workers = Math.Min(Math.Clamp(Environment.ProcessorCount / 2, 2, 3), folders.Count);
         var remainingSet = new ConcurrentDictionary<string, ExplorerFolderItemViewModel>(StringComparer.OrdinalIgnoreCase);
         foreach (var f in folders)
             remainingSet[f.FullPath] = f;
         var fallbackQueue = new ConcurrentQueue<ExplorerFolderItemViewModel>(folders);
 
+        // Do NOT pass ct to the outer Task.Run so finally { cts.Dispose(); } always executes
+        // strictly after all worker tasks have stopped using ct (EXPL-07).
         _ = Task.Run(async () =>
         {
-            var tasks = Enumerable.Range(0, workers).Select(_ => Task.Run(async () =>
+            try
             {
-                while (!ct.IsCancellationRequested)
+                if (ct.IsCancellationRequested) return;
+
+                var tasks = Enumerable.Range(0, workers).Select(_ => Task.Run(async () =>
                 {
-                    ExplorerFolderItemViewModel? next = null;
-                    while (_folderPriorityQueue.TryDequeue(out var pf))
+                    while (!ct.IsCancellationRequested)
                     {
-                        if (remainingSet.TryRemove(pf.FullPath, out next))
-                            break;
-                        next = null;
-                    }
-                    if (next is null)
-                    {
-                        while (fallbackQueue.TryDequeue(out var fb))
+                        ExplorerFolderItemViewModel? next = null;
+                        while (_folderPriorityQueue.TryDequeue(out var pf))
                         {
-                            if (remainingSet.TryRemove(fb.FullPath, out next))
+                            if (remainingSet.TryRemove(pf.FullPath, out next))
                                 break;
                             next = null;
                         }
-                    }
-                    if (next is null) break;
-
-                    next.PreviewQueuedOrLoaded = true;
-
-                    List<FileInfo> topFiles;
-                    try
-                    {
-                        topFiles = new DirectoryInfo(next.FullPath)
-                            .EnumerateFiles()
-                            .Where(fi => ExplorerCoverService.IsFilterMatch(fi.FullName, filter))
-                            .OrderBy(fi => fi.Name, NaturalSortComparer.Instance)
-                            .Take(4)
-                            .ToList();
-                    }
-                    catch
-                    {
-                        int skippedDone = Interlocked.Increment(ref doneFolders);
-                        Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested) FolderProgressText = FolderCaption(skippedDone, totalFolders); });
-                        continue;
-                    }
-
-                    var bitmaps = new List<Bitmap>(4);
-                    foreach (var fi in topFiles)
-                    {
-                        if (ct.IsCancellationRequested) break;
-                        try
+                        if (next is null)
                         {
-                            byte[]? jpg = _explorerRepo.GetCover(fi.FullName, fi.Length, fi.LastWriteTimeUtc.Ticks);
-                            if (jpg is null)
+                            while (fallbackQueue.TryDequeue(out var fb))
                             {
-                                jpg = await _coverService.ExtractCoverJpegAsync(fi.FullName, ct).ConfigureAwait(false);
-                                if (jpg is { Length: > 0 } && !ct.IsCancellationRequested)
-                                    _explorerRepo.UpsertCover(fi.FullName, next.FullPath, fi.Length, fi.LastWriteTimeUtc.Ticks, jpg);
-                            }
-                            if (jpg is { Length: > 0 })
-                            {
-                                var bmp = DecodeUiBitmap(jpg, FolderPreviewDecodeWidth);
-                                if (bmp is not null) bitmaps.Add(bmp);
+                                if (remainingSet.TryRemove(fb.FullPath, out next))
+                                    break;
+                                next = null;
                             }
                         }
-                        catch (OperationCanceledException)
+                        if (next is null) break;
+
+                        next.PreviewQueuedOrLoaded = true;
+
+                        List<FileInfo> topFiles;
+                        try
                         {
-                            break;
+                            topFiles = new DirectoryInfo(next.FullPath)
+                                .EnumerateFiles()
+                                .Where(fi => ExplorerCoverService.IsFilterMatch(fi.FullName, filter))
+                                .OrderBy(fi => fi.Name, NaturalSortComparer.Instance)
+                                .Take(4)
+                                .ToList();
                         }
                         catch (Exception ex)
                         {
-                            _log?.Warn("ExplorerCover", $"No se pudo procesar la portada de carpeta '{next.FullPath}'", ex);
+                            _log?.Warn("ExplorerCover", $"No se pudieron enumerar archivos de vista previa en '{next.FullPath}'", ex);
+                            next.PreviewLoadedOrAttempted = true;
+                            int skippedDone = Interlocked.Increment(ref doneFolders);
+                            Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested && !_disposed) FolderProgressText = FolderCaption(skippedDone, totalFolders); });
+                            continue;
                         }
-                    }
 
-                    if (bitmaps.Count > 0 && !ct.IsCancellationRequested)
-                    {
-                        var target = next;
-                        Dispatcher.UIThread.Post(() =>
+                        var bitmaps = new List<Bitmap>(4);
+                        bool cancelled = false;
+                        foreach (var fi in topFiles)
                         {
                             if (ct.IsCancellationRequested)
                             {
-                                DisposeBitmapsDelayed(bitmaps);
-                                return;
+                                cancelled = true;
+                                break;
                             }
-                            var old = target.PreviewCovers.ToArray();
-                            target.PreviewCovers.Clear();
-                            foreach (var b in bitmaps)
-                                target.PreviewCovers.Add(b);
-                            DisposeBitmapsDelayed(old);
-                        });
-                    }
-                    else
-                    {
-                        DisposeBitmapsDelayed(bitmaps);
-                    }
+                            try
+                            {
+                                byte[]? jpg = _explorerRepo.GetCover(fi.FullName, fi.Length, fi.LastWriteTimeUtc.Ticks);
+                                if (jpg is null)
+                                {
+                                    jpg = await _coverService.ExtractCoverJpegAsync(fi.FullName, ct).ConfigureAwait(false);
+                                    if (jpg is { Length: > 0 } && !ct.IsCancellationRequested)
+                                        _explorerRepo.UpsertCover(fi.FullName, next.FullPath, fi.Length, fi.LastWriteTimeUtc.Ticks, jpg);
+                                }
+                                if (jpg is { Length: > 0 })
+                                {
+                                    var bmp = DecodeUiBitmap(jpg, FolderPreviewDecodeWidth);
+                                    if (bmp is not null) bitmaps.Add(bmp);
+                                }
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                cancelled = true;
+                                break;
+                            }
+                            catch (Exception ex)
+                            {
+                                _log?.Warn("ExplorerCover", $"No se pudo procesar la portada de carpeta '{next.FullPath}'", ex);
+                            }
+                        }
 
-                    int doneNow = Interlocked.Increment(ref doneFolders);
-                    Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested) FolderProgressText = FolderCaption(doneNow, totalFolders); });
-                }
-            }, ct)).ToArray();
+                        if (cancelled || ct.IsCancellationRequested)
+                        {
+                            DisposeBitmapsDelayed(bitmaps);
+                            next.PreviewQueuedOrLoaded = false;
+                            next.PreviewLoadedOrAttempted = false;
+                            break;
+                        }
 
-            try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+                        next.PreviewLoadedOrAttempted = true;
+                        if (bitmaps.Count > 0)
+                        {
+                            var target = next;
+                            Dispatcher.UIThread.Post(() =>
+                            {
+                                if (ct.IsCancellationRequested || _disposed)
+                                {
+                                    DisposeBitmapsDelayed(bitmaps);
+                                    target.PreviewLoadedOrAttempted = false;
+                                    target.PreviewQueuedOrLoaded = false;
+                                    return;
+                                }
+                                var old = target.PreviewCovers.ToArray();
+                                target.PreviewCovers.Clear();
+                                foreach (var b in bitmaps)
+                                    target.PreviewCovers.Add(b);
+                                DisposeBitmapsDelayed(old);
+                            });
+                        }
+
+                        int doneNow = Interlocked.Increment(ref doneFolders);
+                        Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested && !_disposed) FolderProgressText = FolderCaption(doneNow, totalFolders); });
+                    }
+                }, ct)).ToArray();
+
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+            }
             catch (OperationCanceledException) { }
             finally
             {
-                Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested) FolderProgressText = ""; });
+                Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested && !_disposed) FolderProgressText = ""; });
+                cts.Dispose();
             }
-        }, ct);
+        });
     }
 
     private void CancelFolderPreviewsLoading()
     {
         FolderProgressText = "";
-        if (_folderPreviewCts is not null)
+        var cts = _folderPreviewCts;
+        _folderPreviewCts = null;
+        if (cts is not null)
         {
-            try { _folderPreviewCts.Cancel(); } catch { }
-            try { _folderPreviewCts.Dispose(); } catch { }
-            _folderPreviewCts = null;
+            // Dispose happens in StartFolderPreviewsLoading's outer finally after workers exit (EXPL-07).
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
         }
         while (_folderPriorityQueue.TryDequeue(out _)) { }
     }
 
     private void CancelCoverLoading()
     {
-        if (_coverCts is not null)
+        var cts = _coverCts;
+        _coverCts = null;
+        if (cts is not null)
         {
-            try { _coverCts.Cancel(); } catch { }
-            try { _coverCts.Dispose(); } catch { }
-            _coverCts = null;
+            // Dispose happens in StartBackgroundCoverLoading's outer finally after workers exit (EXPL-07).
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
         }
+
+        var incCts = _incrementalCoverCts;
+        _incrementalCoverCts = null;
+        if (incCts is not null)
+        {
+            try { incCts.Cancel(); } catch (ObjectDisposedException) { }
+        }
+
         while (_priorityQueue.TryDequeue(out _)) { }
         IsLoadingCovers = false;
         CoverProgressText = "";
@@ -1719,9 +1918,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     {
         if (_backStack.Count == 0) return;
         string target = _backStack.Pop();
-        if (!string.IsNullOrEmpty(CurrentPath))
-            _forwardStack.Push(CurrentPath);
-        NavigateTo(target, recordHistory: false);
+        string previous = CurrentPath;
+        if (TryNavigate(target, recordHistory: false, showAlerts: true) && !string.IsNullOrEmpty(previous))
+            _forwardStack.Push(previous);
+        UpdateNavCanExecute();
     }
 
     [RelayCommand]
@@ -1729,9 +1929,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     {
         if (_forwardStack.Count == 0) return;
         string target = _forwardStack.Pop();
-        if (!string.IsNullOrEmpty(CurrentPath))
-            _backStack.Push(CurrentPath);
-        NavigateTo(target, recordHistory: false);
+        string previous = CurrentPath;
+        if (TryNavigate(target, recordHistory: false, showAlerts: true) && !string.IsNullOrEmpty(previous))
+            _backStack.Push(previous);
+        UpdateNavCanExecute();
     }
 
     [RelayCommand]
@@ -1756,7 +1957,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     {
         if (!string.IsNullOrEmpty(CurrentPath))
         {
-            RefreshDrives();
+            _ = RefreshDrivesAsync();
             NavigateTo(CurrentPath, recordHistory: false);
         }
     }
@@ -1950,38 +2151,68 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         if (items.Count == 0) return;
 
         var defaults = ComicImageSettings.FromDefaults(_settings);
+        var addedItems = new List<ExplorerFileItemViewModel>();
         var addedPaths = new List<string>();
         int failed = 0;
-        foreach (var item in items)
+
+        try
         {
-            if (!File.Exists(item.FilePath)) continue;
-            try
+            foreach (var item in items)
             {
-                if (ExplorerCoverService.IsEbookFileForExplorer(item.FilePath))
+                bool exists;
+                try { exists = await Task.Run(() => File.Exists(item.FilePath)).ConfigureAwait(false); }
+                catch (Exception ex)
                 {
-                    await AddEbookToLibraryAsync(item, defaults);
+                    failed++;
+                    _log?.Warn("Explorer", $"No se pudo comprobar '{item.FilePath}'", ex);
+                    continue;
                 }
-                else
+                if (!exists) continue;
+
+                try
                 {
-                    await AddComicToLibraryAsync(item, defaults);
+                    bool added;
+                    if (ExplorerCoverService.IsEbookFileForExplorer(item.FilePath))
+                    {
+                        await AddEbookToLibraryAsync(item, defaults);
+                        added = true;
+                    }
+                    else
+                    {
+                        added = await AddComicToLibraryAsync(item, defaults);
+                    }
+
+                    if (added)
+                    {
+                        addedItems.Add(item);
+                        addedPaths.Add(item.FilePath);
+                    }
                 }
-                item.IsInLibrary = true;
-                addedPaths.Add(item.FilePath);
+                catch (Exception ex)
+                {
+                    failed++;
+                    _log?.Warn("Explorer", $"No se pudo añadir '{item.FilePath}' a la biblioteca", ex);
+                }
             }
-            catch (Exception ex)
+
+            if (collectionId.HasValue && addedPaths.Count > 0)
             {
-                failed++;
-                _log?.Warn("Explorer", $"No se pudo añadir '{item.FilePath}' a la biblioteca", ex);
+                await Task.Run(() => _libraryRepo.SetItemsCollection(addedPaths, collectionId.Value)).ConfigureAwait(false);
             }
+
+            foreach (var addedItem in addedItems)
+                addedItem.IsInLibrary = true;
+
+            InvalidateLibraryCache();
+            LibraryChanged?.Invoke();
+            _ = RefreshQuickAccessAsync();
+            ReportAddToLibraryFailures(addedPaths.Count, failed);
         }
-
-        if (collectionId.HasValue && addedPaths.Count > 0)
-            _libraryRepo.SetItemsCollection(addedPaths, collectionId.Value);
-
-        InvalidateLibraryCache();
-        LibraryChanged?.Invoke();
-        RefreshQuickAccess();
-        ReportAddToLibraryFailures(addedPaths.Count, failed);
+        catch (Exception ex)
+        {
+            _log?.Error("Explorer", "Error al añadir archivos seleccionados a la biblioteca", ex);
+            AlertRequested?.Invoke(_loc.Translate("explorer.addFailedError", ("failed", Math.Max(1, items.Count))));
+        }
     }
 
     private void ReportAddToLibraryFailures(int addedCount, int failedCount)
@@ -1992,7 +2223,19 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             : _loc.Translate("explorer.addFailedError", ("failed", failedCount)));
     }
 
-    public IReadOnlyList<LibraryCollection> GetLibraryCollections() => _libraryRepo.GetAllCollections();
+    public IReadOnlyList<LibraryCollection> GetLibraryCollections()
+    {
+        try
+        {
+            return _libraryRepo.GetAllCollections();
+        }
+        catch (Exception ex)
+        {
+            _log?.Error("Explorer", "No se pudieron obtener las colecciones de la biblioteca", ex);
+            AlertRequested?.Invoke(_loc.Translate("explorer.addFailedError", ("failed", 1)));
+            return [];
+        }
+    }
 
     public void BeginAddFolderToNewCollection(ExplorerFolderItemViewModel? folder)
     {
@@ -2025,13 +2268,36 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         _pendingCollectionFolder = null;
         _pendingCollectionFiles = null;
 
-        var created = _libraryRepo.CreateCollection(name);
-        if (folder is not null)
-            await AddFolderToLibraryAsync(folder, created.Id);
-        else if (files is { Count: > 0 })
-            await AddFilesToLibraryAsync(files, created.Id);
-        else
-            LibraryChanged?.Invoke();
+        try
+        {
+            var existing = await Task.Run(() =>
+                _libraryRepo.GetAllCollections().FirstOrDefault(c =>
+                    c.ParentCollectionId is null &&
+                    string.Equals(c.Name.Trim(), name, StringComparison.OrdinalIgnoreCase))).ConfigureAwait(false);
+
+            if (existing is not null)
+            {
+                _pendingExistingCollectionFolder = folder;
+                _pendingExistingCollectionFiles = files;
+                _pendingExistingCollectionId = existing.Id;
+                CollectionExistsPromptText = _loc.Translate("explorer.collectionExistsPrompt", ("name", existing.Name));
+                IsCollectionExistsDialogOpen = true;
+                return;
+            }
+
+            var created = await Task.Run(() => _libraryRepo.CreateCollection(name)).ConfigureAwait(false);
+            if (folder is not null)
+                await AddFolderToLibraryAsync(folder, created.Id);
+            else if (files is { Count: > 0 })
+                await AddFilesToLibraryAsync(files, created.Id);
+            else
+                LibraryChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            _log?.Error("Explorer", $"Error al crear la colección '{name}'", ex);
+            AlertRequested?.Invoke(_loc.Translate("explorer.addFailedError", ("failed", 1)));
+        }
     }
 
     [RelayCommand]
@@ -2051,42 +2317,70 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     /// <summary>
     /// Añade una carpeta creando dentro de la colección indicada una sub-colección con su nombre.
-    /// Si ya existe en la biblioteca una colección con ese nombre, pregunta al usuario si quiere usarla.
+    /// Si ya existe una colección con ese nombre en ese mismo nivel, pregunta al usuario si quiere usarla.
     /// </summary>
     public Task AddFolderToCollectionAsync(ExplorerFolderItemViewModel? folder, long parentCollectionId)
         => AddFolderToCollectionInternalAsync(folder, parentCollectionId);
 
     private async Task AddFolderToCollectionInternalAsync(ExplorerFolderItemViewModel? folder, long? parentCollectionId)
     {
-        if (folder is null || folder.IsParentEntry || !Directory.Exists(folder.FullPath)) return;
+        if (folder is null || folder.IsParentEntry) return;
 
-        string name = folder.Name.Trim();
-        var existing = _libraryRepo.GetAllCollections().FirstOrDefault(c =>
-            string.Equals(c.Name.Trim(), name, StringComparison.OrdinalIgnoreCase));
-        if (existing is not null)
+        try
         {
-            _pendingExistingCollectionFolder = folder;
-            _pendingExistingCollectionId = existing.Id;
-            CollectionExistsPromptText = _loc.Translate("explorer.collectionExistsPrompt", ("name", existing.Name));
-            IsCollectionExistsDialogOpen = true;
-            return;
-        }
+            bool exists = await Task.Run(() => Directory.Exists(folder.FullPath)).ConfigureAwait(false);
+            if (!exists) return;
 
-        var created = _libraryRepo.CreateCollection(name, parentCollectionId);
-        await AddFolderToLibraryAsync(folder, created.Id);
+            string name = folder.Name.Trim();
+            var existing = await Task.Run(() =>
+                _libraryRepo.GetAllCollections().FirstOrDefault(c =>
+                    c.ParentCollectionId == parentCollectionId &&
+                    string.Equals(c.Name.Trim(), name, StringComparison.OrdinalIgnoreCase))).ConfigureAwait(false);
+
+            if (existing is not null)
+            {
+                _pendingExistingCollectionFolder = folder;
+                _pendingExistingCollectionFiles = null;
+                _pendingExistingCollectionId = existing.Id;
+                CollectionExistsPromptText = _loc.Translate("explorer.collectionExistsPrompt", ("name", existing.Name));
+                IsCollectionExistsDialogOpen = true;
+                return;
+            }
+
+            var created = await Task.Run(() => _libraryRepo.CreateCollection(name, parentCollectionId)).ConfigureAwait(false);
+            await AddFolderToLibraryAsync(folder, created.Id);
+        }
+        catch (Exception ex)
+        {
+            _log?.Error("Explorer", $"Error al añadir la carpeta '{folder.FullPath}' como colección", ex);
+            AlertRequested?.Invoke(_loc.Translate("explorer.addFailedError", ("failed", 1)));
+        }
     }
 
     [RelayCommand]
     public async Task ConfirmCollectionExistsDialogAsync()
     {
         var folder = _pendingExistingCollectionFolder;
+        var files = _pendingExistingCollectionFiles;
         var collectionId = _pendingExistingCollectionId;
         IsCollectionExistsDialogOpen = false;
         _pendingExistingCollectionFolder = null;
+        _pendingExistingCollectionFiles = null;
         _pendingExistingCollectionId = null;
 
-        if (folder is not null && collectionId.HasValue)
-            await AddFolderToLibraryAsync(folder, collectionId.Value);
+        try
+        {
+            if (!collectionId.HasValue) return;
+            if (folder is not null)
+                await AddFolderToLibraryAsync(folder, collectionId.Value);
+            else if (files is { Count: > 0 })
+                await AddFilesToLibraryAsync(files, collectionId.Value);
+        }
+        catch (Exception ex)
+        {
+            _log?.Error("Explorer", "Error al añadir elementos a la colección existente", ex);
+            AlertRequested?.Invoke(_loc.Translate("explorer.addFailedError", ("failed", 1)));
+        }
     }
 
     [RelayCommand]
@@ -2094,95 +2388,109 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     {
         IsCollectionExistsDialogOpen = false;
         _pendingExistingCollectionFolder = null;
+        _pendingExistingCollectionFiles = null;
         _pendingExistingCollectionId = null;
     }
 
     public async Task AddFolderToLibraryAsync(ExplorerFolderItemViewModel? folder, long? collectionId = null)
     {
-        if (folder is null || folder.IsParentEntry || !Directory.Exists(folder.FullPath)) return;
+        if (folder is null || folder.IsParentEntry) return;
 
         var defaults = ComicImageSettings.FromDefaults(_settings);
         var addedPaths = new List<string>();
         int failed = 0;
 
-        List<string> matchingFiles;
         try
         {
-            matchingFiles = Directory.EnumerateFiles(folder.FullPath)
-                .Where(f => ExplorerCoverService.IsFilterMatch(f, FilterIndex))
-                .OrderBy(f => Path.GetFileName(f), NaturalSortComparer.Instance)
-                .ToList();
-        }
-        catch (Exception ex)
-        {
-            _log?.Warn("Explorer", $"No se pudo leer la carpeta '{folder.FullPath}'", ex);
-            AlertRequested?.Invoke(_loc.Translate("explorer.dirAccessError", ("msg", ex.Message)));
-            return;
-        }
+            bool dirExists = await Task.Run(() => Directory.Exists(folder.FullPath)).ConfigureAwait(false);
+            if (!dirExists) return;
 
-        if (matchingFiles.Count > 0)
-        {
-            foreach (var filePath in matchingFiles)
-            {
-                try
-                {
-                    var fi = new FileInfo(filePath);
-                    if (!fi.Exists) continue;
-                    var kind = ExplorerCoverService.ClassifyFile(filePath);
-                    var tempItem = new ExplorerFileItemViewModel(
-                        filePath,
-                        folder.FullPath,
-                        fi.Name,
-                        fi.Length,
-                        fi.LastWriteTimeUtc,
-                        kind,
-                        isInLibrary: false,
-                        readingProgressPercent: 0);
-
-                    if (ExplorerCoverService.IsEbookFileForExplorer(filePath) || ComicSourceHelpers.IsEbookFile(filePath))
-                        await AddEbookToLibraryAsync(tempItem, defaults);
-                    else
-                        await AddComicToLibraryAsync(tempItem, defaults);
-
-                    addedPaths.Add(filePath);
-                }
-                catch (Exception ex)
-                {
-                    failed++;
-                    _log?.Warn("Explorer", $"No se pudo añadir '{filePath}' a la biblioteca", ex);
-                }
-            }
-        }
-        else
-        {
-            bool hasLooseImages = false;
+            int filterIdx = FilterIndex;
+            List<string> matchingFiles;
             try
             {
-                hasLooseImages = Directory.EnumerateFiles(folder.FullPath)
-                    .Any(ComicSourceHelpers.IsImageFile);
+                matchingFiles = await Task.Run(() =>
+                    Directory.EnumerateFiles(folder.FullPath)
+                        .Where(f => ExplorerCoverService.IsFilterMatch(f, filterIdx))
+                        .OrderBy(f => Path.GetFileName(f), NaturalSortComparer.Instance)
+                        .ToList()).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                _log?.Warn("Explorer", $"No se pudo enumerar imágenes en '{folder.FullPath}'", ex);
+                _log?.Warn("Explorer", $"No se pudo leer la carpeta '{folder.FullPath}'", ex);
                 AlertRequested?.Invoke(_loc.Translate("explorer.dirAccessError", ("msg", ex.Message)));
                 return;
             }
 
-            if (hasLooseImages)
+            if (matchingFiles.Count > 0)
             {
+                foreach (var filePath in matchingFiles)
+                {
+                    try
+                    {
+                        var fi = await Task.Run(() => new FileInfo(filePath)).ConfigureAwait(false);
+                        if (!fi.Exists) continue;
+                        var kind = ExplorerCoverService.ClassifyFile(filePath);
+                        var tempItem = new ExplorerFileItemViewModel(
+                            filePath,
+                            folder.FullPath,
+                            fi.Name,
+                            fi.Length,
+                            fi.LastWriteTimeUtc,
+                            kind,
+                            isInLibrary: false,
+                            readingProgressPercent: 0);
+
+                        bool added;
+                        if (ExplorerCoverService.IsEbookFileForExplorer(filePath) || ComicSourceHelpers.IsEbookFile(filePath))
+                        {
+                            await AddEbookToLibraryAsync(tempItem, defaults);
+                            added = true;
+                        }
+                        else
+                        {
+                            added = await AddComicToLibraryAsync(tempItem, defaults);
+                        }
+
+                        if (added)
+                            addedPaths.Add(filePath);
+                    }
+                    catch (Exception ex)
+                    {
+                        failed++;
+                        _log?.Warn("Explorer", $"No se pudo añadir '{filePath}' a la biblioteca", ex);
+                    }
+                }
+            }
+            else
+            {
+                bool hasLooseImages;
                 try
                 {
-                    int totalPages = 0;
-                    ComicMetadata? meta = null;
-                    byte[]? coverBytes = null;
+                    hasLooseImages = await Task.Run(() =>
+                        Directory.EnumerateFiles(folder.FullPath)
+                            .Any(ComicSourceHelpers.IsImageFile)).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _log?.Warn("Explorer", $"No se pudo enumerar imágenes en '{folder.FullPath}'", ex);
+                    AlertRequested?.Invoke(_loc.Translate("explorer.dirAccessError", ("msg", ex.Message)));
+                    return;
+                }
 
-                    await Task.Run(async () =>
+                if (hasLooseImages)
+                {
+                    try
                     {
-                        using var source = ComicSourceFactory.Open(folder.FullPath);
-                        totalPages = source.Pages.Count;
-                        meta = source.Metadata;
-                        if (totalPages > 0)
+                        bool added = await Task.Run(async () =>
                         {
+                            using var source = ComicSourceFactory.Open(folder.FullPath);
+                            int totalPages = source.Pages.Count;
+                            ComicMetadata? meta = source.Metadata;
+                            if (totalPages <= 0)
+                                return false;
+
+                            byte[]? coverBytes = null;
                             var raw = await source.GetPageBytesAsync(0, CancellationToken.None).ConfigureAwait(false);
                             if (raw is { Length: > 0 })
                             {
@@ -2190,46 +2498,53 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                                 if (bmp is not null)
                                     coverBytes = _imageSvc.CreateCoverJpeg(bmp, 540, 720, 85);
                             }
-                        }
-                    });
 
-                    if (totalPages > 0)
+                            _libraryRepo.TouchOpened(folder.FullPath, totalPages, defaults, meta);
+                            if (coverBytes is { Length: > 0 })
+                                _libraryRepo.UpdateCoverIfMissing(folder.FullPath, coverBytes);
+                            return true;
+                        }).ConfigureAwait(false);
+
+                        if (added)
+                            addedPaths.Add(folder.FullPath);
+                    }
+                    catch (Exception ex)
                     {
-                        _libraryRepo.TouchOpened(folder.FullPath, totalPages, defaults, meta);
-                        if (coverBytes is { Length: > 0 })
-                            _libraryRepo.UpdateCoverIfMissing(folder.FullPath, coverBytes);
-                        addedPaths.Add(folder.FullPath);
+                        failed++;
+                        _log?.Warn("Explorer", $"No se pudo añadir la carpeta '{folder.FullPath}' a la biblioteca", ex);
                     }
                 }
-                catch (Exception ex)
-                {
-                    failed++;
-                    _log?.Warn("Explorer", $"No se pudo añadir la carpeta '{folder.FullPath}' a la biblioteca", ex);
-                }
             }
+
+            if (collectionId.HasValue && addedPaths.Count > 0)
+            {
+                await Task.Run(() => _libraryRepo.SetItemsCollection(addedPaths, collectionId.Value)).ConfigureAwait(false);
+            }
+
+            InvalidateLibraryCache();
+            LibraryChanged?.Invoke();
+            _ = RefreshQuickAccessAsync();
+            ReportAddToLibraryFailures(addedPaths.Count, failed);
         }
-
-        if (collectionId.HasValue && addedPaths.Count > 0)
-            _libraryRepo.SetItemsCollection(addedPaths, collectionId.Value);
-
-        InvalidateLibraryCache();
-        LibraryChanged?.Invoke();
-        RefreshQuickAccess();
-        ReportAddToLibraryFailures(addedPaths.Count, failed);
+        catch (Exception ex)
+        {
+            _log?.Error("Explorer", $"Error al añadir la carpeta '{folder.FullPath}' a la biblioteca", ex);
+            AlertRequested?.Invoke(_loc.Translate("explorer.addFailedError", ("failed", Math.Max(1, failed))));
+        }
     }
 
-    private async Task AddComicToLibraryAsync(ExplorerFileItemViewModel item, ComicImageSettings defaults)
+    private Task<bool> AddComicToLibraryAsync(ExplorerFileItemViewModel item, ComicImageSettings defaults)
     {
-        int totalPages = 0;
-        ComicMetadata? meta = null;
-        byte[]? coverBytes = _explorerRepo.GetCover(item.FilePath, item.FileSize, item.ModifiedTicks);
-
-        await Task.Run(async () =>
+        return Task.Run(async () =>
         {
+            byte[]? coverBytes = _explorerRepo.GetCover(item.FilePath, item.FileSize, item.ModifiedTicks);
             using var source = ComicSourceFactory.Open(item.FilePath);
-            totalPages = source.Pages.Count;
-            meta = source.Metadata;
-            if (coverBytes is null && totalPages > 0)
+            int totalPages = source.Pages.Count;
+            if (totalPages <= 0)
+                return false;
+
+            ComicMetadata? meta = source.Metadata;
+            if (coverBytes is null)
             {
                 var raw = await source.GetPageBytesAsync(0, CancellationToken.None).ConfigureAwait(false);
                 if (raw is { Length: > 0 })
@@ -2239,33 +2554,28 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                         coverBytes = _imageSvc.CreateCoverJpeg(bmp, 540, 720, 85);
                 }
             }
-        });
 
-        if (totalPages > 0)
-        {
             _libraryRepo.TouchOpened(item.FilePath, totalPages, defaults, meta);
             if (coverBytes is { Length: > 0 })
                 _libraryRepo.UpdateCoverIfMissing(item.FilePath, coverBytes);
-        }
+            return true;
+        });
     }
 
-    private async Task AddEbookToLibraryAsync(ExplorerFileItemViewModel item, ComicImageSettings defaults)
+    private Task AddEbookToLibraryAsync(ExplorerFileItemViewModel item, ComicImageSettings defaults)
     {
-        byte[]? coverBytes = _explorerRepo.GetCover(item.FilePath, item.FileSize, item.ModifiedTicks);
-        int totalChapters = 0;
-        ComicMetadata? meta = null;
-
-        await Task.Run(() =>
+        return Task.Run(() =>
         {
+            byte[]? coverBytes = _explorerRepo.GetCover(item.FilePath, item.FileSize, item.ModifiedTicks);
             using var book = EpubBook.OpenDocument(item.FilePath);
-            totalChapters = book.Chapters.Count;
-            meta = book.Metadata;
+            int totalChapters = book.Chapters.Count;
+            ComicMetadata? meta = book.Metadata;
             coverBytes ??= book.GetOrRenderCoverBytes();
-        });
 
-        _libraryRepo.TouchOpened(item.FilePath, Math.Max(1, totalChapters), defaults, meta);
-        if (coverBytes is { Length: > 0 })
-            _libraryRepo.UpdateCoverIfMissing(item.FilePath, coverBytes);
+            _libraryRepo.TouchOpened(item.FilePath, Math.Max(1, totalChapters), defaults, meta);
+            if (coverBytes is { Length: > 0 })
+                _libraryRepo.UpdateCoverIfMissing(item.FilePath, coverBytes);
+        });
     }
 
     [RelayCommand]
@@ -2351,11 +2661,13 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         try
         {
             while (_pendingFsChanges.TryDequeue(out _)) { }
+            _pendingChangedPaths.Clear();
             _watcherNeedsFullReload = false;
 
             if (_watcher is not null)
             {
                 _watcher.Created -= OnFsChanged;
+                _watcher.Changed -= OnFsChanged;
                 _watcher.Deleted -= OnFsChanged;
                 _watcher.Renamed -= OnFsChanged;
                 _watcher.Error -= OnFsError;
@@ -2368,13 +2680,15 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size
             };
             _watcher.Created += OnFsChanged;
+            _watcher.Changed += OnFsChanged;
             _watcher.Deleted += OnFsChanged;
             _watcher.Renamed += OnFsChanged;
             _watcher.Error += OnFsError;
             _watcher.EnableRaisingEvents = true;
         }
-        catch
+        catch (Exception ex)
         {
+            _log?.Warn("Explorer", $"No se pudo iniciar FileSystemWatcher en '{fullPath}'", ex);
             _watcher = null;
         }
     }
@@ -2387,6 +2701,15 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     private void OnFsChanged(object sender, FileSystemEventArgs e)
     {
+        if (e.ChangeType == WatcherChangeTypes.Changed)
+        {
+            if (!_pendingChangedPaths.TryAdd(e.FullPath, 0))
+            {
+                ScheduleWatcherFlush();
+                return;
+            }
+        }
+
         string? oldPath = e is RenamedEventArgs re ? re.OldFullPath : null;
         _pendingFsChanges.Enqueue(new FsWatchChange(e.ChangeType, e.FullPath, oldPath));
         if (_pendingFsChanges.Count > MaxIncrementalWatcherEvents)
@@ -2427,11 +2750,13 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         if (_watcherNeedsFullReload)
         {
             while (_pendingFsChanges.TryDequeue(out _)) { }
+            _pendingChangedPaths.Clear();
             _watcherNeedsFullReload = false;
             LoadDirectoryContents(CurrentPath);
             return;
         }
 
+        _pendingChangedPaths.Clear();
         var batch = new List<FsWatchChange>();
         while (_pendingFsChanges.TryDequeue(out var change))
             batch.Add(change);
@@ -2440,7 +2765,8 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         string dirNorm = NormalizeDirPath(CurrentPath);
         bool filesChanged = false;
         bool foldersChanged = false;
-        var newlyAddedFiles = new List<ExplorerFileItemViewModel>();
+        var newlyAddedFiles = new Dictionary<string, ExplorerFileItemViewModel>(StringComparer.OrdinalIgnoreCase);
+        var handledAddedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, LibraryEntry>? libMap = null;
         HashSet<string>? bookmarkedSet = null;
 
@@ -2454,6 +2780,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
         void RemovePath(string path)
         {
+            newlyAddedFiles.Remove(path);
             var existingFile = _allFilesInDir.FirstOrDefault(f => string.Equals(f.FilePath, path, StringComparison.OrdinalIgnoreCase));
             if (existingFile is not null)
             {
@@ -2473,10 +2800,13 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             }
         }
 
-        void AddOrUpdatePath(string path)
+        void AddOrUpdatePath(string path, bool isContentChange)
         {
             if (Directory.Exists(path))
             {
+                if (isContentChange)
+                    return; // Ignore folder metadata Changed events to avoid wiping previews (EXPL-10).
+
                 try
                 {
                     var di = new DirectoryInfo(path);
@@ -2503,7 +2833,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     Folders.Insert(insertIdx, newFolder);
                     foldersChanged = true;
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    _log?.Warn("Explorer", $"Error al actualizar carpeta '{path}' desde watcher", ex);
+                }
                 return;
             }
 
@@ -2516,6 +2849,15 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                 if (!fi.Exists) return;
 
                 var oldFile = _allFilesInDir.FirstOrDefault(f => string.Equals(f.FilePath, path, StringComparison.OrdinalIgnoreCase));
+                bool wasSelected = oldFile?.IsSelected == true;
+                if (isContentChange && oldFile is not null &&
+                    oldFile.FileSize == fi.Length &&
+                    oldFile.ModifiedTicks == fi.LastWriteTimeUtc.Ticks &&
+                    oldFile.CoverImage is not null)
+                {
+                    return;
+                }
+
                 if (oldFile is not null)
                 {
                     _allFilesInDir.Remove(oldFile);
@@ -2537,12 +2879,18 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     fi.LastWriteTimeUtc,
                     ExplorerCoverService.ClassifyFile(fi.FullName),
                     inLib,
-                    pct);
+                    pct)
+                {
+                    IsSelected = wasSelected
+                };
                 _allFilesInDir.Add(newItem);
-                newlyAddedFiles.Add(newItem);
+                newlyAddedFiles[newItem.FilePath] = newItem;
                 filesChanged = true;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _log?.Warn("Explorer", $"Error al actualizar archivo '{path}' desde watcher", ex);
+            }
         }
 
         foreach (var ch in batch)
@@ -2550,7 +2898,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             if (ch.ChangeType == WatcherChangeTypes.Renamed)
             {
                 if (IsDirectChild(ch.OldFullPath)) RemovePath(ch.OldFullPath!);
-                if (IsDirectChild(ch.FullPath)) AddOrUpdatePath(ch.FullPath);
+                if (IsDirectChild(ch.FullPath)) AddOrUpdatePath(ch.FullPath, isContentChange: false);
             }
             else if (ch.ChangeType == WatcherChangeTypes.Deleted)
             {
@@ -2558,7 +2906,16 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             }
             else if (ch.ChangeType == WatcherChangeTypes.Created)
             {
-                if (IsDirectChild(ch.FullPath)) AddOrUpdatePath(ch.FullPath);
+                if (IsDirectChild(ch.FullPath))
+                {
+                    handledAddedPaths.Add(ch.FullPath);
+                    AddOrUpdatePath(ch.FullPath, isContentChange: false);
+                }
+            }
+            else if (ch.ChangeType == WatcherChangeTypes.Changed)
+            {
+                if (IsDirectChild(ch.FullPath) && !handledAddedPaths.Contains(ch.FullPath))
+                    AddOrUpdatePath(ch.FullPath, isContentChange: true);
             }
         }
 
@@ -2581,37 +2938,52 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             ApplyFolderFilter();
         }
 
-        if (AutoLoadIncrementalCovers)
+        if (AutoLoadIncrementalCovers && newlyAddedFiles.Count > 0)
         {
-            foreach (var item in newlyAddedFiles)
-                _ = LoadSingleIncrementalCoverAsync(item);
+            var cts = _incrementalCoverCts;
+            if (cts is null || cts.IsCancellationRequested)
+            {
+                cts = new CancellationTokenSource();
+                _incrementalCoverCts = cts;
+            }
+            var ct = cts.Token;
+
+            foreach (var item in newlyAddedFiles.Values)
+                _ = LoadSingleIncrementalCoverAsync(item, ct);
         }
     }
 
-    private async Task LoadSingleIncrementalCoverAsync(ExplorerFileItemViewModel item)
+    private async Task LoadSingleIncrementalCoverAsync(ExplorerFileItemViewModel item, CancellationToken ct)
     {
-        if (!_allFilesInDir.Contains(item)) return;
+        if (_disposed || ct.IsCancellationRequested || !_allFilesInDir.Contains(item)) return;
         item.CoverQueuedOrLoaded = true;
 
+        bool acquired = false;
         try
         {
+            await _incrementalCoverSemaphore.WaitAsync(ct).ConfigureAwait(false);
+            acquired = true;
+
+            if (_disposed || ct.IsCancellationRequested || !_allFilesInDir.Contains(item))
+                return;
+
             byte[]? cached = await Task.Run(() =>
-                _explorerRepo.GetCover(item.FilePath, item.FileSize, item.ModifiedTicks)).ConfigureAwait(false);
+                _explorerRepo.GetCover(item.FilePath, item.FileSize, item.ModifiedTicks), ct).ConfigureAwait(false);
             byte[]? jpg = cached;
             if (jpg is not { Length: > 0 })
             {
-                jpg = await _coverService.ExtractCoverJpegAsync(item.FilePath, CancellationToken.None).ConfigureAwait(false);
-                if (jpg is { Length: > 0 })
+                jpg = await _coverService.ExtractCoverJpegAsync(item.FilePath, ct).ConfigureAwait(false);
+                if (jpg is { Length: > 0 } && !ct.IsCancellationRequested)
                     _explorerRepo.UpsertCover(item.FilePath, item.FolderPath, item.FileSize, item.ModifiedTicks, jpg);
             }
 
-            if (jpg is not { Length: > 0 }) return;
+            if (jpg is not { Length: > 0 } || ct.IsCancellationRequested) return;
             var bmp = DecodeUiBitmap(jpg);
             if (bmp is null) return;
 
             Dispatcher.UIThread.Post(() =>
             {
-                if (!_allFilesInDir.Contains(item))
+                if (_disposed || ct.IsCancellationRequested || !_allFilesInDir.Contains(item))
                 {
                     bmp.Dispose();
                     return;
@@ -2619,12 +2991,19 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                 item.CoverImage = bmp;
             });
         }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
         catch (Exception ex)
         {
             _log?.Warn("ExplorerCover", $"No se pudo cargar la portada incremental de '{item.FilePath}'", ex);
         }
         finally
         {
+            if (acquired)
+            {
+                try { _incrementalCoverSemaphore.Release(); }
+                catch (ObjectDisposedException) { }
+            }
             item.CoverLoadedOrAttempted = true;
         }
     }
@@ -2673,12 +3052,17 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     {
         try
         {
+            if (string.IsNullOrWhiteSpace(_settings.ExplorerDrivePathsJson))
+                return;
             var dict = JsonSerializer.Deserialize<Dictionary<string, string>>(_settings.ExplorerDrivePathsJson);
             if (dict is null) return;
             foreach (var kv in dict)
                 _driveLastPaths[kv.Key] = kv.Value;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _log?.Warn("Explorer", "No se pudo deserializar ExplorerDrivePathsJson", ex);
+        }
     }
 
     private void SaveDriveLastPaths()
@@ -2689,17 +3073,22 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             _settings.ExplorerDrivePathsJson = json;
             _settingsRepo.Set(nameof(AppSettings.ExplorerDrivePathsJson), json);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _log?.Warn("Explorer", "No se pudo guardar ExplorerDrivePathsJson", ex);
+        }
     }
 
     public void Dispose()
     {
+        _disposed = true;
         _loc.PropertyChanged -= _onLocChanged;
         _searchDebounce?.Stop();
         _watcherDebounce?.Stop();
         if (_watcher is not null)
         {
             _watcher.Created -= OnFsChanged;
+            _watcher.Changed -= OnFsChanged;
             _watcher.Deleted -= OnFsChanged;
             _watcher.Renamed -= OnFsChanged;
             _watcher.Error -= OnFsError;

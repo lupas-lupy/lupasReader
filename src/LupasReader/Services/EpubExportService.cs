@@ -68,104 +68,122 @@ public sealed class EpubExportService
         int completed = 0;
         var pagesBySlot = new System.Collections.Concurrent.ConcurrentDictionary<int, EpubPage>();
         var zipLock = new SemaphoreSlim(1, 1);
+        string tmpPath = options.OutputPath + $".tmp_{Guid.NewGuid():N}";
 
         try
         {
-            await using var outStream = new FileStream(options.OutputPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            using var archive = new ZipArchive(outStream, ZipArchiveMode.Create, leaveOpen: false);
-
-            // La entrada "mimetype" debe ser la primera y sin comprimir (requisito OCF del EPUB)
-            var mimeEntry = archive.CreateEntry("mimetype", CompressionLevel.NoCompression);
-            await using (var ms = mimeEntry.Open())
+            await using (var outStream = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var archive = new ZipArchive(outStream, ZipArchiveMode.Create, leaveOpen: false))
             {
-                byte[] mimeBytes = Encoding.ASCII.GetBytes("application/epub+zip");
-                await ms.WriteAsync(mimeBytes, ct).ConfigureAwait(false);
+                // La entrada "mimetype" debe ser la primera y sin comprimir (requisito OCF del EPUB)
+                var mimeEntry = archive.CreateEntry("mimetype", CompressionLevel.NoCompression);
+                await using (var ms = mimeEntry.Open())
+                {
+                    byte[] mimeBytes = Encoding.ASCII.GetBytes("application/epub+zip");
+                    await ms.WriteAsync(mimeBytes, ct).ConfigureAwait(false);
+                }
+
+                await WriteTextEntryAsync(archive, "META-INF/container.xml", ContainerXml, ct).ConfigureAwait(false);
+
+                var parallelOpts = new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = threads,
+                    CancellationToken = ct
+                };
+
+                await Parallel.ForEachAsync(Enumerable.Range(0, exportTotal), parallelOpts, async (slot, token) =>
+                {
+                    byte[]? rawBytes = await source.GetPageBytesAsync(pageIndexes[slot], token).ConfigureAwait(false);
+                    if (!ComicSourceHelpers.IsValidImageBytes(rawBytes))
+                    {
+                        _log?.Warn("EpubExport", $"Página #{pageIndexes[slot] + 1} omitida (bytes de imagen inválidos)");
+                        int skippedDone = Interlocked.Increment(ref completed);
+                        progress?.Report((skippedDone, exportTotal));
+                        return;
+                    }
+
+                    byte[] converted;
+                    try
+                    {
+                        converted = _imgProc.ProcessForExport(rawBytes!, options, pageIndexes[slot]);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _log?.Warn("EpubExport", $"Página #{pageIndexes[slot] + 1} omitida al exportar EPUB", ex);
+                        int failedDone = Interlocked.Increment(ref completed);
+                        progress?.Report((failedDone, exportTotal));
+                        return;
+                    }
+
+                    var bounds = SKBitmap.DecodeBounds(converted);
+                    if (bounds.Width <= 0 || bounds.Height <= 0)
+                    {
+                        _log?.Warn("EpubExport", $"Página #{pageIndexes[slot] + 1} omitida (dimensiones inválidas)");
+                        int badDone = Interlocked.Increment(ref completed);
+                        progress?.Report((badDone, exportTotal));
+                        return;
+                    }
+
+                    string imgHref = $"images/img{slot + 1:0000}{ext}";
+                    string pageHref = $"pages/page{slot + 1:0000}.xhtml";
+
+                    await zipLock.WaitAsync(token).ConfigureAwait(false);
+                    try
+                    {
+                        var entry = archive.CreateEntry("OEBPS/" + imgHref, CompressionLevel.NoCompression);
+                        await using var es = entry.Open();
+                        await es.WriteAsync(converted, token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        zipLock.Release();
+                    }
+
+                    pagesBySlot[slot] = new EpubPage(imgHref, pageHref, bounds.Width, bounds.Height);
+                    int done = Interlocked.Increment(ref completed);
+                    progress?.Report((done, exportTotal));
+                }).ConfigureAwait(false);
+
+                var pages = pagesBySlot.OrderBy(kv => kv.Key).Select(kv => kv.Value).ToList();
+                if (pages.Count == 0)
+                    throw new InvalidOperationException("El cómic no tiene páginas de imagen válidas.");
+
+                // Metadatos: ComicInfo.xml del origen → OPF del EPUB
+                byte[]? comicInfoBytes = source.GetComicInfoXmlBytes();
+                ComicMetadata? meta = comicInfoBytes is { Length: > 0 } ? ComicInfoParser.Parse(comicInfoBytes) : null;
+                meta ??= source.Metadata;
+                var (languageIso, rightToLeft) = ComicInfoParser.ParseReadingHints(
+                    comicInfoBytes,
+                    ex => _log?.Warn("EpubExport", "ComicInfo.xml inválido o rechazado al exportar EPUB", ex));
+
+                string fallbackTitle = Path.GetFileNameWithoutExtension(options.OutputPath);
+                string title = !string.IsNullOrWhiteSpace(meta?.Title) ? meta!.Title!
+                    : !string.IsNullOrWhiteSpace(meta?.FormatSubtitle()) ? meta!.FormatSubtitle()
+                    : fallbackTitle;
+
+                for (int i = 0; i < pages.Count; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    await WriteTextEntryAsync(archive, "OEBPS/" + pages[i].PageHref, BuildPageXhtml(i + 1, pages[i]), ct).ConfigureAwait(false);
+                }
+
+                await WriteTextEntryAsync(archive, "OEBPS/nav.xhtml", BuildNavXhtml(pages, title), ct).ConfigureAwait(false);
+                await WriteTextEntryAsync(archive, "OEBPS/content.opf", BuildOpf(pages, meta, languageIso, rightToLeft, title, imageMediaType), ct).ConfigureAwait(false);
             }
 
-            await WriteTextEntryAsync(archive, "META-INF/container.xml", ContainerXml, ct).ConfigureAwait(false);
-
-            var parallelOpts = new ParallelOptions
-            {
-                MaxDegreeOfParallelism = threads,
-                CancellationToken = ct
-            };
-
-            await Parallel.ForEachAsync(Enumerable.Range(0, exportTotal), parallelOpts, async (slot, token) =>
-            {
-                byte[]? rawBytes = await source.GetPageBytesAsync(pageIndexes[slot], token).ConfigureAwait(false);
-                if (!ComicSourceHelpers.IsValidImageBytes(rawBytes))
-                {
-                    int skippedDone = Interlocked.Increment(ref completed);
-                    progress?.Report((skippedDone, exportTotal));
-                    return;
-                }
-
-                byte[] converted;
-                try
-                {
-                    converted = _imgProc.ProcessForExport(rawBytes!, options, pageIndexes[slot]);
-                }
-                catch
-                {
-                    int failedDone = Interlocked.Increment(ref completed);
-                    progress?.Report((failedDone, exportTotal));
-                    return;
-                }
-
-                var bounds = SKBitmap.DecodeBounds(converted);
-                string imgHref = $"images/img{slot + 1:0000}{ext}";
-                string pageHref = $"pages/page{slot + 1:0000}.xhtml";
-
-                await zipLock.WaitAsync(token).ConfigureAwait(false);
-                try
-                {
-                    var entry = archive.CreateEntry("OEBPS/" + imgHref, CompressionLevel.NoCompression);
-                    await using var es = entry.Open();
-                    await es.WriteAsync(converted, token).ConfigureAwait(false);
-                }
-                finally
-                {
-                    zipLock.Release();
-                }
-
-                pagesBySlot[slot] = new EpubPage(imgHref, pageHref, bounds.Width, bounds.Height);
-                int done = Interlocked.Increment(ref completed);
-                progress?.Report((done, exportTotal));
-            }).ConfigureAwait(false);
-
-            var pages = pagesBySlot.OrderBy(kv => kv.Key).Select(kv => kv.Value).ToList();
-            if (pages.Count == 0)
-                throw new InvalidOperationException("El cómic no tiene páginas de imagen válidas.");
-
-            // Metadatos: ComicInfo.xml del origen → OPF del EPUB
-            byte[]? comicInfoBytes = source.GetComicInfoXmlBytes();
-            ComicMetadata? meta = comicInfoBytes is { Length: > 0 } ? ComicInfoParser.Parse(comicInfoBytes) : null;
-            meta ??= source.Metadata;
-            var (languageIso, rightToLeft) = ComicInfoParser.ParseReadingHints(
-                comicInfoBytes,
-                ex => _log?.Warn("EpubExport", "ComicInfo.xml inválido o rechazado al exportar EPUB", ex));
-
-            string fallbackTitle = Path.GetFileNameWithoutExtension(options.OutputPath);
-            string title = !string.IsNullOrWhiteSpace(meta?.Title) ? meta!.Title!
-                : !string.IsNullOrWhiteSpace(meta?.FormatSubtitle()) ? meta!.FormatSubtitle()
-                : fallbackTitle;
-
-            for (int i = 0; i < pages.Count; i++)
-            {
-                ct.ThrowIfCancellationRequested();
-                await WriteTextEntryAsync(archive, "OEBPS/" + pages[i].PageHref, BuildPageXhtml(i + 1, pages[i]), ct).ConfigureAwait(false);
-            }
-
-            await WriteTextEntryAsync(archive, "OEBPS/nav.xhtml", BuildNavXhtml(pages, title), ct).ConfigureAwait(false);
-            await WriteTextEntryAsync(archive, "OEBPS/content.opf", BuildOpf(pages, meta, languageIso, rightToLeft, title, imageMediaType), ct).ConfigureAwait(false);
+            File.Move(tmpPath, options.OutputPath, overwrite: true);
         }
         catch
         {
-            // Eliminar archivo parcial si falla o se cancela
+            // Eliminar únicamente el archivo temporal; preservar cualquier destino previo.
             try
             {
-                if (File.Exists(options.OutputPath))
-                    File.Delete(options.OutputPath);
+                if (File.Exists(tmpPath))
+                    File.Delete(tmpPath);
             }
             catch { }
             throw;

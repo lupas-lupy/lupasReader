@@ -302,6 +302,7 @@ public sealed class ComicCanvasControl : Control
     }
 
     public event Action<int>? PageTurnRequested;
+    public event Action<int>? GuidedPanelWheelRequested;
     public event Action<double>? ZoomChanged;
     public event Action<int>? MagnifierSizeChanged;
     public event Action<double>? MagnifierZoomChanged;
@@ -314,6 +315,7 @@ public sealed class ComicCanvasControl : Control
     private double _panY;
     private bool _isPanning;
     private bool _panMoved;
+    private bool _guidedClickPending;
     private Point _panStartPos;
     private double _panStartX;
     private double _panStartY;
@@ -569,12 +571,26 @@ public sealed class ComicCanvasControl : Control
         InvalidateVisual();
     }
 
+    internal bool IsGuidedAnimTimerRunningForTest => _guidedAnimTimer?.IsEnabled == true;
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        _guidedAnimTimer?.Stop();
+        base.OnDetachedFromVisualTree(e);
+    }
+
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
         Focus();
         var pt = e.GetCurrentPoint(this);
         _lastPointerPos = pt.Position;
+
+        if (IsGuidedView)
+        {
+            _guidedClickPending = pt.Properties.IsLeftButtonPressed;
+            return;
+        }
 
         if (pt.Properties.IsLeftButtonPressed || pt.Properties.IsMiddleButtonPressed)
         {
@@ -593,7 +609,7 @@ public sealed class ComicCanvasControl : Control
         var pos = e.GetPosition(this);
         _lastPointerPos = pos;
 
-        if (_isPanning)
+        if (_isPanning && !IsGuidedView)
         {
             double dx = pos.X - _panStartPos.X;
             double dy = pos.Y - _panStartPos.Y;
@@ -619,6 +635,21 @@ public sealed class ComicCanvasControl : Control
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (_guidedClickPending)
+        {
+            _guidedClickPending = false;
+            if (e.InitialPressMouseButton == MouseButton.Left && ClickToTurnPage)
+            {
+                var pos = e.GetPosition(this);
+                double xRatio = Bounds.Width > 0 ? pos.X / Bounds.Width : 0.5;
+                if (xRatio < 0.35)
+                    PageTurnRequested?.Invoke(-1);
+                else if (xRatio > 0.65)
+                    PageTurnRequested?.Invoke(1);
+            }
+            return;
+        }
+
         if (!_isPanning) return;
 
         bool moved = _panMoved;
@@ -643,6 +674,7 @@ public sealed class ComicCanvasControl : Control
         base.OnPointerCaptureLost(e);
         _isPanning = false;
         _panMoved = false;
+        _guidedClickPending = false;
         Cursor = Cursor.Default;
     }
 
@@ -651,6 +683,18 @@ public sealed class ComicCanvasControl : Control
         base.OnPointerWheelChanged(e);
         double deltaY = e.Delta.Y;
         if (Math.Abs(deltaY) < 0.001) return;
+
+        if (IsGuidedView)
+        {
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+            {
+                e.Handled = true;
+                return;
+            }
+            GuidedPanelWheelRequested?.Invoke(deltaY < 0 ? 1 : -1);
+            e.Handled = true;
+            return;
+        }
 
         if (MagnifierActive)
         {
@@ -792,27 +836,35 @@ public sealed class ComicCanvasControl : Control
         int destH = Math.Clamp((int)Math.Ceiling(screenRect.Height / scale), 1, 8192);
 
         var result = new SKBitmap(new SKImageInfo(destW, destH, SKColorType.Bgra8888, SKAlphaType.Premul));
-        using var canvas = new SKCanvas(result);
-        canvas.Clear(SKColors.White);
-        canvas.Translate(-(float)(screenRect.X / scale), -(float)(screenRect.Y / scale));
+        try
+        {
+            using var canvas = new SKCanvas(result);
+            canvas.Clear(SKColors.White);
+            canvas.Translate(-(float)(screenRect.X / scale), -(float)(screenRect.Y / scale));
 
-        using var paintScope = ComicDrawOperation.CreateFilteredPaint(
-            PreviewOriginal, Brightness, Contrast, Sharp, Gamma,
-            BlackLevel, Exposure, TempOriginal, TempIntended, Saturation,
-            GrayscaleClean, WarmPaper, InvertColors);
-        ComicDrawOperation.DrawPages(
-            canvas,
-            paintScope.Paint,
-            leftBmp,
-            rightBmp,
-            new Rect(0, 0, Bounds.Width / scale, Bounds.Height / scale),
-            panX / scale,
-            panY / scale,
-            Rotation,
-            1.0);
+            using var paintScope = ComicDrawOperation.CreateFilteredPaint(
+                PreviewOriginal, Brightness, Contrast, Sharp, Gamma,
+                BlackLevel, Exposure, TempOriginal, TempIntended, Saturation,
+                GrayscaleClean, WarmPaper, InvertColors);
+            ComicDrawOperation.DrawPages(
+                canvas,
+                paintScope.Paint,
+                leftBmp,
+                rightBmp,
+                new Rect(0, 0, Bounds.Width / scale, Bounds.Height / scale),
+                panX / scale,
+                panY / scale,
+                Rotation,
+                1.0);
 
-        canvas.Flush();
-        return result;
+            canvas.Flush();
+            return result;
+        }
+        catch
+        {
+            result.Dispose();
+            throw;
+        }
     }
 
     public sealed class FilteredPaintScope : IDisposable
@@ -870,10 +922,18 @@ public sealed class ComicCanvasControl : Control
     internal static void DrawBitmapWithSampling(SKCanvas canvas, SKBitmap bmp, SKRect destRect, SKPaint paint)
         => ComicDrawOperation.DrawBitmapWithSamplingCore(canvas, bmp, destRect, paint);
 
+    internal static IDisposable CreateDrawOperationForTest(SharedBitmap? left, SharedBitmap? right)
+        => new ComicDrawOperation(
+            new Rect(0, 0, 100, 100),
+            left, right,
+            1.0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0,
+            false, false, false, false, Colors.Black,
+            0, 0, false, default, 220, 2.0);
+
     private sealed class ComicDrawOperation : ICustomDrawOperation
     {
-        private readonly SharedBitmap? _leftRef;
-        private readonly SharedBitmap? _rightRef;
+        private SharedBitmap? _leftRef;
+        private SharedBitmap? _rightRef;
         private readonly double _scale;
         private readonly int _rotation;
         private readonly int _brightness;
@@ -972,8 +1032,8 @@ public sealed class ComicCanvasControl : Control
 
         public void Dispose()
         {
-            _leftRef?.Release();
-            _rightRef?.Release();
+            Interlocked.Exchange(ref _leftRef, null)?.Release();
+            Interlocked.Exchange(ref _rightRef, null)?.Release();
         }
         public bool HitTest(Point p) => Bounds.Contains(p);
         public bool Equals(ICustomDrawOperation? other) => false;

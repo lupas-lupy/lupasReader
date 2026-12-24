@@ -28,7 +28,7 @@ public sealed class ZipComicSource : IComicSource
     public ZipComicSource(string filePath)
     {
         FilePath = filePath;
-        _stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        _stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         ZipArchive? archive = null;
         try
         {
@@ -55,6 +55,7 @@ public sealed class ZipComicSource : IComicSource
             var rawEntries = _archive.Entries
                 .Where(e => !string.IsNullOrEmpty(e.Name) && ComicSourceHelpers.IsImageFile(e.FullName))
                 .Select(e => (Entry: e, Rel: ComicSourceHelpers.NormalizeRelativePath(e.FullName)))
+                .Where(x => !ComicSourceHelpers.IsMacOsMetadataPath(x.Rel))
                 .OrderBy(x => x.Rel, NaturalSortComparer.Instance)
                 .ToList();
 

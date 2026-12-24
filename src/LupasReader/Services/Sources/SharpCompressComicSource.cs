@@ -31,12 +31,13 @@ public abstract class SharpCompressComicSource : IComicSource
     private volatile bool _disposed;
     private int _resourcesDisposed;
 
-    private readonly byte[]? _comicInfoBytes;
-    private readonly string? _comicInfoRelPath;
+    private volatile byte[]? _comicInfoBytes;
+    private volatile string? _comicInfoRelPath;
+    private volatile ComicMetadata? _metadata;
     public string FilePath { get; }
     public IReadOnlyList<ComicPage> Pages { get; }
     public IReadOnlyList<ChapterInfo> Chapters { get; }
-    public ComicMetadata? Metadata { get; }
+    public ComicMetadata? Metadata => _metadata;
     public bool IsSolidStream { get; }
     internal Exception? LastSolidReadError { get; private set; }
     public string? ComicInfoRelativePath => _comicInfoRelPath;
@@ -65,7 +66,7 @@ public abstract class SharpCompressComicSource : IComicSource
                         xs.CopyTo(ms);
                         _comicInfoBytes = ms.ToArray();
                         _comicInfoRelPath = ComicSourceHelpers.NormalizeRelativePath(xmlEntry.Key!);
-                        Metadata = ComicInfoParser.Parse(_comicInfoBytes);
+                        _metadata = ComicInfoParser.Parse(_comicInfoBytes);
                     }
                     catch { }
                 }
@@ -74,6 +75,7 @@ public abstract class SharpCompressComicSource : IComicSource
             var rawEntries = archive.Entries
                 .Where(e => !e.IsDirectory && !string.IsNullOrEmpty(e.Key) && ComicSourceHelpers.IsImageFile(e.Key))
                 .Select(e => (Entry: e, Rel: ComicSourceHelpers.NormalizeRelativePath(e.Key!)))
+                .Where(x => !ComicSourceHelpers.IsMacOsMetadataPath(x.Rel))
                 .OrderBy(x => x.Rel, NaturalSortComparer.Instance)
                 .ToList();
 
@@ -156,6 +158,27 @@ public abstract class SharpCompressComicSource : IComicSource
         }
     }
 
+    private static byte[] ReadEntryBytes(IReader reader, CancellationToken ct, int maxBytes = int.MaxValue)
+    {
+        int initCap = reader.Entry.Size > 0 && reader.Entry.Size < maxBytes && reader.Entry.Size < int.MaxValue
+            ? (int)reader.Entry.Size
+            : 65536;
+        using var es = reader.OpenEntryStream();
+        using var ms = new MemoryStream(initCap);
+        var buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = es.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            total += read;
+            if (total > maxBytes)
+                throw new InvalidDataException($"Entry exceeds maximum allowed size ({maxBytes} bytes).");
+            ms.Write(buffer, 0, read);
+        }
+        return ms.ToArray();
+    }
+
     private void RunSolidBackgroundReader(CancellationToken ct)
     {
         try
@@ -169,12 +192,25 @@ public abstract class SharpCompressComicSource : IComicSource
                     continue;
 
                 var rel = ComicSourceHelpers.NormalizeRelativePath(reader.Entry.Key);
+                if (_comicInfoBytes is null &&
+                    string.Equals(Path.GetFileName(rel), "ComicInfo.xml", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        var xmlBytes = ReadEntryBytes(reader, ct, ComicInfoParser.MaxXmlBytes);
+                        _comicInfoRelPath = rel;
+                        _comicInfoBytes = xmlBytes;
+                        _metadata = ComicInfoParser.Parse(xmlBytes);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch { }
+                    continue;
+                }
+
                 if (!_relToIndex.TryGetValue(rel, out int pageIndex))
                     continue;
 
-                using var ms = new MemoryStream(reader.Entry.Size > 0 && reader.Entry.Size < int.MaxValue ? (int)reader.Entry.Size : 65536);
-                reader.WriteEntryTo(ms);
-                var bytes = ms.ToArray();
+                var bytes = ReadEntryBytes(reader, ct);
 
                 StoreSolidPage(pageIndex, bytes);
                 if (_solidWaiters.TryRemove(pageIndex, out var tcs))
@@ -256,9 +292,9 @@ public abstract class SharpCompressComicSource : IComicSource
                     if (!string.Equals(rel, targetRel, StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    using var ms = new MemoryStream(reader.Entry.Size > 0 && reader.Entry.Size < int.MaxValue ? (int)reader.Entry.Size : 65536);
-                    reader.WriteEntryTo(ms);
-                    return ms.ToArray();
+                    var bytes = ReadEntryBytes(reader, ct);
+                    StoreSolidPage(index, bytes);
+                    return bytes;
                 }
                 return null;
             }, ct).ConfigureAwait(false);

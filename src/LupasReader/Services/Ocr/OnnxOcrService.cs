@@ -209,10 +209,24 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
     private readonly OnnxSessionPool<InferenceSession> _sessionPool = new();
 
     private OcrModelInventory? _cachedInventory;
+    private string? _preferredDetector;
+
+    public string? PreferredDetector
+    {
+        get => _preferredDetector;
+        set
+        {
+            if (string.Equals(_preferredDetector, value, StringComparison.OrdinalIgnoreCase))
+                return;
+            _preferredDetector = value;
+            lock (_sync)
+                _cachedInventory = null;
+        }
+    }
 
     public OnnxOcrService(Func<OcrModelInventory>? inventoryProvider = null)
     {
-        _inventoryProvider = inventoryProvider ?? (() => OcrModelDiscovery.DiscoverModels());
+        _inventoryProvider = inventoryProvider ?? (() => OcrModelDiscovery.DiscoverModelsWithPreference(_preferredDetector));
     }
 
     public bool IsSupported => GetInventory().IsReady;
@@ -272,6 +286,7 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         using var snapshot = bitmap.Copy();
         if (snapshot is null)
             return new OcrRecognitionResult(false, "");
+        snapshot.SetImmutable();
 
         try
         {
@@ -300,7 +315,11 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         using (detLease)
         using (recLease)
         {
-            var boxes = DetectTextBoxes(detLease.Value, bitmap, ct);
+            using var sourceImage = SKImage.FromBitmap(bitmap);
+            if (sourceImage is null)
+                return new OcrRecognitionResult(false, "");
+
+            var boxes = DetectTextBoxes(detLease.Value, sourceImage, bitmap.Width, bitmap.Height, ct);
             if (boxes.Count == 0 && Math.Max(bitmap.Width, bitmap.Height) < 280)
                 boxes.Add(new SKRectI(0, 0, bitmap.Width, bitmap.Height));
 
@@ -317,7 +336,7 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
                 if (box.Width < 3 || box.Height < 3)
                     continue;
 
-                string text = RecognizeBox(recLease.Value, charset, bitmap, box);
+                string text = RecognizeBox(recLease.Value, charset, sourceImage, box);
                 text = OcrTextPostProcessor.CleanLine(text);
                 if (string.IsNullOrWhiteSpace(text))
                     continue;
@@ -389,7 +408,7 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         return list;
     }
 
-    private static DiscoveredOcrRecModel? SelectRecModel(IReadOnlyList<DiscoveredOcrRecModel> models, string? languageTag)
+    internal static DiscoveredOcrRecModel? SelectRecModel(IReadOnlyList<DiscoveredOcrRecModel> models, string? languageTag)
     {
         if (models.Count == 0)
             return null;
@@ -409,16 +428,27 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         if (prefixMatch is not null)
             return prefixMatch;
 
-        return models.FirstOrDefault(m => string.Equals(m.Tag, "en", StringComparison.OrdinalIgnoreCase))
+        bool isCjk = shortCode.Equals("zh", StringComparison.OrdinalIgnoreCase) ||
+                     shortCode.Equals("ja", StringComparison.OrdinalIgnoreCase) ||
+                     shortCode.Equals("ko", StringComparison.OrdinalIgnoreCase);
+
+        if (isCjk)
+        {
+            return models.FirstOrDefault(m => string.Equals(m.Tag, "multi", StringComparison.OrdinalIgnoreCase))
+                ?? models.FirstOrDefault(m => string.Equals(m.Tag, "latin", StringComparison.OrdinalIgnoreCase))
+                ?? models.FirstOrDefault(m => string.Equals(m.Tag, "en", StringComparison.OrdinalIgnoreCase))
+                ?? models[0];
+        }
+
+        return models.FirstOrDefault(m => string.Equals(m.Tag, "latin", StringComparison.OrdinalIgnoreCase))
+            ?? models.FirstOrDefault(m => string.Equals(m.Tag, "en", StringComparison.OrdinalIgnoreCase))
             ?? models.FirstOrDefault(m => string.Equals(m.Tag, "multi", StringComparison.OrdinalIgnoreCase))
             ?? models[0];
     }
 
-    private static unsafe List<SKRectI> DetectTextBoxes(InferenceSession detSession, SKBitmap bitmap, CancellationToken ct)
+    private static unsafe List<SKRectI> DetectTextBoxes(InferenceSession detSession, SKImage sourceImage, int srcW, int srcH, CancellationToken ct)
     {
         const int pad = 16;
-        int srcW = bitmap.Width;
-        int srcH = bitmap.Height;
         int paddedW = srcW + pad * 2;
         int paddedH = srcH + pad * 2;
 
@@ -436,15 +466,11 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         using (var canvas = new SKCanvas(canvasBmp))
         {
             canvas.Clear(SKColors.White);
-            using var img = SKImage.FromBitmap(bitmap);
-            if (img is not null)
-            {
-                canvas.DrawImage(
-                    img,
-                    new SKRect(0, 0, srcW, srcH),
-                    new SKRect(pad * scale, pad * scale, (pad + srcW) * scale, (pad + srcH) * scale),
-                    new SKSamplingOptions(SKCubicResampler.Mitchell));
-            }
+            canvas.DrawImage(
+                sourceImage,
+                new SKRect(0, 0, srcW, srcH),
+                new SKRect(pad * scale, pad * scale, (pad + srcW) * scale, (pad + srcH) * scale),
+                new SKSamplingOptions(SKCubicResampler.Mitchell));
             canvas.Flush();
         }
 
@@ -452,7 +478,11 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         var span = tensor.Buffer.Span;
         int hw = targetW * targetH;
 
-        byte* ptr = (byte*)canvasBmp.GetPixels().ToPointer();
+        IntPtr canvasPixels = canvasBmp.GetPixels();
+        if (canvasPixels == IntPtr.Zero)
+            return [];
+
+        byte* ptr = (byte*)canvasPixels.ToPointer();
         int rowBytes = canvasBmp.RowBytes;
 
         const float meanR = 0.485f, meanG = 0.456f, meanB = 0.406f;
@@ -626,7 +656,7 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
     private static unsafe string RecognizeBox(
         InferenceSession recSession,
         IReadOnlyList<string> charset,
-        SKBitmap source,
+        SKImage sourceImage,
         SKRectI box)
     {
         const int targetH = 48;
@@ -636,15 +666,11 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         using (var canvas = new SKCanvas(cropBmp))
         {
             canvas.Clear(SKColors.White);
-            using var img = SKImage.FromBitmap(source);
-            if (img is not null)
-            {
-                canvas.DrawImage(
-                    img,
-                    new SKRect(box.Left, box.Top, box.Right, box.Bottom),
-                    new SKRect(0, 0, targetW, targetH),
-                    new SKSamplingOptions(SKCubicResampler.Mitchell));
-            }
+            canvas.DrawImage(
+                sourceImage,
+                new SKRect(box.Left, box.Top, box.Right, box.Bottom),
+                new SKRect(0, 0, targetW, targetH),
+                new SKSamplingOptions(SKCubicResampler.Mitchell));
             canvas.Flush();
         }
 
@@ -652,7 +678,11 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         var span = tensor.Buffer.Span;
         int hw = targetW * targetH;
 
-        byte* ptr = (byte*)cropBmp.GetPixels().ToPointer();
+        IntPtr cropPixels = cropBmp.GetPixels();
+        if (cropPixels == IntPtr.Zero)
+            return "";
+
+        byte* ptr = (byte*)cropPixels.ToPointer();
         int rowBytes = cropBmp.RowBytes;
         for (int y = 0; y < targetH; y++)
         {

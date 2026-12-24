@@ -15,6 +15,7 @@ using LupasReader.Data;
 using LupasReader.Services.Epub;
 using LupasReader.Services.Translation;
 using LupasReader.ViewModels;
+using LupasReader.Views.Helpers;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace LupasReader.Views;
@@ -22,10 +23,6 @@ namespace LupasReader.Views;
 public partial class EpubReaderView : UserControl
 {
     private const double EdgeRevealZonePx = 16.0;
-    private static readonly IBrush SearchMatchBrush = new SolidColorBrush(Color.FromArgb(145, 255, 210, 63));
-    private static readonly IBrush TtsHighlightBrush = new SolidColorBrush(Color.FromArgb(78, 123, 97, 255));
-    private static readonly IBrush TtsHighlightSoftBrush = new SolidColorBrush(Color.FromArgb(26, 123, 97, 255));
-    private static readonly IBrush TtsHighlightBorderBrush = new SolidColorBrush(Color.FromArgb(220, 145, 120, 255));
 
     private EpubReaderViewModel? _vm;
     private bool _isResizingToc;
@@ -33,38 +30,33 @@ public partial class EpubReaderView : UserControl
     private double _resizeStartWidth;
     private Point? _paginatedPressPos;
     private bool _hadSelectionOnPress;
-    private bool _isDraggingTts;
-    private Point _ttsDragStartPointer;
-    private Point _ttsDragStartOffset;
-    private readonly TranslateTransform _ttsPlayerTransform = new(14, 50);
+    private readonly FloatingPanelDragHelper _ttsDrag;
     private readonly TranslateTransform _ttsSettingsTransform = new(14, 126);
-    private bool _isDraggingDictionary;
-    private Point _dictionaryDragStartPointer;
-    private Point _dictionaryDragStartOffset;
-    private bool _dictionaryPositioned;
-    private readonly TranslateTransform _dictionaryTransform = new(0, 54);
+    private readonly FloatingPanelDragHelper _dictionaryDrag;
     private readonly TranslateTransform _selectionToolbarTransform = new(0, 12);
     private Control? _activeSelectionControl;
     private readonly DispatcherTimer _topHideTimer;
-    private TranslationWindowViewModel? _translationVm;
-    private readonly TranslateTransform _translationTransform = new(0, 54);
-    private bool _translationPositioned;
-    private bool _isDraggingTranslation;
-    private Point _translationDragStartPointer;
-    private Point _translationDragStartOffset;
-    private bool _isResizingTranslation;
-    private string _translationResizeDir = "";
-    private Point _translationResizeStartPointer;
-    private Size _translationResizeStartSize;
-    private readonly TranslateTransform _optionsTransform = new();
-    private readonly TranslateTransform _footnoteTransform = new();
-    private bool _isDraggingOptions;
-    private bool _optionsPositioned;
-    private Point _optionsDragStartPointer;
-    private Point _optionsDragStartOffset;
     private readonly DispatcherTimer _bottomHideTimer;
-    private readonly Dictionary<string, Size?> _imageSizeCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<Bitmap> _renderedBitmaps = [];
+    private readonly DispatcherTimer _resizeDebounceTimer;
+    private double _pendingViewportWidth;
+    private double _pendingViewportHeight;
+    private double _lastViewportWidth = double.NaN;
+    private TranslationWindowViewModel? _translationVm;
+    private readonly FloatingPanelDragHelper _translationDrag;
+    private readonly FloatingPanelDragHelper _optionsDrag;
+    private readonly TranslateTransform _footnoteTransform = new();
+    private readonly EpubBlockRenderer _blockRenderer = new();
+    private ContextMenu? _sharedTextContextMenu;
+    private MenuItem? _ctxCopyItem;
+    private MenuItem? _ctxDictItem;
+    private MenuItem? _ctxTranslateItem;
+    private MenuItem? _ctxGoogleItem;
+    private MenuItem? _ctxDeepLItem;
+    private MenuItem? _ctxBingItem;
+    private TranslationModelInventory? _cachedTranslationInventory;
+    private DateTime _translationInventoryUtc = DateTime.MinValue;
+    private bool _translationInventoryRefreshing;
+    private static readonly TimeSpan TranslationInventoryCacheTtl = TimeSpan.FromSeconds(10);
 
     private (int ChapterBlockIndex, int StartChar, int EndChar, string SelectedText)? _pendingSelection;
     private EbookHighlightEntry? _editingHighlightNote;
@@ -80,11 +72,37 @@ public partial class EpubReaderView : UserControl
     public EpubReaderView()
     {
         InitializeComponent();
-        TtsPlayerPanel.RenderTransform = _ttsPlayerTransform;
+        _ttsDrag = new FloatingPanelDragHelper(
+            RootGrid,
+            TtsPlayerPanel,
+            margin: 12,
+            onPositionChanged: () =>
+            {
+                if (_vm?.IsTtsSettingsOpen == true)
+                    PositionTtsSettingsPanel();
+            });
+        _ttsDrag.Transform.X = 14;
+        _ttsDrag.Transform.Y = 50;
+
+        _dictionaryDrag = new FloatingPanelDragHelper(
+            RootGrid,
+            DictionaryPanel,
+            margin: 12,
+            defaultPlacement: (host, panel) => new Point(host.Width - panel.Width - 16, 54));
+
+        _translationDrag = new FloatingPanelDragHelper(
+            RootGrid,
+            TranslationPanel,
+            margin: 12,
+            defaultPlacement: (host, panel) => new Point((host.Width - panel.Width) / 2.0, Math.Max(54, (host.Height - panel.Height) / 2.0)));
+
+        _optionsDrag = new FloatingPanelDragHelper(
+            RootGrid,
+            OptionsPanel,
+            margin: 12,
+            defaultPlacement: (host, panel) => new Point(Math.Max(12, host.Width - panel.Width - 14), 50));
+
         TtsSettingsPanel.RenderTransform = _ttsSettingsTransform;
-        DictionaryPanel.RenderTransform = _dictionaryTransform;
-        TranslationPanel.RenderTransform = _translationTransform;
-        OptionsPanel.RenderTransform = _optionsTransform;
         FootnotePopup.RenderTransform = _footnoteTransform;
         SelectionToolbar.RenderTransform = _selectionToolbarTransform;
         RootGrid.AddHandler(PointerPressedEvent, OnRootPointerPressedTunnel, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -112,13 +130,27 @@ public partial class EpubReaderView : UserControl
         _bottomHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _bottomHideTimer.Tick += (_, _) => OnHideTimerTick(isTop: false);
 
+        _resizeDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        _resizeDebounceTimer.Tick += (_, _) =>
+        {
+            _resizeDebounceTimer.Stop();
+            ApplyPendingViewportResize();
+        };
+
         DetachedFromVisualTree += (_, _) =>
         {
             _topHideTimer.Stop();
             _bottomHideTimer.Stop();
+            _resizeDebounceTimer.Stop();
             ScrollBlocksPanel.Children.Clear();
             PaginatedBlocksPanel.Children.Clear();
-            ClearAndDisposeRenderedBitmaps();
+            _blockRenderer.ClearAndDisposeRenderedBitmaps();
+            _activeSelectionControl = null;
+            _activeTtsControl = null;
+            _activeTtsParagraph = null;
+            _pendingSelection = null;
+            _editingHighlightNote = null;
+            _pendingScrollTarget = null;
             _translationVm?.Dispose();
             _translationVm = null;
             TranslationPanel.DataContext = null;
@@ -128,10 +160,10 @@ public partial class EpubReaderView : UserControl
         ReadingHost.SizeChanged += (_, e) =>
         {
             if (_vm is null) return;
-            _preserveSelectionOnNextRender = true;
-            _vm.UpdateViewportSize(e.NewSize.Width, e.NewSize.Height);
-            if (_vm.IsScrollMode && (_vm.JustifyText || _vm.IsFullPageFirstImage))
-                RenderBlocks();
+            _pendingViewportWidth = e.NewSize.Width;
+            _pendingViewportHeight = e.NewSize.Height;
+            _resizeDebounceTimer.Stop();
+            _resizeDebounceTimer.Start();
         };
 
         AddHandler(PointerMovedEvent, OnRootPointerMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -146,8 +178,6 @@ public partial class EpubReaderView : UserControl
             {
                 return;
             }
-            if (_vm?.IsFootnotePopupOpen == true && !FootnotePopup.IsPointerOver)
-                _vm.CloseFootnotePopup();
             ReadingHost.Focus();
         }, RoutingStrategies.Tunnel);
     }
@@ -166,9 +196,10 @@ public partial class EpubReaderView : UserControl
         }
 
         _vm = vm;
-        _imageSizeCache.Clear();
+        _blockRenderer.ClearImageSizeCache();
         _pendingScrollTarget = null;
         _contentUpdatePending = false;
+        _lastViewportWidth = double.NaN;
         if (_vm is not null)
         {
             _vm.ContentUpdated += OnContentUpdated;
@@ -176,8 +207,9 @@ public partial class EpubReaderView : UserControl
             _vm.ScrollToBlockRequested += OnScrollToBlockRequested;
             _vm.ScrollRestoreRequested += OnScrollRestoreRequested;
             _vm.PropertyChanged += OnVmPropertyChanged;
-            _vm.PageHeightMeasurer = blocks => MeasurePageHeight(blocks, _vm);
+            _vm.PageHeightMeasurer = blocks => _blockRenderer.MeasurePageHeight(blocks, _vm);
             _vm.ReadCurrentScrollOffset = () => ChapterScroll.Offset.Y;
+            _lastViewportWidth = ReadingHost.Bounds.Width;
             _vm.UpdateViewportSize(ReadingHost.Bounds.Width, ReadingHost.Bounds.Height);
             RenderBlocks();
             UpdateFullscreenBarsOverlay();
@@ -187,18 +219,19 @@ public partial class EpubReaderView : UserControl
         {
             ScrollBlocksPanel.Children.Clear();
             PaginatedBlocksPanel.Children.Clear();
-            ClearAndDisposeRenderedBitmaps();
+            _blockRenderer.ClearAndDisposeRenderedBitmaps();
         }
     }
 
-    private void ClearAndDisposeRenderedBitmaps()
+    private void ApplyPendingViewportResize()
     {
-        if (_renderedBitmaps.Count == 0) return;
-        foreach (var bmp in _renderedBitmaps)
-        {
-            try { bmp.Dispose(); } catch { }
-        }
-        _renderedBitmaps.Clear();
+        if (_vm is null) return;
+        bool widthChanged = double.IsNaN(_lastViewportWidth) || Math.Abs(_pendingViewportWidth - _lastViewportWidth) > 0.5;
+        _lastViewportWidth = _pendingViewportWidth;
+        _preserveSelectionOnNextRender = true;
+        _vm.UpdateViewportSize(_pendingViewportWidth, _pendingViewportHeight);
+        if (_vm.IsScrollMode && ((_vm.JustifyText && widthChanged) || _vm.IsFullPageFirstImage))
+            RenderBlocks();
     }
 
     private static void DisposeParagraphLayouts(Control root)
@@ -512,7 +545,8 @@ public partial class EpubReaderView : UserControl
         var otherPanel = _vm.IsPaginatedMode ? ScrollBlocksPanel : PaginatedBlocksPanel;
         otherPanel.Children.Clear();
         targetPanel.Children.Clear();
-        ClearAndDisposeRenderedBitmaps();
+        _blockRenderer.ClearAndDisposeRenderedBitmaps();
+        _activeSelectionControl = null;
         _activeTtsControl = null;
         _activeTtsParagraph = null;
         _lastTtsLineY = double.NaN;
@@ -520,7 +554,7 @@ public partial class EpubReaderView : UserControl
         SelectionToolbar.IsVisible = false;
         _pendingSelection = null;
 
-        PopulateBlocksPanel(targetPanel, _vm.VisibleBlocks, _vm, forMeasurement: false);
+        _blockRenderer.PopulateBlocksPanel(targetPanel, _vm.VisibleBlocks, _vm, forMeasurement: false, out _activeTtsControl);
 
         if (_activeTtsControl is not null)
         {
@@ -533,20 +567,8 @@ public partial class EpubReaderView : UserControl
         foreach (var jpc in targetPanel.GetVisualDescendants().OfType<JustifiedParagraphControl>())
         {
             var current = jpc;
-            current.SelectionStarted += () =>
-            {
-                SelectionToolbar.IsVisible = false;
-                foreach (var other in targetPanel.GetVisualDescendants().OfType<JustifiedParagraphControl>())
-                {
-                    if (!ReferenceEquals(other, current))
-                        other.ClearSelection();
-                }
-                foreach (var stb in targetPanel.GetVisualDescendants().OfType<SelectableTextBlock>())
-                {
-                    stb.ClearSelection();
-                }
-            };
-            current.ContextMenu = CreateTextContextMenu();
+            current.SelectionStarted += () => ClearOtherSelections(targetPanel, current);
+            current.ContextRequested += OnTextControlContextRequested;
             current.LinkClicked += (href, isFootnoteRef, localPt) => HandleLinkClicked(current, href, isFootnoteRef, localPt);
             current.SelectionCompleted += () =>
             {
@@ -566,7 +588,13 @@ public partial class EpubReaderView : UserControl
         foreach (var stb in targetPanel.GetVisualDescendants().OfType<SelectableTextBlock>())
         {
             var current = stb;
-            current.ContextMenu = CreateTextContextMenu();
+            current.ContextFlyout = null;
+            current.ContextRequested += OnTextControlContextRequested;
+            current.AddHandler(PointerPressedEvent, (_, e) =>
+            {
+                if (e.GetCurrentPoint(current).Properties.IsLeftButtonPressed)
+                    ClearOtherSelections(targetPanel, current);
+            }, RoutingStrategies.Tunnel, handledEventsToo: true);
             current.PointerReleased += (_, _) =>
             {
                 if (!string.IsNullOrWhiteSpace(current.SelectedText))
@@ -620,7 +648,7 @@ public partial class EpubReaderView : UserControl
                 {
                     if (stb.Tag is int idx && idx == sel.ChapterBlockIndex)
                     {
-                        int len = stb.Text?.Length ?? int.MaxValue;
+                        int len = GetSelectableTextLength(stb);
                         int s = Math.Clamp(sel.StartChar, 0, len);
                         int e = Math.Clamp(sel.EndChar, 0, len);
                         if (e > s)
@@ -637,6 +665,40 @@ public partial class EpubReaderView : UserControl
                 }
             }
         }
+    }
+
+    private void ClearOtherSelections(Panel targetPanel, Control except)
+    {
+        SelectionToolbar.IsVisible = false;
+        foreach (var other in targetPanel.GetVisualDescendants().OfType<JustifiedParagraphControl>())
+        {
+            if (!ReferenceEquals(other, except))
+                other.ClearSelection();
+        }
+        foreach (var stb in targetPanel.GetVisualDescendants().OfType<SelectableTextBlock>())
+        {
+            if (!ReferenceEquals(stb, except))
+                stb.ClearSelection();
+        }
+    }
+
+    private static int GetSelectableTextLength(SelectableTextBlock stb)
+    {
+        if (stb.Inlines is { Count: > 0 })
+        {
+            int total = 0;
+            foreach (var run in stb.Inlines.OfType<Run>())
+                total += run.Text?.Length ?? 0;
+            return total;
+        }
+        return stb.Text?.Length ?? 0;
+    }
+
+    private void OnTextControlContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (sender is not Control ctrl) return;
+        EnsureSharedTextContextMenu().Open(ctrl);
+        e.Handled = true;
     }
 
     public void FocusReadingSurface()
@@ -694,13 +756,13 @@ public partial class EpubReaderView : UserControl
         return true;
     }
 
-    private ContextMenu CreateTextContextMenu()
+    private ContextMenu EnsureSharedTextContextMenu()
     {
-        var copyItem = new MenuItem
-        {
-            Header = _vm?.Loc["epub.copySelection"] ?? "Copy"
-        };
-        copyItem.Click += async (_, _) =>
+        if (_sharedTextContextMenu is not null)
+            return _sharedTextContextMenu;
+
+        _ctxCopyItem = new MenuItem { Header = _vm?.Loc["epub.copySelection"] ?? "Copy" };
+        _ctxCopyItem.Click += async (_, _) =>
         {
             try
             {
@@ -713,8 +775,8 @@ public partial class EpubReaderView : UserControl
             HideSelectionToolbar();
         };
 
-        var dictItem = new MenuItem { Header = _vm?.Loc["epub.dictionary"] ?? "Dictionary" };
-        dictItem.Click += (_, _) =>
+        _ctxDictItem = new MenuItem { Header = _vm?.Loc["epub.dictionary"] ?? "Dictionary" };
+        _ctxDictItem.Click += (_, _) =>
         {
             var sel = GetSelectedText();
             HideSelectionToolbar();
@@ -722,79 +784,128 @@ public partial class EpubReaderView : UserControl
                 _vm?.LookupWord(sel);
         };
 
-        var googleItem = new MenuItem { Header = _vm?.Loc["epub.translateGoogle"] ?? "Google Translate" };
-        googleItem.Click += (_, _) => OpenTranslationInBrowser("google");
+        _ctxGoogleItem = new MenuItem { Header = _vm?.Loc["epub.translateGoogle"] ?? "Google Translate" };
+        _ctxGoogleItem.Click += (_, _) => OpenTranslationInBrowser("google");
 
-        var deeplItem = new MenuItem { Header = _vm?.Loc["epub.translateDeepL"] ?? "DeepL" };
-        deeplItem.Click += (_, _) => OpenTranslationInBrowser("deepl");
+        _ctxDeepLItem = new MenuItem { Header = _vm?.Loc["epub.translateDeepL"] ?? "DeepL" };
+        _ctxDeepLItem.Click += (_, _) => OpenTranslationInBrowser("deepl");
 
-        var bingItem = new MenuItem { Header = _vm?.Loc["epub.translateBing"] ?? "Bing Translator" };
-        bingItem.Click += (_, _) => OpenTranslationInBrowser("bing");
+        _ctxBingItem = new MenuItem { Header = _vm?.Loc["epub.translateBing"] ?? "Bing Translator" };
+        _ctxBingItem.Click += (_, _) => OpenTranslationInBrowser("bing");
 
-        var translateItem = new MenuItem
+        _ctxTranslateItem = new MenuItem
         {
             Header = _vm?.Loc["epub.translateSelection"] ?? "Translate",
-            Items = { googleItem, deeplItem, bingItem }
+            Items = { _ctxGoogleItem, _ctxDeepLItem, _ctxBingItem }
         };
 
-        var menu = new ContextMenu
+        _sharedTextContextMenu = new ContextMenu
         {
-            Items = { copyItem, dictItem, new Separator(), translateItem }
+            Items = { _ctxCopyItem, _ctxDictItem, new Separator(), _ctxTranslateItem }
         };
-        menu.Opening += (_, _) =>
-        {
-            bool hasSelection = !string.IsNullOrWhiteSpace(GetSelectedText());
-            copyItem.IsEnabled = hasSelection;
-            dictItem.IsEnabled = hasSelection;
-            translateItem.IsEnabled = hasSelection;
+        _sharedTextContextMenu.Opening += OnTextContextMenuOpening;
+        return _sharedTextContextMenu;
+    }
 
-            translateItem.Items.Clear();
-            var inventory = TranslationModelDiscovery.DiscoverModels();
-            if (inventory.HasAnyModel)
+    private void OnTextContextMenuOpening(object? sender, EventArgs e)
+    {
+        if (_ctxCopyItem is null || _ctxDictItem is null || _ctxTranslateItem is null)
+            return;
+
+        _ctxCopyItem.Header = _vm?.Loc["epub.copySelection"] ?? "Copy";
+        _ctxDictItem.Header = _vm?.Loc["epub.dictionary"] ?? "Dictionary";
+        _ctxTranslateItem.Header = _vm?.Loc["epub.translateSelection"] ?? "Translate";
+        if (_ctxGoogleItem is not null) _ctxGoogleItem.Header = _vm?.Loc["epub.translateGoogle"] ?? "Google Translate";
+        if (_ctxDeepLItem is not null) _ctxDeepLItem.Header = _vm?.Loc["epub.translateDeepL"] ?? "DeepL";
+        if (_ctxBingItem is not null) _ctxBingItem.Header = _vm?.Loc["epub.translateBing"] ?? "Bing Translator";
+
+        bool hasSelection = !string.IsNullOrWhiteSpace(GetSelectedText());
+        _ctxCopyItem.IsEnabled = hasSelection;
+        _ctxDictItem.IsEnabled = hasSelection;
+        _ctxTranslateItem.IsEnabled = hasSelection;
+
+        PopulateTranslationMenuItems(_cachedTranslationInventory);
+
+        if (_cachedTranslationInventory is null || DateTime.UtcNow - _translationInventoryUtc > TranslationInventoryCacheTtl)
+            RefreshTranslationInventoryAsync();
+    }
+
+    private void RefreshTranslationInventoryAsync()
+    {
+        if (_translationInventoryRefreshing) return;
+        _translationInventoryRefreshing = true;
+        _ = Task.Run(() =>
+        {
+            TranslationModelInventory? inv = null;
+            try
             {
-                string localSuffix = _vm?.Loc["epub.translateLocalSuffix"] ?? "Local";
-                string bridgeSuffix = _vm?.Loc["epub.translateLocalBridgeSuffix"] ?? "Local, vía EN";
+                inv = TranslationModelDiscovery.DiscoverModels();
+            }
+            catch (Exception ex)
+            {
+                _vm?.Log?.Warn("Translation", "Error al descubrir modelos de traducción", ex);
+            }
+            Dispatcher.UIThread.Post(() =>
+            {
+                _translationInventoryRefreshing = false;
+                if (inv is null) return;
+                _cachedTranslationInventory = inv;
+                _translationInventoryUtc = DateTime.UtcNow;
+                if (_sharedTextContextMenu?.IsOpen == true)
+                    PopulateTranslationMenuItems(inv);
+            });
+        });
+    }
 
-                foreach (var model in inventory.Models)
-                {
-                    if (model.Descriptor.Kind != TranslationModelKind.OpusMt)
-                        continue;
+    private void PopulateTranslationMenuItems(TranslationModelInventory? inventory)
+    {
+        if (_ctxTranslateItem is null || _ctxGoogleItem is null || _ctxDeepLItem is null || _ctxBingItem is null)
+            return;
 
-                    string targetId = model.Descriptor.Id;
-                    var item = new MenuItem { Header = $"{model.Descriptor.DisplayName} ({localSuffix})" };
-                    item.Click += (_, _) => OpenLocalTranslationWindow(inventory, targetId);
-                    translateItem.Items.Add(item);
-                }
+        _ctxTranslateItem.Items.Clear();
+        if (inventory is { HasAnyModel: true })
+        {
+            string localSuffix = _vm?.Loc["epub.translateLocalSuffix"] ?? "Local";
+            string bridgeSuffix = _vm?.Loc["epub.translateLocalBridgeSuffix"] ?? "Local, vía EN";
 
-                foreach (var bridge in inventory.BridgePairs)
-                {
-                    string targetId = $"bridge:{bridge.SourceLang}-{bridge.TargetLang}";
-                    var item = new MenuItem
-                    {
-                        Header = $"{bridge.SourceLang.ToUpperInvariant()} → {bridge.TargetLang.ToUpperInvariant()} ({bridgeSuffix})"
-                    };
-                    item.Click += (_, _) => OpenLocalTranslationWindow(inventory, targetId);
-                    translateItem.Items.Add(item);
-                }
+            foreach (var model in inventory.Models)
+            {
+                if (model.Descriptor.Kind != TranslationModelKind.OpusMt)
+                    continue;
 
-                if (inventory.HasNllb)
-                {
-                    var nllbItem = new MenuItem
-                    {
-                        Header = _vm?.Loc["epub.translateNllb"] ?? "NLLB-200 (Multilingüe)..."
-                    };
-                    nllbItem.Click += (_, _) => OpenLocalTranslationWindow(inventory, "nllb-200");
-                    translateItem.Items.Add(nllbItem);
-                }
-
-                translateItem.Items.Add(new Separator());
+                string targetId = model.Descriptor.Id;
+                var item = new MenuItem { Header = $"{model.Descriptor.DisplayName} ({localSuffix})" };
+                item.Click += (_, _) => OpenLocalTranslationWindow(inventory, targetId);
+                _ctxTranslateItem.Items.Add(item);
             }
 
-            translateItem.Items.Add(googleItem);
-            translateItem.Items.Add(deeplItem);
-            translateItem.Items.Add(bingItem);
-        };
-        return menu;
+            foreach (var bridge in inventory.BridgePairs)
+            {
+                string targetId = $"bridge:{bridge.SourceLang}-{bridge.TargetLang}";
+                var item = new MenuItem
+                {
+                    Header = $"{bridge.SourceLang.ToUpperInvariant()} → {bridge.TargetLang.ToUpperInvariant()} ({bridgeSuffix})"
+                };
+                item.Click += (_, _) => OpenLocalTranslationWindow(inventory, targetId);
+                _ctxTranslateItem.Items.Add(item);
+            }
+
+            if (inventory.HasNllb)
+            {
+                var nllbItem = new MenuItem
+                {
+                    Header = _vm?.Loc["epub.translateNllb"] ?? "NLLB-200 (Multilingüe)..."
+                };
+                nllbItem.Click += (_, _) => OpenLocalTranslationWindow(inventory, "nllb-200");
+                _ctxTranslateItem.Items.Add(nllbItem);
+            }
+
+            _ctxTranslateItem.Items.Add(new Separator());
+        }
+
+        _ctxTranslateItem.Items.Add(_ctxGoogleItem);
+        _ctxTranslateItem.Items.Add(_ctxDeepLItem);
+        _ctxTranslateItem.Items.Add(_ctxBingItem);
     }
 
     private void OpenLocalTranslationWindow(TranslationModelInventory inventory, string targetId)
@@ -856,9 +967,10 @@ public partial class EpubReaderView : UserControl
         {
             Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore shell open failures on restricted environments.
+            _vm?.Log?.Warn("Translation", $"No se pudo abrir la traducción en el navegador: {ex.Message}", ex);
+            _vm?.ShowHud(ex.Message, force: true);
         }
     }
 
@@ -874,966 +986,15 @@ public partial class EpubReaderView : UserControl
         };
     }
 
-    private void PopulateBlocksPanel(
-        Panel panel,
-        IReadOnlyList<EpubContentBlock> blocks,
-        EpubReaderViewModel vm,
-        bool forMeasurement)
-    {
-        var textRunGroup = new List<EpubContentBlock>();
-
-        void FlushTextGroup()
-        {
-            if (textRunGroup.Count == 0) return;
-            panel.Children.Add(BuildGroupedSelectableText(textRunGroup, vm));
-            textRunGroup.Clear();
-        }
-
-        bool needsIndividualBlocks = vm.JustifyText ||
-                                     vm.EffectiveFirstLineIndent > 0.01 ||
-                                     Math.Abs(vm.EffectiveParagraphSpacing - 6) > 0.1 ||
-                                     vm.EffectiveRespectPublisherCss ||
-                                     blocks.Any(HasLinksOrSuperscripts);
-
-        EpubBlockKind? prevBlockKind = null;
-        foreach (var block in blocks)
-        {
-            var prevKind = prevBlockKind;
-            prevBlockKind = block.Kind;
-            int visibleIdx = -1;
-            if (!forMeasurement)
-            {
-                for (int vi = 0; vi < vm.VisibleBlocks.Count; vi++)
-                {
-                    if (ReferenceEquals(vm.VisibleBlocks[vi], block)) { visibleIdx = vi; break; }
-                }
-            }
-
-            if (forMeasurement)
-            {
-                if (needsIndividualBlocks || block.Kind is EpubBlockKind.Image or EpubBlockKind.Quote or EpubBlockKind.Divider or EpubBlockKind.Table)
-                {
-                    FlushTextGroup();
-                    Control? ctrl = block.Kind == EpubBlockKind.Image
-                        ? (TryGetImageSize(vm, block.ImagePath, out var imgSize)
-                            ? new Border { Height = ComputeInlineImageHeight(imgSize, vm), Margin = new Thickness(0, 8) }
-                            : null)
-                        : BuildBlockControl(block, vm, -1, false, prevKind);
-                    if (ctrl is not null)
-                        panel.Children.Add(ctrl);
-                }
-                else
-                {
-                    textRunGroup.Add(block);
-                }
-                continue;
-            }
-
-            bool isCurrentTtsBlock = vm.TtsActiveBlock is not null && ReferenceEquals(block, vm.TtsActiveBlock);
-            bool isTtsActive = vm.TtsHighlightParagraph && isCurrentTtsBlock;
-            int chapterBlockIndex = vm.GetChapterBlockIndex(block);
-
-            bool hasChapterHighlights = vm.Highlights.Any(h => h.ChapterIndex == vm.CurrentChapterIndex);
-            if (needsIndividualBlocks ||
-                !string.IsNullOrWhiteSpace(vm.SearchQuery) ||
-                isCurrentTtsBlock ||
-                hasChapterHighlights ||
-                block.Kind is EpubBlockKind.Image or EpubBlockKind.Quote or EpubBlockKind.Divider or EpubBlockKind.Table)
-            {
-                FlushTextGroup();
-                Control? ctrl = BuildBlockControl(block, vm, chapterBlockIndex, isTtsActive, prevKind);
-                if (ctrl is not null)
-                {
-                    if (isCurrentTtsBlock)
-                        _activeTtsControl = ctrl;
-                    panel.Children.Add(ctrl);
-                }
-            }
-            else
-            {
-                textRunGroup.Add(block);
-            }
-        }
-
-        FlushTextGroup();
-    }
-
-    private double MeasurePageHeight(IReadOnlyList<EpubContentBlock> blocks, EpubReaderViewModel vm)
-    {
-        if (blocks.Count == 0) return 0;
-        double colWidth = vm.EffectiveColumnWidth;
-        var panel = new StackPanel
-        {
-            Spacing = 12,
-            Width = colWidth
-        };
-        try
-        {
-            PopulateBlocksPanel(panel, blocks, vm, forMeasurement: true);
-            panel.Measure(new Size(colWidth, double.PositiveInfinity));
-            return panel.DesiredSize.Height;
-        }
-        finally
-        {
-            DisposeParagraphLayouts(panel);
-            panel.Children.Clear();
-        }
-    }
-
-    private bool TryGetImageSize(EpubReaderViewModel vm, string? imagePath, out Size size)
-    {
-        size = default;
-        if (string.IsNullOrEmpty(imagePath))
-            return false;
-
-        if (_imageSizeCache.TryGetValue(imagePath, out var cached))
-        {
-            if (cached.HasValue)
-            {
-                size = cached.Value;
-                return true;
-            }
-            return false;
-        }
-
-        var bytes = vm.Book.ReadResourceBytes(imagePath);
-        if (bytes is null || bytes.Length == 0)
-        {
-            _imageSizeCache[imagePath] = null;
-            return false;
-        }
-
-        try
-        {
-            using var ms = new MemoryStream(bytes);
-            using var bmp = new Bitmap(ms);
-            size = bmp.Size;
-            _imageSizeCache[imagePath] = size;
-            return size.Width > 0 && size.Height > 0;
-        }
-        catch
-        {
-            _imageSizeCache[imagePath] = null;
-            return false;
-        }
-    }
-
-    private static double ComputeInlineImageHeight(Size imgSize, EpubReaderViewModel vm)
-    {
-        if (imgSize.Width <= 0 || imgSize.Height <= 0)
-            return 1;
-        double maxW = Math.Max(100, vm.EffectiveColumnWidth);
-        double maxH = Math.Min(520, Math.Max(120, vm.UsableViewportHeight - 24));
-        double scale = Math.Min(1.0, Math.Min(maxW / imgSize.Width, maxH / imgSize.Height));
-        return Math.Max(1, Math.Ceiling(imgSize.Height * scale));
-    }
-
-    private static SelectableTextBlock BuildGroupedSelectableText(IReadOnlyList<EpubContentBlock> group, EpubReaderViewModel vm)
-    {
-        var tb = new SelectableTextBlock
-        {
-            FontFamily = vm.ReaderFontFamily,
-            FontSize = vm.FontSize,
-            FontWeight = vm.BaseTextWeight,
-            LineHeight = vm.FontSize * vm.LineHeight,
-            Foreground = vm.PageTextBrush,
-            TextWrapping = TextWrapping.Wrap,
-            TextAlignment = vm.JustifyText ? TextAlignment.Justify : TextAlignment.Left
-        };
-
-        var inlines = tb.Inlines ??= new InlineCollection();
-        for (int b = 0; b < group.Count; b++)
-        {
-            var block = group[b];
-            if (b > 0)
-            {
-                inlines.Add(new Run("\n\n"));
-            }
-
-            double scale = block.Kind switch
-            {
-                EpubBlockKind.Heading1 => 1.55,
-                EpubBlockKind.Heading2 => 1.32,
-                EpubBlockKind.Heading3 => 1.15,
-                _ => 1.0
-            };
-            FontWeight blockWeight = block.Kind switch
-            {
-                EpubBlockKind.Heading1 or EpubBlockKind.Heading2 => FontWeight.Bold,
-                EpubBlockKind.Heading3 => vm.Heading3Weight,
-                _ => vm.BaseTextWeight
-            };
-
-            if (block.Kind == EpubBlockKind.ListItem)
-            {
-                inlines.Add(new Run("• ")
-                {
-                    FontSize = vm.FontSize * scale,
-                    FontWeight = blockWeight
-                });
-            }
-
-            foreach (var span in block.Inlines)
-            {
-                var run = new Run(span.Text)
-                {
-                    FontSize = vm.FontSize * scale,
-                    FontWeight = span.Bold ? FontWeight.Bold : blockWeight
-                };
-                if (span.Italic) run.FontStyle = FontStyle.Italic;
-                if (span.Underline) run.TextDecorations = TextDecorations.Underline;
-                if (span.Code)
-                    run.FontFamily = new FontFamily("Cascadia Code, Consolas, Courier New, monospace");
-                inlines.Add(run);
-            }
-        }
-
-        return tb;
-    }
-
-    private Control? BuildBlockControl(EpubContentBlock block, EpubReaderViewModel vm, int chapterBlockIndex, bool isTtsActive, EpubBlockKind? prevBlockKind = null)
-    {
-        Control? result = BuildBlockControlCore(block, vm, chapterBlockIndex, prevBlockKind);
-        if (result is not null && vm.EffectiveRespectPublisherCss && block.Style is { HasBoxDecoration: true } box && block.Kind is not (EpubBlockKind.Quote or EpubBlockKind.Image or EpubBlockKind.Divider or EpubBlockKind.Table))
-        {
-            result = WrapInCssBox(result, box, vm);
-        }
-        if (result is not null && isTtsActive)
-        {
-            bool hasLineTracker = vm.TtsTrackingModeIndex > 0 && block.Kind is not EpubBlockKind.Table;
-            return new Border
-            {
-                Background = hasLineTracker ? TtsHighlightSoftBrush : TtsHighlightBrush,
-                BorderBrush = TtsHighlightBorderBrush,
-                BorderThickness = new Thickness(3, 0, 0, 0),
-                CornerRadius = new CornerRadius(0, 6, 6, 0),
-                Padding = new Thickness(10, 4, 6, 4),
-                Margin = new Thickness(-13, -4, -6, -4),
-                Child = result
-            };
-        }
-        return result;
-    }
-
-    private static Border WrapInCssBox(Control child, EpubBlockStyle box, EpubReaderViewModel vm)
-    {
-        Color pageBg = vm.PageBackgroundColor;
-        IBrush? bgBrush = null;
-        if (!string.IsNullOrEmpty(box.BackgroundHex) && Color.TryParse(box.BackgroundHex, out var rawBg))
-            bgBrush = new SolidColorBrush(EpubContrastHelper.AdaptBoxBackground(rawBg, pageBg));
-
-        IBrush borderBrush = vm.PageMutedBrush;
-        if (!string.IsNullOrEmpty(box.BorderColorHex) && Color.TryParse(box.BorderColorHex, out var rawBc))
-            borderBrush = new SolidColorBrush(EpubContrastHelper.EnsureReadableForeground(rawBc, pageBg, 2.2));
-
-        double bTop = box.BorderTopPx ?? 0;
-        double bRight = box.BorderRightPx ?? 0;
-        double bBottom = box.BorderBottomPx ?? 0;
-        double bLeft = box.BorderLeftPx ?? 0;
-        double pTop = box.PaddingTopPx ?? 8;
-        double pRight = box.PaddingRightPx ?? 12;
-        double pBottom = box.PaddingBottomPx ?? 8;
-        double pLeft = box.PaddingLeftPx ?? 12;
-        double mTop = box.MarginTopPx ?? 4;
-        double mBottom = box.MarginBottomPx ?? vm.EffectiveParagraphSpacing;
-
-        return new Border
-        {
-            Background = bgBrush,
-            BorderBrush = borderBrush,
-            BorderThickness = new Thickness(bLeft, bTop, bRight, bBottom),
-            CornerRadius = new CornerRadius(box.BorderRadiusPx ?? 4),
-            Padding = new Thickness(pLeft, pTop, pRight, pBottom),
-            Margin = new Thickness(0, mTop, 0, mBottom),
-            Child = child
-        };
-    }
-
-    private Control? BuildBlockControlCore(EpubContentBlock block, EpubReaderViewModel vm, int chapterBlockIndex, EpubBlockKind? prevBlockKind = null)
-    {
-        switch (block.Kind)
-        {
-            case EpubBlockKind.Divider:
-                return new Border
-                {
-                    Height = 1,
-                    Margin = new Thickness(0, 10),
-                    Background = vm.PageMutedBrush,
-                    Opacity = 0.35
-                };
-
-            case EpubBlockKind.Table:
-                return BuildTableControl(block, vm, chapterBlockIndex);
-
-            case EpubBlockKind.Image:
-                if (string.IsNullOrEmpty(block.ImagePath)) return null;
-                var bytes = vm.Book.ReadResourceBytes(block.ImagePath);
-                if (bytes is null || bytes.Length == 0) return null;
-                try
-                {
-                    using var ms = new MemoryStream(bytes);
-                    var bmp = new Bitmap(ms);
-                    _renderedBitmaps.Add(bmp);
-                    if (!_imageSizeCache.ContainsKey(block.ImagePath))
-                        _imageSizeCache[block.ImagePath] = bmp.Size;
-                    bool fullPageCover = vm.IsFullPageFirstImage;
-                    double inlineMaxW = Math.Max(100, vm.EffectiveColumnWidth);
-                    double inlineMaxH = Math.Min(520, Math.Max(120, vm.UsableViewportHeight - 24));
-                    return new Border
-                    {
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = fullPageCover ? VerticalAlignment.Center : VerticalAlignment.Top,
-                        Margin = fullPageCover ? new Thickness(0) : new Thickness(0, 8),
-                        CornerRadius = new CornerRadius(4),
-                        ClipToBounds = true,
-                        Child = fullPageCover
-                            ? new Image
-                            {
-                                Source = bmp,
-                                Height = vm.UsableViewportHeight,
-                                MaxWidth = vm.UsableViewportWidth,
-                                Stretch = Stretch.Uniform
-                            }
-                            : new Image
-                            {
-                                Source = bmp,
-                                MaxWidth = inlineMaxW,
-                                MaxHeight = inlineMaxH,
-                                Stretch = Stretch.Uniform,
-                                StretchDirection = StretchDirection.DownOnly
-                            }
-                    };
-                }
-                catch
-                {
-                    return null;
-                }
-
-            case EpubBlockKind.Quote:
-            {
-                var qStyle = vm.EffectiveRespectPublisherCss ? block.Style : null;
-                double qExtraPad = qStyle?.HasBoxDecoration == true
-                    ? (qStyle.PaddingLeftPx ?? 14) + (qStyle.PaddingRightPx ?? 14) + (qStyle.BorderLeftPx ?? 3) + (qStyle.BorderRightPx ?? 0)
-                    : 31;
-                var tb = CreateTextBlock(block, vm, vm.FontSize * 0.96, vm.BaseTextWeight, new Thickness(0), widthOverride: Math.Max(100, vm.EffectiveColumnWidth - qExtraPad), chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
-                Color pageBg = vm.PageBackgroundColor;
-                IBrush qBg = vm.PageQuoteBgBrush;
-                IBrush qBorder = vm.PageMutedBrush;
-                if (qStyle is not null)
-                {
-                    if (!string.IsNullOrEmpty(qStyle.BackgroundHex) && Color.TryParse(qStyle.BackgroundHex, out var rawBg))
-                        qBg = new SolidColorBrush(EpubContrastHelper.AdaptBoxBackground(rawBg, pageBg));
-                    if (!string.IsNullOrEmpty(qStyle.BorderColorHex) && Color.TryParse(qStyle.BorderColorHex, out var rawBc))
-                        qBorder = new SolidColorBrush(EpubContrastHelper.EnsureReadableForeground(rawBc, pageBg, 2.2));
-                }
-                return new Border
-                {
-                    Background = qBg,
-                    BorderBrush = qBorder,
-                    BorderThickness = qStyle?.HasBoxDecoration == true
-                        ? new Thickness(qStyle.BorderLeftPx ?? 3, qStyle.BorderTopPx ?? 0, qStyle.BorderRightPx ?? 0, qStyle.BorderBottomPx ?? 0)
-                        : new Thickness(3, 0, 0, 0),
-                    CornerRadius = new CornerRadius(qStyle?.BorderRadiusPx ?? 0, qStyle?.BorderRadiusPx ?? 6, qStyle?.BorderRadiusPx ?? 6, qStyle?.BorderRadiusPx ?? 0),
-                    Padding = new Thickness(qStyle?.PaddingLeftPx ?? 14, qStyle?.PaddingTopPx ?? 10, qStyle?.PaddingRightPx ?? 14, qStyle?.PaddingBottomPx ?? 10),
-                    Margin = new Thickness(0, 0, 0, Math.Max(0, vm.EffectiveParagraphSpacing * 0.5)),
-                    Child = tb
-                };
-            }
-
-            case EpubBlockKind.ListItem:
-            {
-                var tb = CreateTextBlock(block, vm, vm.FontSize, vm.BaseTextWeight, new Thickness(18, 2, 0, 2), prefix: "• ", chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
-                return tb;
-            }
-
-            case EpubBlockKind.Heading1:
-                return CreateTextBlock(block, vm, vm.FontSize * 1.55, FontWeight.Bold, new Thickness(0, 10, 0, 4), forceLeftAlign: true, chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
-
-            case EpubBlockKind.Heading2:
-                return CreateTextBlock(block, vm, vm.FontSize * 1.32, FontWeight.Bold, new Thickness(0, 8, 0, 3), forceLeftAlign: true, chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
-
-            case EpubBlockKind.Heading3:
-                return CreateTextBlock(block, vm, vm.FontSize * 1.15, vm.Heading3Weight, new Thickness(0, 6, 0, 2), forceLeftAlign: true, chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
-
-            default:
-            {
-                double bottomMargin = block.ContinuesOnNextPage ? 0 : vm.EffectiveParagraphSpacing;
-                if (vm.EffectiveRespectPublisherCss && block.Style?.HasBoxDecoration == true)
-                    bottomMargin = 0;
-                return CreateTextBlock(block, vm, vm.FontSize, vm.BaseTextWeight, new Thickness(0, 0, 0, bottomMargin), chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
-            }
-        }
-    }
-
     internal static double[] ComputeTableColumnWidths(
         int[] maxLens,
         double?[] shortNaturalWidths,
         double totalTableWidth,
         int cellPaddingH)
-    {
-        int colCount = maxLens.Length;
-        if (colCount == 0) return [];
-
-        double total = Math.Floor(Math.Max(colCount * 32.0, totalTableWidth));
-        if (colCount == 1) return [total];
-
-        double minColWidth = Math.Min(36.0, Math.Floor(total / colCount));
-        var isShort = new bool[colCount];
-        var desired = new double[colCount];
-        int starCount = 0;
-
-        for (int c = 0; c < colCount; c++)
-        {
-            if (maxLens[c] <= 12 && shortNaturalWidths[c].HasValue)
-            {
-                isShort[c] = true;
-                double borderLeft = c > 0 ? 1 : 0;
-                desired[c] = Math.Ceiling(shortNaturalWidths[c]!.Value) + cellPaddingH + borderLeft + 4;
-            }
-            else
-            {
-                starCount++;
-            }
-        }
-
-        var widths = new double[colCount];
-
-        if (starCount == 0)
-        {
-            double sumDesired = desired.Sum();
-            if (sumDesired <= total)
-            {
-                double extra = total - sumDesired;
-                double perCol = Math.Floor(extra / colCount);
-                for (int c = 0; c < colCount; c++)
-                    widths[c] = Math.Max(minColWidth, Math.Floor(desired[c]) + perCol);
-            }
-            else
-            {
-                for (int c = 0; c < colCount; c++)
-                    widths[c] = Math.Max(minColWidth, Math.Floor(total * (desired[c] / sumDesired)));
-            }
-        }
-        else
-        {
-            double shortCap = Math.Floor(total * 0.35);
-            double sumShort = 0;
-            for (int c = 0; c < colCount; c++)
-            {
-                if (!isShort[c]) continue;
-                desired[c] = Math.Clamp(Math.Floor(desired[c]), minColWidth, Math.Max(minColWidth, shortCap));
-                sumShort += desired[c];
-            }
-
-            double minStarBudget = Math.Min(total * 0.60, starCount * 90.0);
-            double maxShortBudget = Math.Max(0, total - minStarBudget);
-            if (sumShort > maxShortBudget && sumShort > 0)
-            {
-                double scale = maxShortBudget / sumShort;
-                sumShort = 0;
-                for (int c = 0; c < colCount; c++)
-                {
-                    if (!isShort[c]) continue;
-                    desired[c] = Math.Max(minColWidth, Math.Floor(desired[c] * scale));
-                    sumShort += desired[c];
-                }
-            }
-
-            for (int c = 0; c < colCount; c++)
-            {
-                if (isShort[c])
-                    widths[c] = desired[c];
-            }
-
-            double remaining = Math.Max(starCount * minColWidth, total - sumShort);
-            var weights = new double[colCount];
-            double sumWeights = 0;
-            for (int c = 0; c < colCount; c++)
-            {
-                if (isShort[c]) continue;
-                weights[c] = Math.Clamp(Math.Sqrt(Math.Max(1, maxLens[c])), 1.0, 6.0);
-                sumWeights += weights[c];
-            }
-
-            for (int c = 0; c < colCount; c++)
-            {
-                if (isShort[c]) continue;
-                double w = sumWeights > 0 ? weights[c] / sumWeights : 1.0 / starCount;
-                widths[c] = Math.Max(minColWidth, Math.Floor(remaining * w));
-            }
-        }
-
-        // Normalize to exact integer sum == total.
-        for (int c = 0; c < colCount; c++)
-            widths[c] = Math.Max(minColWidth, Math.Floor(widths[c]));
-
-        double currentSum = widths.Sum();
-        if (currentSum < total)
-        {
-            var order = Enumerable.Range(0, colCount)
-                .OrderByDescending(c => isShort[c] ? -1 : maxLens[c])
-                .ToArray();
-            int idx = 0;
-            while (currentSum < total)
-            {
-                widths[order[idx % colCount]] += 1;
-                currentSum += 1;
-                idx++;
-            }
-        }
-        else if (currentSum > total)
-        {
-            while (currentSum > total)
-            {
-                int widest = -1;
-                double widestVal = minColWidth;
-                for (int c = 0; c < colCount; c++)
-                {
-                    if (widths[c] > widestVal)
-                    {
-                        widestVal = widths[c];
-                        widest = c;
-                    }
-                }
-                if (widest < 0) break;
-                widths[widest] -= 1;
-                currentSum -= 1;
-            }
-        }
-
-        return widths;
-    }
-
-    private sealed class TableCellTextBlock : SelectableTextBlock
-    {
-        protected override Type StyleKeyOverride => typeof(SelectableTextBlock);
-
-        protected override Size MeasureOverride(Size availableSize)
-        {
-            // Reserve a small horizontal margin during Measure (when width is finite) so
-            // fractional-DPI Grid/Border pixel rounding during Arrange can never narrow the
-            // text area below the measured width and introduce an extra wrapped line.
-            double measureWidth = double.IsFinite(availableSize.Width) && availableSize.Width > 4
-                ? availableSize.Width - 2.0
-                : availableSize.Width;
-            var measured = base.MeasureOverride(new Size(measureWidth, double.PositiveInfinity));
-            return new Size(measured.Width, Math.Ceiling(measured.Height) + 1);
-        }
-
-        protected override Size ArrangeOverride(Size finalSize)
-        {
-            // Pass PositiveInfinity height so Avalonia's TextLayout never drops the last line
-            // when Border/Grid DPI layout-rounding or IEEE-754 subtraction produces
-            // finalSize.Height slightly below N * LineHeight (e.g. 51.99999999999999 < 52).
-            base.ArrangeOverride(new Size(finalSize.Width, double.PositiveInfinity));
-            return finalSize;
-        }
-    }
+        => EpubBlockRenderer.ComputeTableColumnWidths(maxLens, shortNaturalWidths, totalTableWidth, cellPaddingH);
 
     private static Control? BuildTableControl(EpubContentBlock block, EpubReaderViewModel vm, int chapterBlockIndex)
-    {
-        var rows = block.TableRows;
-        if (rows is null || rows.Count == 0) return null;
-
-        int colCount = rows.Max(r => r.Cells.Count);
-        if (colCount == 0) return null;
-
-        // Compute max text length per column.
-        var maxLens = new int[colCount];
-        foreach (var r in rows)
-        {
-            for (int c = 0; c < r.Cells.Count; c++)
-            {
-                int len = r.Cells[c].Inlines.Sum(s => s.Text.Length);
-                if (len > maxLens[c]) maxLens[c] = len;
-            }
-        }
-
-        Color fgColor = (vm.PageTextBrush as ISolidColorBrush)?.Color ?? Colors.Gray;
-        var borderBrush = new SolidColorBrush(Color.FromArgb(65, fgColor.R, fgColor.G, fgColor.B));
-        var headerBg = new SolidColorBrush(Color.FromArgb(36, fgColor.R, fgColor.G, fgColor.B));
-        var zebraBg = new SolidColorBrush(Color.FromArgb(14, fgColor.R, fgColor.G, fgColor.B));
-
-        double cellFontSize = Math.Max(11, vm.FontSize * 0.90);
-        double cellLineHeight = Math.Ceiling(cellFontSize * vm.LineHeight);
-        int padH = colCount >= 6 ? 6 : 10;
-        int cellPaddingH = padH * 2;
-        double totalTableWidth = Math.Floor(Math.Max(200, vm.EffectiveColumnWidth - 2));
-
-        var cellTbs = new SelectableTextBlock[rows.Count, colCount];
-        for (int r = 0; r < rows.Count; r++)
-        {
-            var row = rows[r];
-            for (int c = 0; c < colCount; c++)
-            {
-                var cell = c < row.Cells.Count ? row.Cells[c] : new EpubTableCell([]);
-                var align = cell.Alignment switch
-                {
-                    EpubTableAlignment.Center => TextAlignment.Center,
-                    EpubTableAlignment.Right => TextAlignment.Right,
-                    _ => TextAlignment.Left
-                };
-                FontWeight baseWeight = row.IsHeader ? vm.TableHeaderWeight : vm.BaseTextWeight;
-                string cellText = string.Concat(cell.Inlines.Select(s => s.Text));
-                var cellHighlights = CollectTextHighlights(cellText, vm, chapterBlockIndex);
-                var tb = BuildSingleSelectableText(
-                    cell.Inlines,
-                    vm,
-                    cellFontSize,
-                    baseWeight,
-                    new Thickness(0),
-                    align,
-                    double.NaN,
-                    highlights: cellHighlights,
-                    target: new TableCellTextBlock());
-                tb.LineHeight = cellLineHeight;
-                tb.Tag = chapterBlockIndex;
-                tb.HorizontalAlignment = HorizontalAlignment.Stretch;
-                tb.VerticalAlignment = VerticalAlignment.Center;
-                cellTbs[r, c] = tb;
-            }
-        }
-
-        var shortNaturalWidths = new double?[colCount];
-        if (colCount > 1)
-        {
-            for (int c = 0; c < colCount; c++)
-            {
-                if (maxLens[c] > 12) continue;
-                double maxW = 0;
-                for (int r = 0; r < rows.Count; r++)
-                {
-                    cellTbs[r, c].Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                    if (cellTbs[r, c].DesiredSize.Width > maxW)
-                        maxW = cellTbs[r, c].DesiredSize.Width;
-                }
-                shortNaturalWidths[c] = maxW;
-            }
-        }
-
-        var colWidths = ComputeTableColumnWidths(maxLens, shortNaturalWidths, totalTableWidth, cellPaddingH);
-
-        var grid = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
-        for (int c = 0; c < colCount; c++)
-            grid.ColumnDefinitions.Add(new ColumnDefinition(colWidths[c], GridUnitType.Star));
-        for (int r = 0; r < rows.Count; r++)
-            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-
-        for (int r = 0; r < rows.Count; r++)
-        {
-            var row = rows[r];
-            for (int c = 0; c < colCount; c++)
-            {
-                int borderLeft = c > 0 ? 1 : 0;
-                var tb = cellTbs[r, c];
-                tb.InvalidateMeasure();
-
-                IBrush? cellBg = row.IsHeader
-                    ? headerBg
-                    : (r % 2 == 0 ? zebraBg : Brushes.Transparent);
-
-                var cellBorder = new Border
-                {
-                    Background = cellBg,
-                    BorderBrush = borderBrush,
-                    BorderThickness = new Thickness(borderLeft, r > 0 ? 1 : 0, 0, 0),
-                    Padding = new Thickness(padH, 6),
-                    Child = tb
-                };
-                Grid.SetRow(cellBorder, r);
-                Grid.SetColumn(cellBorder, c);
-                grid.Children.Add(cellBorder);
-            }
-        }
-
-        return new Border
-        {
-            BorderBrush = borderBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            ClipToBounds = true,
-            Margin = new Thickness(0, 6, 0, 8),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Child = grid
-        };
-    }
-
-    private static bool HasLinksOrSuperscripts(EpubContentBlock block)
-    {
-        foreach (var s in block.Inlines)
-        {
-            if (!string.IsNullOrEmpty(s.LinkHref) || s.IsSuperscript)
-                return true;
-        }
-        return false;
-    }
-
-    private static bool HasCssInlineStyles(EpubContentBlock block)
-    {
-        foreach (var s in block.Inlines)
-        {
-            if (!string.IsNullOrEmpty(s.ColorHex) ||
-                !string.IsNullOrEmpty(s.BackgroundHex) ||
-                s.Strikethrough ||
-                s.SmallCaps ||
-                (s.FontScale.HasValue && Math.Abs(s.FontScale.Value - 1.0) > 0.02))
-                return true;
-        }
-        return false;
-    }
-
-    private static Control CreateTextBlock(
-        EpubContentBlock block,
-        EpubReaderViewModel vm,
-        double fontSize,
-        FontWeight baseWeight,
-        Thickness margin,
-        string? prefix = null,
-        bool forceLeftAlign = false,
-        double? widthOverride = null,
-        int chapterBlockIndex = -1,
-        EpubBlockKind? prevBlockKind = null)
-    {
-        var style = vm.EffectiveRespectPublisherCss ? block.Style : null;
-        double effFontSize = style?.FontScale is double fs ? fontSize * fs : fontSize;
-        double targetWidth = widthOverride ?? Math.Max(100, vm.EffectiveColumnWidth - margin.Left - margin.Right);
-        if (style?.HasBoxDecoration == true && widthOverride is null && block.Kind is not EpubBlockKind.Quote)
-        {
-            double boxExtra = (style.PaddingLeftPx ?? 12) + (style.PaddingRightPx ?? 12) + (style.BorderLeftPx ?? 0) + (style.BorderRightPx ?? 0);
-            targetWidth = Math.Max(100, targetWidth - boxExtra);
-        }
-
-        var highlights = CollectBlockHighlights(block, vm, chapterBlockIndex, prefix);
-
-        // Determine effective text alignment
-        TextAlignment alignment = forceLeftAlign
-            ? TextAlignment.Left
-            : (vm.JustifyText ? TextAlignment.Justify : TextAlignment.Left);
-        if (style is not null && style.TextAlign != EpubTextAlign.Inherit)
-        {
-            alignment = style.TextAlign switch
-            {
-                EpubTextAlign.Left => TextAlignment.Left,
-                EpubTextAlign.Center => TextAlignment.Center,
-                EpubTextAlign.Right => TextAlignment.Right,
-                EpubTextAlign.Justify => TextAlignment.Justify,
-                _ => alignment
-            };
-        }
-
-        // Determine first-line indent (never re-indent continuation pages, headings, quotes, or centered/right blocks)
-        double indentPx = 0;
-        if (block.Kind == EpubBlockKind.Paragraph &&
-            !block.ContinuesFromPreviousPage &&
-            alignment is TextAlignment.Left or TextAlignment.Justify)
-        {
-            if (style?.TextIndentEm is double cssIndent)
-            {
-                indentPx = cssIndent * effFontSize;
-            }
-            else if (vm.EffectiveFirstLineIndent > 0.01 &&
-                     prevBlockKind is not (EpubBlockKind.Heading1 or EpubBlockKind.Heading2 or EpubBlockKind.Heading3 or EpubBlockKind.Divider))
-            {
-                indentPx = vm.EffectiveFirstLineIndent * effFontSize;
-            }
-        }
-
-        Color pageBg = vm.PageBackgroundColor;
-        IBrush fgBrush = vm.PageTextBrush;
-        if (style is not null && !string.IsNullOrEmpty(style.ColorHex) && Color.TryParse(style.ColorHex, out var rawBlockFg))
-            fgBrush = new SolidColorBrush(EpubContrastHelper.EnsureReadableForeground(rawBlockFg, pageBg));
-
-        bool hasCssInline = vm.EffectiveRespectPublisherCss && HasCssInlineStyles(block);
-        bool hasLinksOrSup = HasLinksOrSuperscripts(block);
-        bool isTtsTrackedBlock = vm.TtsTrackingModeIndex > 0 && vm.TtsActiveBlock is not null && ReferenceEquals(block, vm.TtsActiveBlock);
-        bool useRichControl =
-            alignment == TextAlignment.Justify ||
-            alignment is TextAlignment.Center or TextAlignment.Right ||
-            indentPx > 0.1 ||
-            hasCssInline ||
-            hasLinksOrSup ||
-            isTtsTrackedBlock;
-
-        if (!useRichControl)
-        {
-            var stb = BuildSingleSelectableText(block.Inlines, vm, effFontSize, baseWeight, margin, TextAlignment.Left, targetWidth, prefix, highlights);
-            stb.Foreground = fgBrush;
-            stb.Tag = chapterBlockIndex;
-            return stb;
-        }
-
-        EpubHyphenator? hyphenator = (vm.EffectiveHyphenation && alignment == TextAlignment.Justify)
-            ? EpubHyphenator.GetForLanguage(vm.EffectiveLanguage)
-            : null;
-
-        var jpc = new JustifiedParagraphControl(
-            block.Inlines,
-            vm.ReaderFontFamily,
-            effFontSize,
-            effFontSize * vm.LineHeight,
-            baseWeight,
-            fgBrush,
-            targetWidth,
-            margin,
-            prefix,
-            justifyLastLine: block.ContinuesOnNextPage && alignment == TextAlignment.Justify,
-            alignment: alignment,
-            firstLineIndent: indentPx,
-            hyphenator: hyphenator,
-            applyInlineColors: vm.EffectiveRespectPublisherCss,
-            pageBgColor: pageBg)
-        {
-            Tag = chapterBlockIndex
-        };
-        if (highlights.Count > 0)
-            jpc.SetHighlights(highlights);
-        return jpc;
-    }
-
-    private static List<(int Start, int End, IBrush Brush)> CollectBlockHighlights(
-        EpubContentBlock block,
-        EpubReaderViewModel vm,
-        int chapterBlockIndex,
-        string? prefix)
-    {
-        string fullText = (prefix ?? "") + EpubReaderViewModel.ExtractPlainText(block);
-        return CollectTextHighlights(fullText, vm, chapterBlockIndex);
-    }
-
-    private static List<(int Start, int End, IBrush Brush)> CollectTextHighlights(
-        string fullText,
-        EpubReaderViewModel vm,
-        int chapterBlockIndex)
-    {
-        var list = new List<(int Start, int End, IBrush Brush)>();
-        if (string.IsNullOrEmpty(fullText)) return list;
-
-        if (vm.ShowHighlights)
-        {
-            foreach (var h in vm.Highlights)
-            {
-                if (h.ChapterIndex != vm.CurrentChapterIndex)
-                    continue;
-                if (!Color.TryParse(h.ColorHex, out var col))
-                    continue;
-
-                var brush = new SolidColorBrush(Color.FromArgb(110, col.R, col.G, col.B));
-                bool matched = false;
-
-                if (chapterBlockIndex >= 0 && h.BlockIndex == chapterBlockIndex &&
-                    h.EndChar > h.StartChar && h.EndChar <= fullText.Length)
-                {
-                    string slice = fullText[h.StartChar..h.EndChar].Trim();
-                    if (string.Equals(slice, h.SelectedText.Trim(), StringComparison.Ordinal))
-                    {
-                        list.Add((h.StartChar, h.EndChar, brush));
-                        matched = true;
-                    }
-                }
-
-                if (!matched && !string.IsNullOrWhiteSpace(h.SelectedText) &&
-                    (h.BlockIndex == chapterBlockIndex || h.BlockIndex < 0))
-                {
-                    int idx = fullText.IndexOf(h.SelectedText, StringComparison.Ordinal);
-                    if (idx >= 0)
-                        list.Add((idx, idx + h.SelectedText.Length, brush));
-                }
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(vm.SearchQuery))
-        {
-            var cmp = vm.SearchCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-            int pos = 0;
-            while ((pos = fullText.IndexOf(vm.SearchQuery, pos, cmp)) >= 0)
-            {
-                list.Add((pos, pos + vm.SearchQuery.Length, SearchMatchBrush));
-                pos += Math.Max(1, vm.SearchQuery.Length);
-            }
-        }
-
-        return list;
-    }
-
-    private static SelectableTextBlock BuildSingleSelectableText(
-        IReadOnlyList<EpubInlineSpan> spans,
-        EpubReaderViewModel vm,
-        double fontSize,
-        FontWeight baseWeight,
-        Thickness margin,
-        TextAlignment alignment,
-        double width,
-        string? prefix = null,
-        IReadOnlyList<(int Start, int End, IBrush Brush)>? highlights = null,
-        SelectableTextBlock? target = null)
-    {
-        var tb = target ?? new SelectableTextBlock();
-        tb.FontFamily = vm.ReaderFontFamily;
-        tb.FontSize = fontSize;
-        tb.LineHeight = fontSize * vm.LineHeight;
-        tb.FontWeight = baseWeight;
-        tb.Foreground = vm.PageTextBrush;
-        tb.TextWrapping = TextWrapping.Wrap;
-        tb.TextAlignment = alignment;
-        tb.Width = width;
-        tb.Margin = margin;
-
-        var inlines = tb.Inlines ??= new InlineCollection();
-        int offset = 0;
-        if (!string.IsNullOrEmpty(prefix))
-        {
-            inlines.Add(new Run(prefix));
-            offset += prefix.Length;
-        }
-
-        foreach (var span in spans)
-        {
-            if (highlights is null || highlights.Count == 0)
-            {
-                inlines.Add(BuildStyledRun(span, span.Text, null));
-                offset += span.Text.Length;
-                continue;
-            }
-
-            int spanStart = offset;
-            int spanEnd = spanStart + span.Text.Length;
-            var boundaries = new SortedSet<int> { spanStart, spanEnd };
-            foreach (var h in highlights)
-            {
-                if (h.Start > spanStart && h.Start < spanEnd) boundaries.Add(h.Start);
-                if (h.End > spanStart && h.End < spanEnd) boundaries.Add(h.End);
-            }
-
-            var pts = boundaries.ToArray();
-            for (int i = 0; i < pts.Length - 1; i++)
-            {
-                int segS = pts[i];
-                int segE = pts[i + 1];
-                if (segE <= segS) continue;
-                IBrush? bg = null;
-                foreach (var h in highlights)
-                {
-                    if (h.Start <= segS && h.End >= segE)
-                        bg = h.Brush;
-                }
-                inlines.Add(BuildStyledRun(span, span.Text[(segS - spanStart)..(segE - spanStart)], bg));
-            }
-            offset = spanEnd;
-        }
-
-        return tb;
-    }
-
-    private static Run BuildStyledRun(EpubInlineSpan span, string text, IBrush? background)
-    {
-        var run = new Run(text);
-        if (span.Bold) run.FontWeight = FontWeight.Bold;
-        if (span.Italic) run.FontStyle = FontStyle.Italic;
-        if (span.Underline) run.TextDecorations = TextDecorations.Underline;
-        if (span.Code) run.FontFamily = new FontFamily("Cascadia Code, Consolas, Courier New, monospace");
-        if (background is not null) run.Background = background;
-        return run;
-    }
+        => EpubBlockRenderer.BuildTableControl(block, vm, chapterBlockIndex);
 
     private void UpdateFullscreenBarsOverlay()
     {
@@ -2038,14 +1199,24 @@ public partial class EpubReaderView : UserControl
             return;
         }
 
-        if (_vm.IsFootnotePopupOpen && props.IsLeftButtonPressed)
+        if (_vm.IsFootnotePopupOpen && (props.IsLeftButtonPressed || props.IsRightButtonPressed))
         {
-            if (e.Source is Visual v && (ReferenceEquals(v, FootnotePopup) || v.FindAncestorOfType<Border>()?.Name == "FootnotePopup" || IsVisualInside(v, FootnotePopup)))
+            if (e.Source is Visual v && IsVisualInside(v, FootnotePopup))
                 return;
-            // Allow clicking a link (which re-opens the popup for the new note)
-            if (e.Source is Visual lv && (lv is JustifiedParagraphControl || lv.FindAncestorOfType<JustifiedParagraphControl>() is not null))
-                return;
+
+            var hitJpc = e.Source as JustifiedParagraphControl
+                         ?? (e.Source as Visual)?.FindAncestorOfType<JustifiedParagraphControl>();
+            bool clickedAnotherLink = props.IsLeftButtonPressed &&
+                                      hitJpc is not null &&
+                                      hitJpc.HasLinkAt(e.GetPosition(hitJpc));
+
             _vm.CloseFootnotePopup();
+            if (!clickedAnotherLink)
+            {
+                FocusReadingSurface();
+                Dispatcher.UIThread.Post(FocusReadingSurface, DispatcherPriority.Input);
+                e.Handled = true;
+            }
         }
     }
 
@@ -2070,7 +1241,11 @@ public partial class EpubReaderView : UserControl
             {
                 Process.Start(new ProcessStartInfo(href) { UseShellExecute = true });
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _vm.Log?.Warn("EPUB", $"No se pudo abrir el enlace externo '{href}': {ex.Message}", ex);
+                _vm.ShowHud(ex.Message, force: true);
+            }
             return;
         }
 
@@ -2110,56 +1285,70 @@ public partial class EpubReaderView : UserControl
 
     private void PositionOrClampOptionsPanel()
     {
-        const double margin = 12;
-        double rootW = RootGrid.Bounds.Width > 0 ? RootGrid.Bounds.Width : 900;
         double rootH = RootGrid.Bounds.Height > 0 ? RootGrid.Bounds.Height : 650;
-        double panelW = OptionsPanel.Bounds.Width > 0 ? OptionsPanel.Bounds.Width : 520;
-        double maxH = Math.Max(260, rootH - 64);
-        OptionsPanel.MaxHeight = maxH;
-        double panelH = OptionsPanel.Bounds.Height > 0 ? Math.Min(OptionsPanel.Bounds.Height, maxH) : Math.Min(640, maxH);
-
-        if (!_optionsPositioned)
-        {
-            _optionsTransform.X = Math.Max(margin, rootW - panelW - 14);
-            _optionsTransform.Y = 50;
-            _optionsPositioned = true;
-        }
-
-        _optionsTransform.X = Math.Clamp(_optionsTransform.X, margin, Math.Max(margin, rootW - panelW - margin));
-        _optionsTransform.Y = Math.Clamp(_optionsTransform.Y, margin, Math.Max(margin, rootH - panelH - margin));
+        OptionsPanel.MaxHeight = Math.Max(260, rootH - 64);
+        _optionsDrag.EnsurePlacedAndClamped();
     }
 
     private void OptionsHeader_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (e.Source is Control c && c.FindAncestorOfType<Button>() is not null) return;
-        _isDraggingOptions = true;
-        _optionsPositioned = true;
-        _optionsDragStartPointer = e.GetPosition(RootGrid);
-        _optionsDragStartOffset = new Point(_optionsTransform.X, _optionsTransform.Y);
-        e.Pointer.Capture(sender as IInputElement);
-        e.Handled = true;
+        _optionsDrag.BeginDrag(sender, e);
     }
 
     private void OptionsHeader_PointerMoved(object? sender, PointerEventArgs e)
-    {
-        if (!_isDraggingOptions) return;
-        var pos = e.GetPosition(RootGrid);
-        double rootW = RootGrid.Bounds.Width > 0 ? RootGrid.Bounds.Width : 900;
-        double rootH = RootGrid.Bounds.Height > 0 ? RootGrid.Bounds.Height : 650;
-        double panelW = OptionsPanel.Bounds.Width > 0 ? OptionsPanel.Bounds.Width : 520;
-        double panelH = OptionsPanel.Bounds.Height > 0 ? OptionsPanel.Bounds.Height : 500;
-        const double margin = 12;
-
-        _optionsTransform.X = Math.Clamp(_optionsDragStartOffset.X + (pos.X - _optionsDragStartPointer.X), margin, Math.Max(margin, rootW - panelW - margin));
-        _optionsTransform.Y = Math.Clamp(_optionsDragStartOffset.Y + (pos.Y - _optionsDragStartPointer.Y), margin, Math.Max(margin, rootH - panelH - margin));
-    }
+        => _optionsDrag.UpdateDrag(e);
 
     private void OptionsHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
+        => _optionsDrag.EndDrag(e);
+
+    public bool TryCloseTransientOverlay()
     {
-        if (!_isDraggingOptions) return;
-        _isDraggingOptions = false;
-        e.Pointer.Capture(null);
+        if (_vm is null) return false;
+        if (_vm.IsMetadataOpen)
+        {
+            _vm.IsMetadataOpen = false;
+            FocusReadingSurface();
+            return true;
+        }
+        if (TranslationPanel.IsVisible)
+        {
+            _translationVm?.Cancel();
+            TranslationPanel.IsVisible = false;
+            FocusReadingSurface();
+            return true;
+        }
+        if (_vm.IsFootnotePopupOpen)
+        {
+            _vm.CloseFootnotePopup();
+            FocusReadingSurface();
+            return true;
+        }
+        if (_vm.IsDictionaryOpen)
+        {
+            _vm.IsDictionaryOpen = false;
+            FocusReadingSurface();
+            return true;
+        }
+        if (_vm.IsTtsSettingsOpen)
+        {
+            _vm.IsTtsSettingsOpen = false;
+            FocusReadingSurface();
+            return true;
+        }
+        if (_vm.IsSearchOpen)
+        {
+            _vm.CloseSearch();
+            FocusReadingSurface();
+            return true;
+        }
+        if (_vm.IsOptionsOpen)
+        {
+            _vm.IsOptionsOpen = false;
+            FocusReadingSurface();
+            return true;
+        }
+        return false;
     }
 
     private void NightBtn_Click(object? sender, RoutedEventArgs e)
@@ -2181,15 +1370,8 @@ public partial class EpubReaderView : UserControl
         }
         else if (e.Key == Key.Escape)
         {
-            if (TranslationPanel.IsVisible)
-            {
-                _translationVm?.Cancel();
-                TranslationPanel.IsVisible = false;
-            }
-            else
-            {
-                _vm.CloseSearch();
-            }
+            _vm.CloseSearch();
+            FocusReadingSurface();
             e.Handled = true;
         }
     }
@@ -2295,14 +1477,16 @@ public partial class EpubReaderView : UserControl
             if (ctrl is JustifiedParagraphControl jpc && jpc.HasSelection && jpc.Tag is int chIdx1)
             {
                 visibleBlockIndex = FindVisibleIndexByChapterBlock(chIdx1);
-                startChar = jpc.SelectionStart;
+                startChar = Math.Max(0, jpc.SelectionStart - jpc.PrefixLength);
                 return visibleBlockIndex >= 0;
             }
             if (ctrl is SelectableTextBlock stb && !string.IsNullOrEmpty(stb.SelectedText) && stb.Tag is int chIdx2)
             {
                 visibleBlockIndex = FindVisibleIndexByChapterBlock(chIdx2);
-                startChar = Math.Min(stb.SelectionStart, stb.SelectionEnd);
-                return visibleBlockIndex >= 0;
+                if (visibleBlockIndex < 0) return false;
+                int prefixLen = _vm.VisibleBlocks[visibleBlockIndex].Kind == EpubBlockKind.ListItem ? 2 : 0;
+                startChar = Math.Max(0, Math.Min(stb.SelectionStart, stb.SelectionEnd) - prefixLen);
+                return true;
             }
         }
         return false;
@@ -2320,44 +1504,17 @@ public partial class EpubReaderView : UserControl
     }
 
     private void TtsHeader_PointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (!e.GetCurrentPoint(RootGrid).Properties.IsLeftButtonPressed) return;
-        _isDraggingTts = true;
-        _ttsDragStartPointer = e.GetPosition(RootGrid);
-        _ttsDragStartOffset = new Point(_ttsPlayerTransform.X, _ttsPlayerTransform.Y);
-        e.Pointer.Capture(sender as IInputElement);
-        e.Handled = true;
-    }
+        => _ttsDrag.BeginDrag(sender, e);
 
     private void TtsHeader_PointerMoved(object? sender, PointerEventArgs e)
-    {
-        if (!_isDraggingTts) return;
-        var pos = e.GetPosition(RootGrid);
-        var dx = pos.X - _ttsDragStartPointer.X;
-        var dy = pos.Y - _ttsDragStartPointer.Y;
-        SetClampedTtsPosition(_ttsDragStartOffset.X + dx, _ttsDragStartOffset.Y + dy);
-    }
+        => _ttsDrag.UpdateDrag(e);
 
     private void TtsHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
+        => _ttsDrag.EndDrag(e);
+
+    private void ClampTtsPlayerPosition()
     {
-        if (!_isDraggingTts) return;
-        _isDraggingTts = false;
-        e.Pointer.Capture(null);
-    }
-
-    private void ClampTtsPlayerPosition() => SetClampedTtsPosition(_ttsPlayerTransform.X, _ttsPlayerTransform.Y);
-
-    private void SetClampedTtsPosition(double x, double y)
-    {
-        const double margin = 12;
-        double rootW = RootGrid.Bounds.Width > 0 ? RootGrid.Bounds.Width : 900;
-        double rootH = RootGrid.Bounds.Height > 0 ? RootGrid.Bounds.Height : 600;
-        double panelW = TtsPlayerPanel.Bounds.Width > 0 ? TtsPlayerPanel.Bounds.Width : 210;
-        double panelH = TtsPlayerPanel.Bounds.Height > 0 ? TtsPlayerPanel.Bounds.Height : 72;
-
-        _ttsPlayerTransform.X = Math.Clamp(x, margin, Math.Max(margin, rootW - panelW - margin));
-        _ttsPlayerTransform.Y = Math.Clamp(y, margin, Math.Max(margin, rootH - panelH - margin));
-
+        _ttsDrag.Clamp();
         if (_vm?.IsTtsSettingsOpen == true)
             PositionTtsSettingsPanel();
     }
@@ -2372,8 +1529,8 @@ public partial class EpubReaderView : UserControl
         double cfgW = TtsSettingsPanel.Bounds.Width > 0 ? TtsSettingsPanel.Bounds.Width : 580;
         double cfgH = TtsSettingsPanel.Bounds.Height > 0 ? TtsSettingsPanel.Bounds.Height : 330;
 
-        double targetX = Math.Clamp(_ttsPlayerTransform.X, margin, Math.Max(margin, rootW - cfgW - margin));
-        double belowY = _ttsPlayerTransform.Y + playerH + gap;
+        double targetX = Math.Clamp(_ttsDrag.Transform.X, margin, Math.Max(margin, rootW - cfgW - margin));
+        double belowY = _ttsDrag.Transform.Y + playerH + gap;
         double targetY;
 
         if (belowY + cfgH + margin <= rootH)
@@ -2382,7 +1539,7 @@ public partial class EpubReaderView : UserControl
         }
         else
         {
-            double aboveY = _ttsPlayerTransform.Y - cfgH - gap;
+            double aboveY = _ttsDrag.Transform.Y - cfgH - gap;
             targetY = aboveY >= margin
                 ? aboveY
                 : Math.Clamp(rootH - cfgH - margin, margin, Math.Max(margin, rootH - cfgH - margin));
@@ -2557,63 +1714,28 @@ public partial class EpubReaderView : UserControl
     }
 
     private void DictionaryHeader_PointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (!e.GetCurrentPoint(RootGrid).Properties.IsLeftButtonPressed) return;
-        _isDraggingDictionary = true;
-        _dictionaryPositioned = true;
-        _dictionaryDragStartPointer = e.GetPosition(RootGrid);
-        _dictionaryDragStartOffset = new Point(_dictionaryTransform.X, _dictionaryTransform.Y);
-        e.Pointer.Capture(sender as IInputElement);
-        e.Handled = true;
-    }
+        => _dictionaryDrag.BeginDrag(sender, e);
 
     private void DictionaryHeader_PointerMoved(object? sender, PointerEventArgs e)
-    {
-        if (!_isDraggingDictionary) return;
-        var pos = e.GetPosition(RootGrid);
-        var dx = pos.X - _dictionaryDragStartPointer.X;
-        var dy = pos.Y - _dictionaryDragStartPointer.Y;
-        SetClampedDictionaryPosition(_dictionaryDragStartOffset.X + dx, _dictionaryDragStartOffset.Y + dy);
-    }
+        => _dictionaryDrag.UpdateDrag(e);
 
     private void DictionaryHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        if (!_isDraggingDictionary) return;
-        _isDraggingDictionary = false;
-        e.Pointer.Capture(null);
-        e.Handled = true;
-    }
+        => _dictionaryDrag.EndDrag(e);
 
     private void PositionOrClampDictionaryPanel()
-    {
-        if (!_dictionaryPositioned)
-        {
-            double rootW = RootGrid.Bounds.Width > 0 ? RootGrid.Bounds.Width : 900;
-            double panelW = DictionaryPanel.Bounds.Width > 0 ? DictionaryPanel.Bounds.Width : 450;
-            SetClampedDictionaryPosition(rootW - panelW - 16, 54);
-            _dictionaryPositioned = true;
-            return;
-        }
-        SetClampedDictionaryPosition(_dictionaryTransform.X, _dictionaryTransform.Y);
-    }
-
-    private void SetClampedDictionaryPosition(double x, double y)
-    {
-        const double margin = 12;
-        double rootW = RootGrid.Bounds.Width > 0 ? RootGrid.Bounds.Width : 900;
-        double rootH = RootGrid.Bounds.Height > 0 ? RootGrid.Bounds.Height : 600;
-        double panelW = DictionaryPanel.Bounds.Width > 0 ? DictionaryPanel.Bounds.Width : 450;
-        double panelH = DictionaryPanel.Bounds.Height > 0 ? DictionaryPanel.Bounds.Height : 220;
-
-        _dictionaryTransform.X = Math.Clamp(x, margin, Math.Max(margin, rootW - panelW - margin));
-        _dictionaryTransform.Y = Math.Clamp(y, margin, Math.Max(margin, rootH - panelH - margin));
-    }
+        => _dictionaryDrag.EnsurePlacedAndClamped();
 
     private void DictionaryQuery_KeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter)
         {
             _vm?.SearchDictionaryCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && _vm is not null)
+        {
+            _vm.IsDictionaryOpen = false;
+            FocusReadingSurface();
             e.Handled = true;
         }
     }
@@ -2631,75 +1753,34 @@ public partial class EpubReaderView : UserControl
 
     private void TranslationHeader_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (e.Source is Control c && c.FindAncestorOfType<Button>() is not null) return;
-        _isDraggingTranslation = true;
-        _translationPositioned = true;
-        _translationDragStartPointer = e.GetPosition(RootGrid);
-        _translationDragStartOffset = new Point(_translationTransform.X, _translationTransform.Y);
-        e.Pointer.Capture(sender as IInputElement);
-        e.Handled = true;
+        _translationDrag.BeginDrag(sender, e);
     }
 
     private void TranslationHeader_PointerMoved(object? sender, PointerEventArgs e)
-    {
-        if (!_isDraggingTranslation) return;
-        var pos = e.GetPosition(RootGrid);
-        var dx = pos.X - _translationDragStartPointer.X;
-        var dy = pos.Y - _translationDragStartPointer.Y;
-        SetClampedTranslationPosition(_translationDragStartOffset.X + dx, _translationDragStartOffset.Y + dy);
-    }
+        => _translationDrag.UpdateDrag(e);
 
     private void TranslationHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        if (!_isDraggingTranslation) return;
-        _isDraggingTranslation = false;
-        e.Pointer.Capture(null);
-        e.Handled = true;
-    }
+        => _translationDrag.EndDrag(e);
 
     private void TranslationResize_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (sender is not Control handle) return;
-        _isResizingTranslation = true;
-        _translationPositioned = true;
-        _translationResizeDir = handle.Tag?.ToString() ?? "SE";
-        _translationResizeStartPointer = e.GetPosition(RootGrid);
-        double curW = double.IsNaN(TranslationPanel.Width) ? TranslationPanel.Bounds.Width : TranslationPanel.Width;
-        double curH = double.IsNaN(TranslationPanel.Height) ? TranslationPanel.Bounds.Height : TranslationPanel.Height;
-        _translationResizeStartSize = new Size(curW, curH);
-        e.Pointer.Capture(handle);
-        e.Handled = true;
+        string dir = handle.Tag?.ToString() ?? "SE";
+        _translationDrag.BeginResize(
+            sender,
+            e,
+            resizeRight: dir.Contains('E', StringComparison.Ordinal),
+            resizeBottom: dir.Contains('S', StringComparison.Ordinal),
+            minWidth: TranslationPanel.MinWidth,
+            minHeight: TranslationPanel.MinHeight);
     }
 
     private void TranslationResize_PointerMoved(object? sender, PointerEventArgs e)
-    {
-        if (!_isResizingTranslation) return;
-        const double margin = 12;
-        var pos = e.GetPosition(RootGrid);
-        double dx = pos.X - _translationResizeStartPointer.X;
-        double dy = pos.Y - _translationResizeStartPointer.Y;
-
-        double rootW = RootGrid.Bounds.Width > 0 ? RootGrid.Bounds.Width : 900;
-        double rootH = RootGrid.Bounds.Height > 0 ? RootGrid.Bounds.Height : 600;
-        double maxW = Math.Max(TranslationPanel.MinWidth, rootW - _translationTransform.X - margin);
-        double maxH = Math.Max(TranslationPanel.MinHeight, rootH - _translationTransform.Y - margin);
-
-        if (_translationResizeDir.Contains('E', StringComparison.Ordinal))
-            TranslationPanel.Width = Math.Clamp(_translationResizeStartSize.Width + dx, TranslationPanel.MinWidth, maxW);
-
-        if (_translationResizeDir.Contains('S', StringComparison.Ordinal))
-            TranslationPanel.Height = Math.Clamp(_translationResizeStartSize.Height + dy, TranslationPanel.MinHeight, maxH);
-    }
+        => _translationDrag.UpdateResize(e);
 
     private void TranslationResize_PointerReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        if (!_isResizingTranslation) return;
-        _isResizingTranslation = false;
-        e.Pointer.Capture(null);
-        e.Handled = true;
-    }
+        => _translationDrag.EndResize(e);
 
     private void PositionOrClampTranslationPanel()
     {
@@ -2712,28 +1793,7 @@ public partial class EpubReaderView : UserControl
         if (TranslationPanel.Height > rootH - margin * 2)
             TranslationPanel.Height = Math.Max(TranslationPanel.MinHeight, rootH - margin * 2);
 
-        if (!_translationPositioned)
-        {
-            double panelW = TranslationPanel.Bounds.Width > 0 ? TranslationPanel.Bounds.Width : TranslationPanel.Width;
-            double panelH = TranslationPanel.Bounds.Height > 0 ? TranslationPanel.Bounds.Height : TranslationPanel.Height;
-            SetClampedTranslationPosition((rootW - panelW) / 2.0, Math.Max(54, (rootH - panelH) / 2.0));
-            _translationPositioned = true;
-            return;
-        }
-
-        SetClampedTranslationPosition(_translationTransform.X, _translationTransform.Y);
-    }
-
-    private void SetClampedTranslationPosition(double x, double y)
-    {
-        const double margin = 12;
-        double rootW = RootGrid.Bounds.Width > 0 ? RootGrid.Bounds.Width : 900;
-        double rootH = RootGrid.Bounds.Height > 0 ? RootGrid.Bounds.Height : 600;
-        double panelW = TranslationPanel.Bounds.Width > 0 ? TranslationPanel.Bounds.Width : TranslationPanel.Width;
-        double panelH = TranslationPanel.Bounds.Height > 0 ? TranslationPanel.Bounds.Height : TranslationPanel.Height;
-
-        _translationTransform.X = Math.Clamp(x, margin, Math.Max(margin, rootW - panelW - margin));
-        _translationTransform.Y = Math.Clamp(y, margin, Math.Max(margin, rootH - panelH - margin));
+        _translationDrag.EnsurePlacedAndClamped();
     }
     private void ApplyBarsLayoutMode()
     {

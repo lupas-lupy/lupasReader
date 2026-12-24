@@ -1122,9 +1122,14 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Ignorar atajos globales y de lectura si hay un TextBox con foco
+        // Ignorar atajos globales y de lectura si hay un TextBox con foco,
+        // salvo Escape cuando hay un overlay transitorio de EPUB abierto (BOOK-21).
         if (FocusManager?.GetFocusedElement() is TextBox)
+        {
+            if (e.Key == Key.Escape && _vm.IsEpubActive && GetActiveEpubReaderView() is { } evTextEsc && evTextEsc.TryCloseTransientOverlay())
+                e.Handled = true;
             return;
+        }
 
         if (sc.Matches(ShortcutAction.OpenFile, e))
         {
@@ -1271,10 +1276,7 @@ public partial class MainWindow : Window
             else if (reader is not null && reader.IsGuidedViewOptionsOpen) reader.IsGuidedViewOptionsOpen = false;
             else if (reader is not null && reader.IsEffectsOpen) reader.CloseEffects();
             else if (reader is not null && reader.ThumbsVisible) reader.ToggleThumbs();
-            else if (epub is not null && epub.IsFootnotePopupOpen) epub.CloseFootnotePopup();
-            else if (epub is not null && epub.IsSearchOpen) epub.CloseSearch();
-            else if (epub is not null && epub.IsTtsSettingsOpen) epub.IsTtsSettingsOpen = false;
-            else if (epub is not null && epub.IsOptionsOpen) epub.IsOptionsOpen = false;
+            else if (_vm.IsEpubActive && GetActiveEpubReaderView()?.TryCloseTransientOverlay() == true) { }
             else if (_vm.IsFullscreen) ToggleFullscreen();
             else if (_vm.IsReaderActive) _vm.ReturnActiveTabToLibrary();
             e.Handled = true;

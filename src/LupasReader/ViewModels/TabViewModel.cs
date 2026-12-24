@@ -36,17 +36,43 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         _loc.PropertyChanged += OnLocalizationPropertyChanged;
     }
 
+    public static string FormatExplorerTabTitle(string? path, string fallbackTitle)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return $"📁 {fallbackTitle}";
+
+        string trimmed = path.Trim();
+        string withoutTrailing = trimmed.TrimEnd('/', '\\');
+
+        if (string.IsNullOrEmpty(withoutTrailing))
+            return "📁 /";
+
+        if (withoutTrailing.Length == 2 && char.IsLetter(withoutTrailing[0]) && withoutTrailing[1] == ':')
+            return $"📁 {char.ToUpperInvariant(withoutTrailing[0])}:\\";
+
+        int lastSep = withoutTrailing.LastIndexOfAny(['/', '\\']);
+        string dirName = lastSep >= 0 ? withoutTrailing[(lastSep + 1)..] : withoutTrailing;
+        if (string.IsNullOrWhiteSpace(dirName))
+            return $"📁 {withoutTrailing}";
+
+        return $"📁 {dirName}";
+    }
+
+    public void UpdateExplorerTitle(string? path)
+    {
+        Title = FormatExplorerTabTitle(path, _loc["tabs.explorer"]);
+        ToolTipText = string.IsNullOrWhiteSpace(path) ? _loc["tabs.explorer"] : path;
+    }
+
     private void OnLocalizationPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (IsExplorerMode || IsPendingExplorer)
+        if (IsExplorerMode)
         {
-            Title = _loc["tabs.explorer"];
-            if (IsExplorerMode)
-            {
-                ToolTipText = Explorer is not null && !string.IsNullOrWhiteSpace(Explorer.CurrentPath)
-                    ? Explorer.CurrentPath
-                    : _loc["tabs.explorer"];
-            }
+            UpdateExplorerTitle(Explorer?.CurrentPath);
+        }
+        else if (IsPendingExplorer)
+        {
+            UpdateExplorerTitle(PendingPath?["explorer://".Length..]);
         }
         else if (!IsReaderMode && !IsEpubMode && !IsPending)
         {
@@ -63,9 +89,7 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         PendingAddToLibrary = addToLibrary;
         if (IsPendingExplorer)
         {
-            string dir = path["explorer://".Length..];
-            Title = _loc["tabs.explorer"];
-            ToolTipText = string.IsNullOrWhiteSpace(dir) ? _loc["tabs.explorer"] : dir;
+            UpdateExplorerTitle(path["explorer://".Length..]);
         }
         else
         {
@@ -140,8 +164,7 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         Explorer = explorer;
         _ownsExplorer = ownsInstance;
         IsExplorerMode = true;
-        Title = _loc["tabs.explorer"];
-        ToolTipText = string.IsNullOrWhiteSpace(explorer.CurrentPath) ? _loc["tabs.explorer"] : explorer.CurrentPath;
+        UpdateExplorerTitle(explorer.CurrentPath);
         OnPropertyChanged(nameof(IsAnyReaderMode));
     }
 

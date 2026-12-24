@@ -31,6 +31,11 @@ public sealed class ExplorerCoverService
         ".epub", ".fb2"
     };
 
+    private static readonly HashSet<string> DocumentEbookExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".epub", ".fb2", ".md", ".markdown", ".txt"
+    };
+
     private readonly ImageProcessingService _imageSvc;
 
     public ExplorerCoverService(ImageProcessingService imageSvc)
@@ -78,7 +83,7 @@ public sealed class ExplorerCoverService
         string ext = Path.GetExtension(name);
         if (string.Equals(ext, ".pdf", StringComparison.OrdinalIgnoreCase))
             return ExplorerFileKind.Pdf;
-        if (EbookExtensions.Contains(ext))
+        if (EbookExtensions.Contains(ext) || DocumentEbookExtensions.Contains(ext))
             return ExplorerFileKind.Ebook;
         return ExplorerFileKind.Comic;
     }
@@ -88,7 +93,7 @@ public sealed class ExplorerCoverService
         string name = Path.GetFileName(filePath);
         if (name.EndsWith(".fb2.zip", StringComparison.OrdinalIgnoreCase))
             return true;
-        return EbookExtensions.Contains(Path.GetExtension(name));
+        return DocumentEbookExtensions.Contains(Path.GetExtension(name));
     }
 
     public async Task<byte[]?> ExtractCoverJpegAsync(string filePath, CancellationToken ct)
@@ -107,7 +112,11 @@ public sealed class ExplorerCoverService
             using var book = await Task.Run(() => EpubBook.OpenDocument(filePath), ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             if (book.CoverBytes is { Length: > 0 })
-                return EncodeCoverBytes(book.CoverBytes);
+            {
+                var encoded = EncodeCoverBytes(book.CoverBytes);
+                if (encoded is { Length: > 0 })
+                    return encoded;
+            }
             if (!book.IsComicLike)
                 return book.GetOrRenderCoverBytes();
             // Si es EPUB de solo imágenes sin portada declarada, cae al extractor de cómic.

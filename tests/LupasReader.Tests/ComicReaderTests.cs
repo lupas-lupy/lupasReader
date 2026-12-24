@@ -2351,6 +2351,7 @@ public sealed class ComicReaderTests : IDisposable
         vm.SelectedOcrLanguageIndex = 1;
         await Task.Delay(50);
         Assert.Equal("text-en-us", vm.OcrResultText);
+        vm.FlushPendingOcrSettingsSave();
         Assert.Equal("en-US", settingsRepo.Load().OcrLanguageTag);
 
         // Keep selection mode + OCR TTS settings persist
@@ -2358,6 +2359,7 @@ public sealed class ComicReaderTests : IDisposable
         vm.OcrTtsRate = 3;
         vm.OcrTtsVolume = 85;
         vm.OcrTtsPitch = -10;
+        vm.FlushPendingOcrSettingsSave();
         var reloaded = settingsRepo.Load();
         Assert.True(reloaded.OcrKeepSelectionMode);
         Assert.Equal(3, reloaded.OcrTtsRate);
@@ -2556,6 +2558,7 @@ public sealed class ComicReaderTests : IDisposable
 
         vm.GuidedViewLowercaseTts = false;
         Assert.Equal("HOLA MUNDO", vm.PrepareTextForOcrTts("  HOLA MUNDO  "));
+        vm.FlushPendingOcrSettingsSave();
         Assert.False(settingsRepo.Load().GuidedViewLowercaseTts);
     }
 

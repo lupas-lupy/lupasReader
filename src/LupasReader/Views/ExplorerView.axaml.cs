@@ -74,28 +74,81 @@ public partial class ExplorerView : UserControl
 
     private bool _gridRefreshPending;
     private bool _resetScrollPending;
+    private bool _syncingDriveCombo;
+    private bool _vmSubscribed;
+
+    private void SubscribeVmEvents()
+    {
+        if (_vm is null || _vmSubscribed) return;
+        _vm.PropertyChanged += OnVmPropertyChanged;
+        _vm.DisplayItemsRebuilt += OnDisplayItemsRebuilt;
+        _vmSubscribed = true;
+    }
+
+    private void UnsubscribeVmEvents()
+    {
+        if (_vm is null || !_vmSubscribed) return;
+        _vm.PropertyChanged -= OnVmPropertyChanged;
+        _vm.DisplayItemsRebuilt -= OnDisplayItemsRebuilt;
+        _vmSubscribed = false;
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        SubscribeVmEvents();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        UnsubscribeVmEvents();
+        base.OnDetachedFromVisualTree(e);
+    }
 
     protected override void OnDataContextChanged(EventArgs e)
     {
-        if (_vm is not null)
+        UnsubscribeVmEvents();
+
+        _syncingDriveCombo = true;
+        try
         {
-            _vm.PropertyChanged -= OnVmPropertyChanged;
-            _vm.DisplayItemsRebuilt -= OnDisplayItemsRebuilt;
+            base.OnDataContextChanged(e);
+            _vm = DataContext as ExplorerViewModel;
+            DriveComboBox.SelectedItem = _vm?.SelectedDrive;
+        }
+        finally
+        {
+            _syncingDriveCombo = false;
         }
 
-        base.OnDataContextChanged(e);
-        _vm = DataContext as ExplorerViewModel;
-
-        if (_vm is not null)
-        {
-            _vm.PropertyChanged += OnVmPropertyChanged;
-            _vm.DisplayItemsRebuilt += OnDisplayItemsRebuilt;
-        }
+        SubscribeVmEvents();
 
         ApplySidebarLayout();
         ApplyBookmarksRowLayout();
         ApplyDetailColumnLayout();
         RefreshExplorerGridLayout();
+    }
+
+    private void DriveComboBox_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingDriveCombo || _vm is null) return;
+        if (DriveComboBox.SelectedItem is not string drive || string.IsNullOrWhiteSpace(drive)) return;
+        if (string.Equals(drive, _vm.SelectedDrive, StringComparison.OrdinalIgnoreCase)) return;
+
+        _vm.SwitchDrive(drive);
+
+        if (!string.Equals(DriveComboBox.SelectedItem as string, _vm.SelectedDrive, StringComparison.OrdinalIgnoreCase))
+        {
+            _syncingDriveCombo = true;
+            try
+            {
+                DriveComboBox.SelectedItem = _vm.SelectedDrive;
+            }
+            finally
+            {
+                _syncingDriveCombo = false;
+            }
+        }
     }
 
     private void OnDisplayItemsRebuilt()
@@ -127,17 +180,17 @@ public partial class ExplorerView : UserControl
             }
             RefreshExplorerGridLayout();
 
-            // Segunda pasada tras actualizar EffectiveViewport a Y=0 (cuando se viene de un scroll profundo)
-            Dispatcher.UIThread.Post(() =>
+            if (doReset)
             {
-                if (_vm is null) return;
-                if (doReset)
+                // Segunda pasada tras actualizar EffectiveViewport a Y=0 (cuando se viene de un scroll profundo)
+                Dispatcher.UIThread.Post(() =>
                 {
+                    if (_vm is null) return;
                     FilesScroll.Offset = Vector.Zero;
                     DetailScroll.Offset = Vector.Zero;
-                }
-                RefreshExplorerGridLayout();
-            }, DispatcherPriority.Background);
+                    RefreshExplorerGridLayout();
+                }, DispatcherPriority.Background);
+            }
         }, DispatcherPriority.Loaded);
     }
 
@@ -145,16 +198,29 @@ public partial class ExplorerView : UserControl
     {
         if (_vm is null) return;
         double estCardHeight = _vm.CoverHeight + (_vm.ShowFileSize ? 58.0 : 42.0);
-        FilesItemsControl.Layout = new UniformGridLayout
+        if (FilesItemsControl.Layout is UniformGridLayout grid)
         {
-            Orientation = Orientation.Horizontal,
-            MinColumnSpacing = 16,
-            MinRowSpacing = 16,
-            MinItemWidth = _vm.CardWidth,
-            MinItemHeight = estCardHeight,
-            ItemsStretch = UniformGridLayoutItemsStretch.None,
-            ItemsJustification = UniformGridLayoutItemsJustification.Start
-        };
+            grid.Orientation = Orientation.Horizontal;
+            grid.MinColumnSpacing = 16;
+            grid.MinRowSpacing = 16;
+            grid.MinItemWidth = _vm.CardWidth;
+            grid.MinItemHeight = estCardHeight;
+            grid.ItemsStretch = UniformGridLayoutItemsStretch.None;
+            grid.ItemsJustification = UniformGridLayoutItemsJustification.Start;
+        }
+        else
+        {
+            FilesItemsControl.Layout = new UniformGridLayout
+            {
+                Orientation = Orientation.Horizontal,
+                MinColumnSpacing = 16,
+                MinRowSpacing = 16,
+                MinItemWidth = _vm.CardWidth,
+                MinItemHeight = estCardHeight,
+                ItemsStretch = UniformGridLayoutItemsStretch.None,
+                ItemsJustification = UniformGridLayoutItemsJustification.Start
+            };
+        }
         FilesItemsControl.InvalidateMeasure();
         FilesItemsControl.InvalidateArrange();
     }
@@ -398,7 +464,7 @@ public partial class ExplorerView : UserControl
         items.Add(new Separator());
 
         var addToLibraryItem = new MenuItem { Header = loc["explorer.ctxAddToLibrary"] };
-        addToLibraryItem.Click += (_, _) => _ = vm.AddFolderToLibraryAsCollectionAsync(folder);
+        addToLibraryItem.Click += (_, _) => RunExplorerAsync(vm.AddFolderToLibraryAsCollectionAsync(folder));
         items.Add(addToLibraryItem);
 
         items.Add(new MenuItem
@@ -407,7 +473,7 @@ public partial class ExplorerView : UserControl
             ItemsSource = BuildCollectionSubItems(vm, cid =>
             {
                 if (cid is null) vm.BeginAddFolderToNewCollection(folder);
-                else _ = vm.AddFolderToCollectionAsync(folder, cid.Value);
+                else RunExplorerAsync(vm.AddFolderToCollectionAsync(folder, cid.Value));
             })
         });
 
@@ -463,7 +529,7 @@ public partial class ExplorerView : UserControl
             ItemsSource = BuildCollectionSubItems(vm, cid =>
             {
                 if (cid is null) vm.BeginAddSelectedFilesToNewCollection();
-                else _ = vm.AddSelectedToLibraryInCollectionAsync(cid.Value);
+                else RunExplorerAsync(vm.AddSelectedToLibraryInCollectionAsync(cid.Value));
             })
         });
 
@@ -492,6 +558,18 @@ public partial class ExplorerView : UserControl
         items.Add(propsItem);
 
         return new ContextMenu { ItemsSource = items };
+    }
+
+    private static async void RunExplorerAsync(Task task)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch
+        {
+            // Errors are already logged and surfaced by ExplorerViewModel.
+        }
     }
 
     private static List<object> BuildCollectionSubItems(ExplorerViewModel vm, Action<long?> onPickCollection)

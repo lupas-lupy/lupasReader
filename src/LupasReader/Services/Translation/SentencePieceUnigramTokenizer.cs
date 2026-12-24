@@ -41,7 +41,7 @@ internal sealed class SentencePieceUnigramTokenizer
 
             if (field == 1 && wireType == 2)
             {
-                int len = (int)ReadVarint(data, ref pos);
+                int len = ReadLength(data, ref pos);
                 ReadOnlySpan<byte> msg = data.Slice(pos, len);
                 pos += len;
                 ParseSentencePiece(msg, scores, ref maxLen);
@@ -162,12 +162,14 @@ internal sealed class SentencePieceUnigramTokenizer
 
             if (field == 1 && wireType == 2)
             {
-                int len = (int)ReadVarint(msg, ref pos);
+                int len = ReadLength(msg, ref pos);
                 piece = Encoding.UTF8.GetString(msg.Slice(pos, len));
                 pos += len;
             }
             else if (field == 2 && wireType == 5)
             {
+                if (msg.Length - pos < 4)
+                    throw new InvalidDataException("Truncated fixed32 field in SentencePiece model.");
                 uint bits = BinaryPrimitives.ReadUInt32LittleEndian(msg.Slice(pos, 4));
                 score = BitConverter.Int32BitsToSingle((int)bits);
                 pos += 4;
@@ -197,13 +199,27 @@ internal sealed class SentencePieceUnigramTokenizer
         int shift = 0;
         while (pos < data.Length)
         {
+            if (shift >= 64)
+                throw new InvalidDataException("Varint overflow in SentencePiece model.");
+
             byte b = data[pos++];
+            if (shift == 63 && (b & 0xFE) != 0)
+                throw new InvalidDataException("Varint overflow in SentencePiece model.");
+
             result |= (ulong)(b & 0x7F) << shift;
             if ((b & 0x80) == 0)
                 return result;
             shift += 7;
         }
         throw new InvalidDataException("Truncated varint in SentencePiece model.");
+    }
+
+    private static int ReadLength(ReadOnlySpan<byte> data, ref int pos)
+    {
+        ulong rawLen = ReadVarint(data, ref pos);
+        if (rawLen > (ulong)(data.Length - pos))
+            throw new InvalidDataException("Length-delimited field exceeds remaining bytes in SentencePiece model.");
+        return (int)rawLen;
     }
 
     private static void SkipField(ReadOnlySpan<byte> data, ref int pos, int wireType)
@@ -214,13 +230,17 @@ internal sealed class SentencePieceUnigramTokenizer
                 ReadVarint(data, ref pos);
                 break;
             case 1:
+                if (data.Length - pos < 8)
+                    throw new InvalidDataException("Truncated fixed64 field in SentencePiece model.");
                 pos += 8;
                 break;
             case 2:
-                int len = (int)ReadVarint(data, ref pos);
+                int len = ReadLength(data, ref pos);
                 pos += len;
                 break;
             case 5:
+                if (data.Length - pos < 4)
+                    throw new InvalidDataException("Truncated fixed32 field in SentencePiece model.");
                 pos += 4;
                 break;
             default:

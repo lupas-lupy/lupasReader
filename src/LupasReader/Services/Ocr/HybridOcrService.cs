@@ -15,6 +15,7 @@ public sealed class HybridOcrService : IOcrService, IDisposable
     private readonly IOcrService? _windows;
     private readonly OnnxOcrService _onnx;
     private string _activeEngine = OcrServiceFactory.EngineWindows;
+    private int _disposed;
 
     public HybridOcrService() : this(null, null) { }
 
@@ -78,5 +79,11 @@ public sealed class HybridOcrService : IOcrService, IDisposable
         => ResolveEngine()?.RecognizeAsync(bitmap, languageTag, ct)
            ?? Task.FromResult(new OcrRecognitionResult(false, "", "No OCR engine is available."));
 
-    public void Dispose() => _onnx.Dispose();
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        _onnx.Dispose();
+        (_windows as IDisposable)?.Dispose();
+    }
 }

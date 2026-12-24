@@ -11,11 +11,18 @@ public sealed record DiscoveredOcrRecModel(
     string ModelPath,
     string? DictPath);
 
+public sealed record DiscoveredOcrDetModel(
+    string Id,
+    string FilePath,
+    string FileName,
+    int Rank);
+
 public sealed record OcrModelInventory(
     string? ActiveFolder,
     string? DetModelPath,
     IReadOnlyList<DiscoveredOcrRecModel> RecModels,
-    int TotalOnnxCount)
+    int TotalOnnxCount,
+    IReadOnlyList<DiscoveredOcrDetModel>? DetModels = null)
 {
     public bool IsReady => !string.IsNullOrEmpty(DetModelPath) && RecModels.Count > 0;
 }
@@ -41,6 +48,9 @@ public static class OcrModelDiscovery
     }
 
     public static OcrModelInventory DiscoverModels(params string[] customRoots)
+        => DiscoverModelsWithPreference(preferredDetector: null, customRoots);
+
+    public static OcrModelInventory DiscoverModelsWithPreference(string? preferredDetector, params string[] customRoots)
     {
         var roots = customRoots.Length > 0
             ? customRoots
@@ -49,6 +59,7 @@ public static class OcrModelDiscovery
         string? activeFolder = null;
         string? detPath = null;
         int bestDetRank = 0;
+        var detModels = new List<DiscoveredOcrDetModel>();
         var recByTag = new Dictionary<string, (DiscoveredOcrRecModel Model, int Rank)>(StringComparer.OrdinalIgnoreCase);
         int totalOnnx = 0;
 
@@ -79,6 +90,9 @@ public static class OcrModelDiscovery
                 if (IsDetModel(lower))
                 {
                     int rank = GetDetRank(lower);
+                    string fileName = Path.GetFileName(file);
+                    string id = InferDetId(lower);
+                    detModels.Add(new DiscoveredOcrDetModel(id, file, fileName, rank));
                     if (detPath is null || rank > bestDetRank)
                     {
                         detPath = file;
@@ -105,18 +119,46 @@ public static class OcrModelDiscovery
             }
         }
 
+        detModels.Sort((a, b) =>
+        {
+            int cmp = b.Rank.CompareTo(a.Rank);
+            return cmp != 0 ? cmp : string.Compare(a.FileName, b.FileName, StringComparison.OrdinalIgnoreCase);
+        });
+
+        if (!string.IsNullOrWhiteSpace(preferredDetector) && detModels.Count > 0)
+        {
+            string pref = preferredDetector.Trim();
+            var match = detModels.FirstOrDefault(d =>
+                string.Equals(d.Id, pref, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(d.FileName, pref, StringComparison.OrdinalIgnoreCase) ||
+                d.FileName.Contains(pref, StringComparison.OrdinalIgnoreCase));
+            if (match is not null)
+                detPath = match.FilePath;
+        }
+
         var recModels = recByTag.Values.Select(v => v.Model).ToList();
         recModels.Sort((a, b) => string.Compare(a.DisplayName, b.DisplayName, StringComparison.CurrentCultureIgnoreCase));
-        return new OcrModelInventory(activeFolder, detPath, recModels, totalOnnx);
+        return new OcrModelInventory(activeFolder, detPath, recModels, totalOnnx, detModels);
+    }
+
+    private static string InferDetId(string lowerStem)
+    {
+        if (lowerStem.Contains("server", StringComparison.Ordinal))
+            return "det-server";
+        if (lowerStem.Contains("v5", StringComparison.Ordinal))
+            return "det-v5";
+        return "det";
     }
 
     private static int GetDetRank(string lowerStem)
     {
         bool isServer = lowerStem.Contains("server", StringComparison.Ordinal);
+        if (isServer)
+            return 5;
         if (lowerStem.Contains("v5", StringComparison.Ordinal))
-            return isServer ? 5 : 4;
+            return 4;
         if (lowerStem.Contains("v4", StringComparison.Ordinal))
-            return isServer ? 3 : 2;
+            return 2;
         return 1;
     }
 

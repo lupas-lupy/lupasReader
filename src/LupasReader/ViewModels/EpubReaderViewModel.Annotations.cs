@@ -1,0 +1,191 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using Avalonia;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using LupasReader.Data;
+using LupasReader.Models;
+using LupasReader.Services;
+using LupasReader.Services.Epub;
+
+namespace LupasReader.ViewModels;
+
+public sealed partial class EpubReaderViewModel
+{
+    // ═══════════════════════════════════════════════════════════════
+    // MARCADORES, SUBRAYADOS Y NOTAS
+    // ═══════════════════════════════════════════════════════════════
+
+    private void LoadAnnotations()
+    {
+        if (_annotationRepo is null) return;
+        Bookmarks.Clear();
+        foreach (var b in _annotationRepo.GetBookmarks(BookPath))
+            Bookmarks.Add(b);
+        Highlights.Clear();
+        foreach (var h in _annotationRepo.GetHighlights(BookPath))
+            Highlights.Add(h);
+        UpdateBookmarkState();
+    }
+
+    private void UpdateBookmarkState()
+    {
+        IsCurrentPageBookmarked = Bookmarks.Any(b =>
+            b.ChapterIndex == CurrentChapterIndex &&
+            (!IsPaginatedMode || b.PageInChapter == CurrentPageInChapter));
+    }
+
+    [RelayCommand]
+    private void SelectSidePanelTab(string tabIdx)
+    {
+        if (int.TryParse(tabIdx, out int idx))
+        {
+            SidePanelTabIndex = Math.Clamp(idx, 0, 1);
+            OnPropertyChanged(nameof(IsSideTocTab));
+            OnPropertyChanged(nameof(IsSideAnnotationsTab));
+        }
+    }
+
+    [RelayCommand]
+    public void OpenAnnotationsPanel()
+    {
+        SidePanelTabIndex = 1;
+        OnPropertyChanged(nameof(IsSideTocTab));
+        OnPropertyChanged(nameof(IsSideAnnotationsTab));
+        IsTocVisible = true;
+    }
+
+    [RelayCommand]
+    public void ToggleBookmarkCurrentPage()
+    {
+        if (_annotationRepo is null || TotalChapters == 0) return;
+
+        var existing = Bookmarks.FirstOrDefault(b =>
+            b.ChapterIndex == CurrentChapterIndex &&
+            (!IsPaginatedMode || b.PageInChapter == CurrentPageInChapter));
+
+        if (existing is not null)
+        {
+            _annotationRepo.DeleteBookmark(existing.Id);
+            Bookmarks.Remove(existing);
+            IsCurrentPageBookmarked = false;
+            ShowHud(_loc["epub.bookmarkRemoved"], force: true);
+            return;
+        }
+
+        string preview = BuildCurrentPagePreview();
+        string title = string.IsNullOrWhiteSpace(preview)
+            ? $"{CurrentChapterTitle} · Pág. {CurrentPageInChapter + 1}"
+            : $"{CurrentChapterTitle} — {preview}";
+        var added = _annotationRepo.AddBookmark(BookPath, CurrentChapterIndex, CurrentPageInChapter, title);
+        Bookmarks.Add(added);
+        IsCurrentPageBookmarked = true;
+        ShowHud(_loc["epub.bookmarkAdded"], force: true);
+    }
+
+    private string BuildCurrentPagePreview()
+    {
+        foreach (var blk in VisibleBlocks)
+        {
+            var txt = ExtractPlainText(blk);
+            if (!string.IsNullOrWhiteSpace(txt))
+                return txt.Length > 48 ? txt[..48].TrimEnd() + "…" : txt;
+        }
+        return "";
+    }
+
+    public int GetChapterBlockIndex(EpubContentBlock visibleBlock)
+    {
+        if (_chapterBlockIndexMap.TryGetValue(visibleBlock, out int mappedIdx))
+            return mappedIdx;
+
+        string needle = ExtractPlainText(visibleBlock);
+        if (string.IsNullOrEmpty(needle)) return -1;
+        for (int i = 0; i < _chapterBlocks.Count; i++)
+        {
+            if (ExtractPlainText(_chapterBlocks[i]).Contains(needle, StringComparison.Ordinal))
+                return i;
+        }
+        return -1;
+    }
+
+    public EbookHighlightEntry? AddHighlight(int chapterBlockIndex, int startChar, int endChar, string colorHex, string selectedText, string note = "")
+    {
+        if (_annotationRepo is null || string.IsNullOrWhiteSpace(selectedText)) return null;
+        var entry = _annotationRepo.AddHighlight(
+            BookPath,
+            CurrentChapterIndex,
+            chapterBlockIndex,
+            startChar,
+            endChar,
+            colorHex,
+            selectedText.Trim(),
+            note.Trim());
+        Highlights.Add(entry);
+        if (!ShowHighlights)
+            ShowHighlights = true;
+        else
+            ContentUpdated?.Invoke();
+        return entry;
+    }
+
+    public void UpdateHighlightNote(long id, string note)
+    {
+        if (_annotationRepo is null) return;
+        _annotationRepo.UpdateHighlightNote(id, note.Trim());
+        for (int i = 0; i < Highlights.Count; i++)
+        {
+            if (Highlights[i].Id == id)
+            {
+                Highlights[i] = Highlights[i] with { Note = note.Trim() };
+                break;
+            }
+        }
+    }
+
+    [RelayCommand]
+    private void DeleteBookmark(EbookBookmarkEntry? entry)
+    {
+        if (entry is null || _annotationRepo is null) return;
+        _annotationRepo.DeleteBookmark(entry.Id);
+        Bookmarks.Remove(entry);
+        UpdateBookmarkState();
+    }
+
+    [RelayCommand]
+    private void DeleteHighlight(EbookHighlightEntry? entry)
+    {
+        if (entry is null || _annotationRepo is null) return;
+        _annotationRepo.DeleteHighlight(entry.Id);
+        Highlights.Remove(entry);
+        ContentUpdated?.Invoke();
+    }
+
+    [RelayCommand]
+    private void GoToBookmark(EbookBookmarkEntry? entry)
+    {
+        if (entry is null) return;
+        if (entry.ChapterIndex != CurrentChapterIndex)
+            GoToChapter(entry.ChapterIndex);
+
+        if (IsPaginatedMode && entry.PageInChapter >= 0 && entry.PageInChapter < TotalPagesInChapter)
+        {
+            CurrentPageInChapter = entry.PageInChapter;
+            VisibleBlocks = _paginatedPages[CurrentPageInChapter];
+            UpdateStatus();
+            NotifyLayoutMetricsChanged();
+            ContentUpdated?.Invoke();
+        }
+    }
+
+    [RelayCommand]
+    private void GoToHighlight(EbookHighlightEntry? entry)
+    {
+        if (entry is null) return;
+        NavigateToChapterBlock(entry.ChapterIndex, entry.BlockIndex, entry.SelectedText, entry.StartChar, forceRender: false);
+    }
+
+}

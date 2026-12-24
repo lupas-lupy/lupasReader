@@ -232,6 +232,50 @@ public sealed class MultiExplorerTabsTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(@"C:\Users\Usuario\Comics", "📁 Comics")]
+    [InlineData(@"C:\Users\Usuario\Comics\", "📁 Comics")]
+    [InlineData(@"C:\", "📁 C:\\")]
+    [InlineData("d:/", "📁 D:\\")]
+    [InlineData("/", "📁 /")]
+    [InlineData("/home/user/manga", "📁 manga")]
+    [InlineData("/home/user/manga/", "📁 manga")]
+    [InlineData("", "📁 Explorador")]
+    [InlineData(null, "📁 Explorador")]
+    public void FormatExplorerTabTitle_HandlesDirectoriesWindowsDriveRootsLinuxRootAndEmpty(string? path, string expected)
+    {
+        string actual = TabViewModel.FormatExplorerTabTitle(path, "Explorador");
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void ExplorerTab_NavigatingUpdatesTitleAndKeepsFullPathToolTip()
+    {
+        var (mainVm, _, _, _) = CreateHost("tab_title.db", allowMultiple: true);
+        using (mainVm)
+        {
+            mainVm.OpenExplorerTab();
+            var tab = mainVm.ActiveTab!;
+            var exp = tab.Explorer!;
+
+            exp.NavigateTo(_dirA, recordHistory: false);
+            Assert.Equal($"📁 {Path.GetFileName(_dirA)}", tab.Title);
+            Assert.Equal(_dirA, tab.ToolTipText.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+
+            exp.NavigateTo(_dirB, recordHistory: false);
+            Assert.Equal($"📁 {Path.GetFileName(_dirB)}", tab.Title);
+            Assert.Equal(_dirB, tab.ToolTipText.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+
+            var loc = new LocalizationService();
+            loc.SetLanguage("es");
+            var pendingTab = new TabViewModel(loc);
+            pendingTab.SetPending($"explorer://{_dirA}");
+            Assert.Equal($"📁 {Path.GetFileName(_dirA)}", pendingTab.Title);
+            Assert.Equal(_dirA, pendingTab.ToolTipText);
+            pendingTab.Dispose();
+        }
+    }
+
     private (MainWindowViewModel MainVm, SettingsRepository SettingsRepo, AppSettings Settings, ExplorerViewModel PrimaryExplorer)
         CreateHost(string dbFileName, bool allowMultiple)
     {

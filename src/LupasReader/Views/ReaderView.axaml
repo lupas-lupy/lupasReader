@@ -291,7 +291,8 @@
               Cursor="SizeWestEast"
               PointerPressed="ThumbSplitter_PointerPressed"
               PointerMoved="ThumbSplitter_PointerMoved"
-              PointerReleased="ThumbSplitter_PointerReleased" />
+              PointerReleased="ThumbSplitter_PointerReleased"
+              PointerCaptureLost="ThumbSplitter_PointerCaptureLost" />
 
       <!-- VISOR PRINCIPAL -->
       <Panel Grid.Column="2">
@@ -377,7 +378,8 @@
                Cursor="Cross"
                PointerPressed="OcrOverlay_PointerPressed"
                PointerMoved="OcrOverlay_PointerMoved"
-                PointerReleased="OcrOverlay_PointerReleased"
+               PointerReleased="OcrOverlay_PointerReleased"
+               PointerCaptureLost="OcrOverlay_PointerCaptureLost"
                PointerWheelChanged="OcrOverlay_PointerWheelChanged">
           <Canvas IsHitTestVisible="False">
             <Border x:Name="OcrSelectionRect"
@@ -452,7 +454,8 @@
                   Cursor="SizeAll"
                   PointerPressed="GuidedOptionsHeader_PointerPressed"
                   PointerMoved="GuidedOptionsHeader_PointerMoved"
-                  PointerReleased="GuidedOptionsHeader_PointerReleased">
+                  PointerReleased="GuidedOptionsHeader_PointerReleased"
+                  PointerCaptureLost="GuidedOptionsHeader_PointerCaptureLost">
               <TextBlock Grid.Column="0" Text="{Binding Loc[guided.title]}"
                          FontSize="13.5" FontWeight="SemiBold"
                          Foreground="{DynamicResource TextPrimaryBrush}"
@@ -574,7 +577,8 @@
                     Cursor="SizeAll"
                     PointerPressed="GuidedPanelTextHeader_PointerPressed"
                     PointerMoved="GuidedPanelTextHeader_PointerMoved"
-                    PointerReleased="GuidedPanelTextHeader_PointerReleased">
+                    PointerReleased="GuidedPanelTextHeader_PointerReleased"
+                    PointerCaptureLost="GuidedPanelTextHeader_PointerCaptureLost">
                 <TextBlock Grid.Column="0" Text="{Binding Loc[guided.panelTextTitle]}"
                            FontSize="13.5" FontWeight="SemiBold"
                            Foreground="{DynamicResource TextPrimaryBrush}"
@@ -630,17 +634,20 @@
                     Background="Transparent" Cursor="SizeWestEast" Tag="E"
                     PointerPressed="GuidedPanelTextResize_PointerPressed"
                     PointerMoved="GuidedPanelTextResize_PointerMoved"
-                    PointerReleased="GuidedPanelTextResize_PointerReleased" />
+                    PointerReleased="GuidedPanelTextResize_PointerReleased"
+                    PointerCaptureLost="GuidedPanelTextResize_PointerCaptureLost" />
             <Border Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Margin="10,0,14,0"
                     Background="Transparent" Cursor="SizeNorthSouth" Tag="S"
                     PointerPressed="GuidedPanelTextResize_PointerPressed"
                     PointerMoved="GuidedPanelTextResize_PointerMoved"
-                    PointerReleased="GuidedPanelTextResize_PointerReleased" />
+                    PointerReleased="GuidedPanelTextResize_PointerReleased"
+                    PointerCaptureLost="GuidedPanelTextResize_PointerCaptureLost" />
             <Border Width="14" Height="14" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                     Background="Transparent" Cursor="BottomRightCorner" Tag="SE"
                     PointerPressed="GuidedPanelTextResize_PointerPressed"
                     PointerMoved="GuidedPanelTextResize_PointerMoved"
-                    PointerReleased="GuidedPanelTextResize_PointerReleased">
+                    PointerReleased="GuidedPanelTextResize_PointerReleased"
+                    PointerCaptureLost="GuidedPanelTextResize_PointerCaptureLost">
               <PathIcon Width="9" Height="9"
                         HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,3,3"
                         Foreground="{DynamicResource TextSecondaryBrush}" Opacity="0.55"
@@ -888,7 +895,8 @@
                 Cursor="SizeAll"
                 PointerPressed="OcrDialogHeader_PointerPressed"
                 PointerMoved="OcrDialogHeader_PointerMoved"
-                PointerReleased="OcrDialogHeader_PointerReleased">
+                PointerReleased="OcrDialogHeader_PointerReleased"
+                PointerCaptureLost="OcrDialogHeader_PointerCaptureLost">
             <TextBlock Grid.Column="0" Text="{Binding Loc[ocr.title]}"
                        FontSize="15" FontWeight="SemiBold"
                        Foreground="{DynamicResource TextPrimaryBrush}"
@@ -1159,17 +1167,20 @@
                 Background="Transparent" Cursor="SizeWestEast" Tag="E"
                 PointerPressed="OcrDialogResize_PointerPressed"
                 PointerMoved="OcrDialogResize_PointerMoved"
-                PointerReleased="OcrDialogResize_PointerReleased" />
+                PointerReleased="OcrDialogResize_PointerReleased"
+                PointerCaptureLost="OcrDialogResize_PointerCaptureLost" />
         <Border Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Margin="12,0,16,0"
                 Background="Transparent" Cursor="SizeNorthSouth" Tag="S"
                 PointerPressed="OcrDialogResize_PointerPressed"
                 PointerMoved="OcrDialogResize_PointerMoved"
-                PointerReleased="OcrDialogResize_PointerReleased" />
+                PointerReleased="OcrDialogResize_PointerReleased"
+                PointerCaptureLost="OcrDialogResize_PointerCaptureLost" />
         <Border Width="16" Height="16" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                 Background="Transparent" Cursor="BottomRightCorner" Tag="SE"
                 PointerPressed="OcrDialogResize_PointerPressed"
                 PointerMoved="OcrDialogResize_PointerMoved"
-                PointerReleased="OcrDialogResize_PointerReleased">
+                PointerReleased="OcrDialogResize_PointerReleased"
+                PointerCaptureLost="OcrDialogResize_PointerCaptureLost">
           <PathIcon Width="10" Height="10"
                     HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,3,3"
                     Foreground="{DynamicResource TextSecondaryBrush}" Opacity="0.55"

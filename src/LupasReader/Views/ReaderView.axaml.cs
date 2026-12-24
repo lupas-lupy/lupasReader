@@ -51,6 +51,13 @@ public partial class ReaderView : UserControl
             else _vm.PrevPage();
         };
 
+        CanvasControl.GuidedPanelWheelRequested += delta =>
+        {
+            if (_vm is null) return;
+            if (delta > 0) _vm.NextPanel();
+            else _vm.PrevPanel();
+        };
+
         CanvasControl.ZoomChanged += z =>
         {
             if (_vm is null) return;
@@ -345,7 +352,7 @@ public partial class ReaderView : UserControl
 
     private void CanvasControl_DoubleTapped(object? sender, TappedEventArgs e)
     {
-        if (_vm is null) return;
+        if (_vm is null || _vm.IsGuidedViewActive) return;
         double oldZoom = _vm.ZoomFactor;
         if (Math.Abs(oldZoom - 1.0) < 0.05)
         {
@@ -690,6 +697,11 @@ public partial class ReaderView : UserControl
         _vm.CommitThumbResize(_resizeStartWidth + delta, _resizeStartColumns, delta);
     }
 
+    private void ThumbSplitter_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _isResizingThumbs = false;
+    }
+
     private void WebtoonPage_ViewportChanged(object? sender, EffectiveViewportChangedEventArgs e)
     {
         if (_vm is null || !_vm.IsWebtoonMode) return;
@@ -890,7 +902,19 @@ public partial class ReaderView : UserControl
             var pos = e.GetPosition(OcrSelectionOverlay);
             double dx = pos.X - _ocrPanStart.X;
             double dy = pos.Y - _ocrPanStart.Y;
-            CanvasControl?.NudgePan(dx, dy);
+            if (_vm?.IsWebtoonMode == true)
+            {
+                _hasSmoothWebtoonTarget = false;
+                double maxX = Math.Max(0, WebtoonScroll.Extent.Width - WebtoonScroll.Viewport.Width);
+                double maxY = Math.Max(0, WebtoonScroll.Extent.Height - WebtoonScroll.Viewport.Height);
+                WebtoonScroll.Offset = new Vector(
+                    Math.Clamp(WebtoonScroll.Offset.X - dx, 0, maxX),
+                    Math.Clamp(WebtoonScroll.Offset.Y - dy, 0, maxY));
+            }
+            else
+            {
+                CanvasControl?.NudgePan(dx, dy);
+            }
             _ocrPanStart = pos;
             e.Handled = true;
             return;
@@ -952,12 +976,27 @@ public partial class ReaderView : UserControl
         }
     }
 
+    private void OcrOverlay_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _isDraggingOcr = false;
+        _isPanningOcrMiddle = false;
+        OcrSelectionRect.IsVisible = false;
+    }
+
     private void OcrOverlay_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
     {
         if (_vm is null) return;
 
         if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
+            if (_vm.IsWebtoonMode)
+            {
+                if (e.Delta.Y > 0) _vm.ZoomIn();
+                else if (e.Delta.Y < 0) _vm.ZoomOut();
+                e.Handled = true;
+                return;
+            }
+
             // Mantener Ctrl+ruedecilla activo para zoom durante la selección OCR.
             // El overlay captura el puntero, por lo que reenviamos el zoom al canvas.
             double oldZoom = _vm.ZoomFactor;
@@ -973,6 +1012,16 @@ public partial class ReaderView : UserControl
             }
             e.Handled = true;
             return;
+        }
+
+        if (_vm.IsWebtoonMode)
+        {
+            _hasSmoothWebtoonTarget = false;
+            double maxY = Math.Max(0, WebtoonScroll.Extent.Height - WebtoonScroll.Viewport.Height);
+            WebtoonScroll.Offset = new Vector(
+                WebtoonScroll.Offset.X,
+                Math.Clamp(WebtoonScroll.Offset.Y - e.Delta.Y * 60.0, 0, maxY));
+            e.Handled = true;
         }
     }
     private void UpdateOcrSelectionRect(Point a, Point b)
@@ -1178,6 +1227,11 @@ public partial class ReaderView : UserControl
         e.Pointer.Capture(null);
     }
 
+    private void GuidedOptionsHeader_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _isDraggingGuidedOptions = false;
+    }
+
     private readonly TranslateTransform _ocrDialogTransform = new();
     private bool _isDraggingOcrDialog;
     private Point _ocrDialogDragStartPointer;
@@ -1299,6 +1353,11 @@ public partial class ReaderView : UserControl
         e.Pointer.Capture(null);
     }
 
+    private void OcrDialogHeader_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _isDraggingOcrDialog = false;
+    }
+
     private void OcrDialogResize_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
@@ -1348,6 +1407,11 @@ public partial class ReaderView : UserControl
         _isResizingOcrDialog = false;
         e.Pointer.Capture(null);
         e.Handled = true;
+    }
+
+    private void OcrDialogResize_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _isResizingOcrDialog = false;
     }
 
     private readonly TranslateTransform _guidedPanelTextTransform = new();
@@ -1417,6 +1481,11 @@ public partial class ReaderView : UserControl
         e.Pointer.Capture(null);
     }
 
+    private void GuidedPanelTextHeader_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _isDraggingGuidedPanelText = false;
+    }
+
     private void GuidedPanelTextResize_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
@@ -1463,6 +1532,11 @@ public partial class ReaderView : UserControl
         _isResizingGuidedPanelText = false;
         e.Pointer.Capture(null);
         e.Handled = true;
+    }
+
+    private void GuidedPanelTextResize_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _isResizingGuidedPanelText = false;
     }
 
     private async void GuidedPanelCopyOriginal_Click(object? sender, RoutedEventArgs e)
@@ -1544,58 +1618,76 @@ public partial class ReaderView : UserControl
 
     private async Task ExportCurrentPageAsync(bool withFilters)
     {
-        if (_vm is null) return;
-        var topLevel = TopLevel.GetTopLevel(this);
-        if (topLevel?.StorageProvider is null) return;
-
-        using var bmp = await _vm.GetCurrentPageBitmapForActionAsync(withFilters);
-        if (bmp is null) return;
-
-        string safeTitle = string.Concat(_vm.ComicTitle.Split(Path.GetInvalidFileNameChars()));
-        if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = "page";
-        string suffix = withFilters ? "filtered" : "original";
-        string suggestedName = $"{safeTitle}_p{_vm.CurrentIndex + 1:D3}_{suffix}.png";
-
-        var file = await topLevel.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        var vm = _vm;
+        if (vm is null) return;
+        try
         {
-            Title = _vm.Loc["ctx.exportGroup"],
-            SuggestedFileName = suggestedName,
-            DefaultExtension = "png",
-            FileTypeChoices =
-            [
-                new FilePickerFileType("PNG") { Patterns = ["*.png"] },
-                new FilePickerFileType("JPEG") { Patterns = ["*.jpg", "*.jpeg"] },
-                new FilePickerFileType("WebP") { Patterns = ["*.webp"] }
-            ]
-        });
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel?.StorageProvider is null) return;
 
-        if (file is null) return;
+            using var bmp = await vm.GetCurrentPageBitmapForActionAsync(withFilters);
+            if (bmp is null) return;
 
-        string ext = Path.GetExtension(file.Name).ToLowerInvariant();
-        var fmt = ext switch
+            string safeTitle = string.Concat(vm.ComicTitle.Split(Path.GetInvalidFileNameChars()));
+            if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = "page";
+            string suffix = withFilters ? "filtered" : "original";
+            string suggestedName = $"{safeTitle}_p{vm.CurrentIndex + 1:D3}_{suffix}.png";
+
+            var file = await topLevel.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = vm.Loc["ctx.exportGroup"],
+                SuggestedFileName = suggestedName,
+                DefaultExtension = "png",
+                FileTypeChoices =
+                [
+                    new FilePickerFileType("PNG") { Patterns = ["*.png"] },
+                    new FilePickerFileType("JPEG") { Patterns = ["*.jpg", "*.jpeg"] },
+                    new FilePickerFileType("WebP") { Patterns = ["*.webp"] }
+                ]
+            });
+
+            if (file is null) return;
+
+            string ext = Path.GetExtension(file.Name).ToLowerInvariant();
+            var fmt = ext switch
+            {
+                ".jpg" or ".jpeg" => SkiaSharp.SKEncodedImageFormat.Jpeg,
+                ".webp" => SkiaSharp.SKEncodedImageFormat.Webp,
+                _ => SkiaSharp.SKEncodedImageFormat.Png
+            };
+            int quality = fmt == SkiaSharp.SKEncodedImageFormat.Png ? 100 : 92;
+
+            using var img = SkiaSharp.SKImage.FromBitmap(bmp);
+            using var data = img?.Encode(fmt, quality);
+            if (data is null) return;
+
+            await using var stream = await file.OpenWriteAsync();
+            data.SaveTo(stream);
+            vm.ShowHud(vm.Loc["ctx.imageExported"], force: true);
+        }
+        catch (Exception ex)
         {
-            ".jpg" or ".jpeg" => SkiaSharp.SKEncodedImageFormat.Jpeg,
-            ".webp" => SkiaSharp.SKEncodedImageFormat.Webp,
-            _ => SkiaSharp.SKEncodedImageFormat.Png
-        };
-        int quality = fmt == SkiaSharp.SKEncodedImageFormat.Png ? 100 : 92;
-
-        using var img = SkiaSharp.SKImage.FromBitmap(bmp);
-        using var data = img?.Encode(fmt, quality);
-        if (data is null) return;
-
-        await using var stream = await file.OpenWriteAsync();
-        data.SaveTo(stream);
-        _vm.ShowHud(_vm.Loc["ctx.imageExported"], force: true);
+            vm.LogService?.Warn("ComicPageAction", "Failed exporting current page", ex);
+            vm.ShowHud(ex.Message, force: true);
+        }
     }
 
     private async Task CopyCurrentPageToClipboardAsync(bool withFilters)
     {
-        if (_vm is null) return;
-        using var bmp = await _vm.GetCurrentPageBitmapForActionAsync(withFilters);
-        if (bmp is null) return;
+        var vm = _vm;
+        if (vm is null) return;
+        try
+        {
+            using var bmp = await vm.GetCurrentPageBitmapForActionAsync(withFilters);
+            if (bmp is null) return;
 
-        if (await PlatformService.CopyImageToClipboardAsync(bmp, TopLevel.GetTopLevel(this)))
-            _vm.ShowHud(_vm.Loc["ctx.imageCopied"], force: true);
+            if (await PlatformService.CopyImageToClipboardAsync(bmp, TopLevel.GetTopLevel(this)))
+                vm.ShowHud(vm.Loc["ctx.imageCopied"], force: true);
+        }
+        catch (Exception ex)
+        {
+            vm.LogService?.Warn("ComicPageAction", "Failed copying current page to clipboard", ex);
+            vm.ShowHud(ex.Message, force: true);
+        }
     }
 }

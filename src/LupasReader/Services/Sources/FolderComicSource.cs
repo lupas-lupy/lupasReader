@@ -33,9 +33,15 @@ public sealed class FolderComicSource : IComicSource
             catch { }
         }
 
-        var rawFiles = Directory.EnumerateFiles(FilePath, "*.*", SearchOption.AllDirectories)
+        var enumOpts = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true
+        };
+        var rawFiles = Directory.EnumerateFiles(FilePath, "*.*", enumOpts)
             .Where(ComicSourceHelpers.IsImageFile)
             .Select(full => (Full: full, Rel: ComicSourceHelpers.NormalizeRelativePath(Path.GetRelativePath(FilePath, full))))
+            .Where(x => !ComicSourceHelpers.IsMacOsMetadataPath(x.Rel))
             .OrderBy(x => x.Rel, NaturalSortComparer.Instance)
             .ToList();
 

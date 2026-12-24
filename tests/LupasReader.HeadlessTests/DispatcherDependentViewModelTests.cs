@@ -204,6 +204,7 @@ public sealed class DispatcherDependentViewModelTests : IDisposable
         // Persist AutoTts & AutoAdvance
         vm.GuidedViewAutoTts = true;
         vm.GuidedViewAutoAdvance = true;
+        vm.FlushPendingOcrSettingsSave();
         var reloaded = settingsRepo.Load();
         Assert.True(reloaded.GuidedViewAutoTts);
         Assert.True(reloaded.GuidedViewAutoAdvance);

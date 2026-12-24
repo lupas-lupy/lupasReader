@@ -196,55 +196,55 @@
 
 ### Medio
 
-- [ ] **`SRC-09`** · **Medio** · *Concurrencia + Dispose* — `src/LupasReader/Services/PageCacheManager.cs:42-43, 86-111, 145-187`
+- [x] **`SRC-09`** · **Medio** · *Concurrencia + Dispose* — `src/LupasReader/Services/PageCacheManager.cs:42-43, 86-111, 145-187`
   - **Detalle:** `_processedBitmaps` se indexa solo por `int index` (sin generación), permitiendo insertar procesados obsoletos tras `InvalidateProcessedCache()`; si `ApplyAutoCrop` lanza, `step1` (`ApplyAutoLevels`) no se dispone; `_precacheCts` se manipula sin lock y el `Task.Run` de precarga solo captura `OperationCanceledException`.
   - **Corrección:** Añadir contador `_processedGeneration`, proteger `step1` con `try/catch { step1?.Dispose(); throw; }`, sincronizar `_precacheCts` con lock y capturar excepciones no fatales en precarga.
 
-- [ ] **`SRC-10`** · **Medio** · *Rendimiento + Bug* — `src/LupasReader/Services/PdfExportService.cs:82-125, 164-216` (`ExportAsync`, `BuildImagePayload`)
+- [x] **`SRC-10`** · **Medio** · *Rendimiento + Bug* — `src/LupasReader/Services/PdfExportService.cs:82-125, 164-216` (`ExportAsync`, `BuildImagePayload`)
   - **Detalle:** Ignora `options.Threads` (exportación secuencial). Con WebP (defecto), codifica a WebP con pérdida y acto seguido re-decodifica a BGRA/RGB para comprimir con zlib (pérdida de calidad + doble CPU + 3 copias RAM). Además `new byte[(long)bgra.RowBytes * h]` (l. 184) puede desbordar porque solo se comprueba `w * h * 3 <= int.MaxValue`.
   - **Corrección:** Paralelizar procesado respetando `options.Threads` (escribiendo PDF en orden), añadir método directo `ProcessForExportBitmap` sin recodificar y validar `(long)bgra.RowBytes * h <= int.MaxValue`.
 
-- [ ] **`SRC-11`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/ExplorerCoverService.cs:29-32, 48-93, 113-116`
+- [x] **`SRC-11`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/ExplorerCoverService.cs:29-32, 48-93, 113-116`
   - **Detalle:** `EbookExtensions` omite `.md`, `.markdown` y `.txt`, ocultándolos en todos los filtros del Explorador y clasificándolos como `Comic`. Si `EncodeCoverBytes` devuelve `null` sobre una portada corrupta, no hace fallback a `book.GetOrRenderCoverBytes()`.
   - **Corrección:** Incluir `.md`, `.markdown`, `.txt` (o reusar `ComicSourceHelpers.IsEbookFile`) y añadir fallback a `GetOrRenderCoverBytes()`.
 
-- [ ] **`SRC-12`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/ComicInfoParser.cs:74, 89` (`ParseValidatedStream`)
+- [x] **`SRC-12`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/ComicInfoParser.cs:74, 89` (`ParseValidatedStream`)
   - **Detalle:** Línea 89 devuelve `null` si faltan `Title`, `Series`, `Writer` y `Summary`, descartando `ComicInfo.xml` válidos que solo tengan `Penciller`, `Publisher`, `Year` o `Number`. Línea 74 parsea `Year` sin `CultureInfo.InvariantCulture`.
   - **Corrección:** Retornar `meta.HasMeaningfulInfo() ? meta : null;` y usar `CultureInfo.InvariantCulture`.
 
-- [ ] **`SRC-13`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/ImageProcessingService.cs:15-56, 159-189, 196, 278-280`
+- [x] **`SRC-13`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/ImageProcessingService.cs:15-56, 159-189, 196, 278-280`
   - **Detalle:** `ApplyAutoLevels` copia píxeles `Premul` a destino `Unpremul` sin des-premultiplicar; `CreateCoverJpeg`, `CreateThumbnail` y `ProcessForExport` no validan `Width/Height > 0` ni valores `null` de `Copy`, `SKImage.FromBitmap` o `Encode`.
   - **Corrección:** Respetar `AlphaType`, validar dimensiones `> 0` y comprobar retornos nulos.
 
-- [ ] **`SRC-14`** · **Medio** · *Try-Catch + Logging + Seguridad* — `CbzExportService.cs:52-55, 71, 79-85, 108-113, 130-137`, `EpubExportService.cs:71, 109-127, 174-182`, `PdfExportService.cs:75, 98-101, 144-152`
+- [x] **`SRC-14`** · **Medio** · *Try-Catch + Logging + Seguridad* — `CbzExportService.cs:52-55, 71, 79-85, 108-113, 130-137`, `EpubExportService.cs:71, 109-127, 174-182`, `PdfExportService.cs:75, 98-101, 144-152`
   - **Detalle:** Los 3 exportadores escriben directo sobre `options.OutputPath` y hacen `File.Delete(options.OutputPath)` en `catch` (destruyen el archivo previo si el usuario sobrescribía y falla/cancela); silencian excepciones por página sin `LogService`; `EpubExportService` no valida `bounds.Width/Height > 0`; `CbzExportService` no sanea `/` ni `..` en entradas ZIP.
   - **Corrección:** Escribir a `.tmp` y renombrar atómicamente; inyectar `LogService` para registrar páginas omitidas; validar bounds en EPUB y sanear rutas relativas en CBZ.
 
-- [ ] **`SRC-15`** · **Medio** · *Bug/Implementación* — `ZipComicSource.cs:56`, `SharpCompressComicSource.cs:71`, `FolderComicSource.cs:37`
+- [x] **`SRC-15`** · **Medio** · *Bug/Implementación* — `ZipComicSource.cs:56`, `SharpCompressComicSource.cs:71`, `FolderComicSource.cs:37`
   - **Detalle:** No filtran `ComicSourceHelpers.IsMacOsMetadataPath(...)`, cargando archivos `__MACOSX/._*.jpg` como páginas corruptas y creando un capítulo `__MACOSX`.
   - **Corrección:** Añadir `&& !ComicSourceHelpers.IsMacOsMetadataPath(...)` en los 3 filtros.
 
-- [ ] **`SRC-16`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/Sources/SharpCompressComicSource.cs:49-68, 109-128`
+- [x] **`SRC-16`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/Sources/SharpCompressComicSource.cs:49-68, 109-128`
   - **Detalle:** En archivos sólidos RAR/7z se salta `ComicInfo.xml` en el constructor y `RunSolidBackgroundReader` solo procesa imágenes, dejando `Metadata` siempre a `null`.
   - **Corrección:** Capturar `ComicInfo.xml` durante el barrido en `RunSolidBackgroundReader` y publicarlo de forma thread-safe.
 
-- [ ] **`SRC-17`** · **Medio** · *Rendimiento + Fiabilidad* — `src/LupasReader/Services/Sources/SharpCompressComicSource.cs:110, 122, 170-217`, `ZipComicSource.cs:31`
+- [x] **`SRC-17`** · **Medio** · *Rendimiento + Fiabilidad* — `src/LupasReader/Services/Sources/SharpCompressComicSource.cs:110, 122, 170-217`, `ZipComicSource.cs:31`
   - **Detalle:** `ExtractEvictedSolidPageAsync` no vuelve a guardar la página extraída en caché (cada lectura re-descomprime desde byte 0); `CopyTo(ms)` síncrono ignora `ct`; `FileShare.Read` falla si otro proceso abre el archivo con escritura compartida.
   - **Corrección:** Re-cachear vía `StoreSolidPage`, usar copia cancelable con `ct` y abrir con `FileShare.ReadWrite`.
 
-- [ ] **`SRC-18`** · **Medio** · *Rendimiento* — `src/LupasReader/Services/Sources/PdfComicSource.cs:130-135` (`GetPageInfoAsync`)
+- [x] **`SRC-18`** · **Medio** · *Rendimiento* — `src/LupasReader/Services/Sources/PdfComicSource.cs:130-135` (`GetPageInfoAsync`)
   - **Detalle:** Llama a `DecodePageAsync` (render PDFium completo a 144 DPI) solo para leer ancho/alto, pese a tener `_pageSizes[index]` ya cacheado en memoria.
   - **Corrección:** Calcular dimensiones directamente desde `_pageSizes[index]` y el helper de DPI en O(1).
 
-- [ ] **`SRC-19`** · **Medio** · *Fiabilidad* — `src/LupasReader/Services/Sources/FolderComicSource.cs:36`
+- [x] **`SRC-19`** · **Medio** · *Fiabilidad* — `src/LupasReader/Services/Sources/FolderComicSource.cs:36`
   - **Detalle:** `Directory.EnumerateFiles(..., SearchOption.AllDirectories)` lanza `UnauthorizedAccessException` si una sola subcarpeta no es accesible, abortando toda la apertura.
   - **Corrección:** Usar `new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }`.
 
-- [ ] **`SRC-20`** · **Medio** · *Concurrencia + Rendimiento* — `src/LupasReader/Services/Sources/EpubComicSource.cs:14, 43-56`
+- [x] **`SRC-20`** · **Medio** · *Concurrencia + Rendimiento* — `src/LupasReader/Services/Sources/EpubComicSource.cs:14, 43-56`
   - **Detalle:** `GetPageBytesAsync` lee síncronamente y devuelve `Task.FromResult`, por lo que tanto descompresión ZIP como `SKBitmap.Decode` corren en el hilo llamador. `_disposed` no es `volatile`.
   - **Corrección:** Ejecutar en `Task.Run(..., ct)` y marcar `_disposed` como `volatile`.
 
-- [ ] **`SRC-21`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/ComicPanelDetectorService.cs:7, 19-21, 41-43, 84-85` (`DetectPanels`)
+- [x] **`SRC-21`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/ComicPanelDetectorService.cs:7, 19-21, 41-43, 84-85` (`DetectPanels`)
   - **Detalle:** Escalar `Math.Max(W, H)` a `1200 px` aplasta tiras Webtoon altas (p. ej. `800×15000` → `64×1200`), haciendo que `minH` descarte viñetas reales y `padX/padY`/`radius` pierdan sentido.
   - **Corrección:** Detectar ratios verticales extremos (`Height > Width * 2.5`) y analizar por ventanas solapadas o proyección horizontal por ancho.
 
@@ -300,47 +300,47 @@
 
 ### Medio
 
-- [ ] **`AI-06`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/Ocr/WindowsOcrService.cs:110, 266-269, 514, 593-597`
+- [x] **`AI-06`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/Ocr/WindowsOcrService.cs:110, 266-269, 514, 593-597`
   - **Detalle:** El pase `retryAspect` usa escalado anisotrópico (`2.0 × 2.5`), pero `PrepareBitmapForOcr` solo devuelve `scaleX`, inflando coordenadas Y/Height un **+25%** en los `OcrTextRegion` resultantes.
   - **Corrección:** Devolver `out double scaleX, out double scaleY` y desescalar cada eje por separado.
 
-- [ ] **`AI-07`** · **Medio** · *Dispose/Handles/Fugas + Rendimiento* — `src/LupasReader/Services/Ocr/WindowsOcrService.cs:166-197, 628-633`
+- [x] **`AI-07`** · **Medio** · *Dispose/Handles/Fugas + Rendimiento* — `src/LupasReader/Services/Ocr/WindowsOcrService.cs:166-197, 628-633`
   - **Detalle:** Al cancelar `ct`, nunca invoca `IAsyncInfo::Cancel()` (slot 9) dejando el motor OCR consumiendo CPU/RAM en segundo plano. `EnsureRoInitialized()` llama `RoInitialize` en cada pase sin guarda `[ThreadStatic]`, filtrando refcounts WinRT por hilo.
   - **Corrección:** Consultar `IAsyncInfo` y llamar `Cancel()` al detectar cancelación; usar `[ThreadStatic] private static bool t_roInitialized;`.
 
-- [ ] **`AI-08`** · **Medio** · *Dispose/Handles/Fugas* — `OnnxOcrService.cs:148-150, 158-165`, `OnnxTranslationService.cs:572-579`
+- [x] **`AI-08`** · **Medio** · *Dispose/Handles/Fugas* — `OnnxOcrService.cs:148-150, 158-165`, `OnnxTranslationService.cs:572-579`
   - **Detalle:** `SessionOptions` (handle nativo `OrtSessionOptions*`) se crea sin `using` en ambos servicios. En `OnnxOcrService.cs:148-150`, si `LoadCharset` lanza excepción, el `InferenceSession` recién creado se fuga.
   - **Corrección:** Usar `using var opts = new SessionOptions { ... };` y disponer `session` en `catch` si falla `LoadCharset`.
 
-- [ ] **`AI-09`** · **Medio** · *Dispose/Handles/Fugas* — `HybridOcrService.cs:81`, `IOcrService.cs:23`, `ReaderViewModel.cs:716, 4171-4187`
+- [x] **`AI-09`** · **Medio** · *Dispose/Handles/Fugas* — `HybridOcrService.cs:81`, `IOcrService.cs:23`, `ReaderViewModel.cs:716, 4171-4187`
   - **Detalle:** `HybridOcrService.Dispose()` solo dispone `_onnx` e ignora `(_windows as IDisposable)?.Dispose()`. Además, cuando `ReaderViewModel` usa el fallback `OcrServiceFactory.Create()`, nunca dispone esa instancia propia.
   - **Corrección:** Disponer también `_windows` en `HybridOcrService.Dispose()` y rastrear propiedad `_ownsOcrService` en `ReaderViewModel`.
 
-- [ ] **`AI-10`** · **Medio** · *Rendimiento* — `src/LupasReader/Services/Ocr/OnnxOcrService.cs:109-125, 387` (`RecognizeBox`)
+- [x] **`AI-10`** · **Medio** · *Rendimiento* — `src/LupasReader/Services/Ocr/OnnxOcrService.cs:109-125, 387` (`RecognizeBox`)
   - **Detalle:** Llama `SKImage.FromBitmap(source)` en cada caja de texto (20–60 por página); al ser `source` mutable, Skia copia el bitmap completo de la página en cada iteración.
   - **Corrección:** Llamar `snapshot.SetImmutable()` o crear un único `using var sourceImage = SKImage.FromBitmap(bitmap)` fuera del bucle.
 
-- [ ] **`AI-11`** · **Medio** · *Bug/Implementación* — `OcrModelDiscovery.cs:78-87, 111-118`, `OnnxOcrService.cs:197-220` (`GetDetRank`, `SelectRecModel`)
+- [x] **`AI-11`** · **Medio** · *Bug/Implementación* — `OcrModelDiscovery.cs:78-87, 111-118`, `OnnxOcrService.cs:197-220` (`GetDetRank`, `SelectRecModel`)
   - **Detalle:** `det-v5` (móvil, rango `4`) siempre gana a `det-server` (110 MB, rango `3`), volviendo inalcanzable al detector server. `SelectRecModel` prioriza `"en"` antes que `"latin"`/`"multi"`, eligiendo inglés puro para idiomas europeos como `fr`, `it`, `de`, `pt`, `ca`.
   - **Corrección:** Permitir selector/preferencia de detector y priorizar `"latin"` antes de `"en"` para lenguas latinas.
 
-- [ ] **`AI-12`** · **Medio** · *Seguridad/Validación* — `OcrTextPostProcessor.cs:195, 297, 323-348`, `ComicPanelDetectorService.cs:121`, `WindowsOcrService.cs:401, 445, 479`, `OnnxOcrService.cs:264, 407`
+- [x] **`AI-12`** · **Medio** · *Seguridad/Validación* — `OcrTextPostProcessor.cs:195, 297, 323-348`, `ComicPanelDetectorService.cs:121`, `WindowsOcrService.cs:401, 445, 479`, `OnnxOcrService.cs:264, 407`
   - **Detalle:** Múltiples accesos `unsafe` desreferencian `GetPixels().ToPointer()` sin comprobar `IntPtr.Zero`. El método público `ExtractMissedInkStrip` asume `Bgra8888` sin validar `cleanBubble.ColorType`. `WindowsOcrService.cs:445` castea `ByteCount` a `uint` antes de comprobar `<= 0`.
   - **Corrección:** Validar `ptr != null`, comprobar/convertir a `SKColorType.Bgra8888` y validar `ByteCount > 0` antes del cast.
 
-- [ ] **`AI-13`** · **Medio** · *Bug/Implementación + Concurrencia* — `src/LupasReader/Services/Translation/OnnxTranslationService.cs:86-112` (`TranslateBridgeAsync`)
+- [x] **`AI-13`** · **Medio** · *Bug/Implementación + Concurrencia* — `src/LupasReader/Services/Translation/OnnxTranslationService.cs:86-112` (`TranslateBridgeAsync`)
   - **Detalle:** `total = segments.Count * 2` asume el mismo número de segmentos en el salto 2 (`CompletedSegments` puede superar el 100%). Además `new Progress<T>` re-publica vía `SynchronizationContext`, pudiendo desordenar actualizaciones.
   - **Corrección:** Recalcular `total = hop1Segments.Count + hop2Segments.Count` y usar un adaptador síncrono `IProgress<TranslationProgress>`.
 
-- [ ] **`AI-14`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/Translation/OnnxTranslationService.cs:444, 660` (`SplitIntoSegments`, `EncodeInput`)
+- [x] **`AI-14`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Services/Translation/OnnxTranslationService.cs:444, 660` (`SplitIntoSegments`, `EncodeInput`)
   - **Detalle:** Solo divide oraciones por puntuación ASCII seguida de espacio/EOF; párrafos largos en japonés/chino (`。`, `！`, `？`, `；`) nunca se parten y se truncan silenciosamente a `480` tokens.
   - **Corrección:** Reconocer puntuación final CJK sin requerir espacio posterior y añadir corte duro de respaldo (~320 chars).
 
-- [ ] **`AI-15`** · **Medio** · *Rendimiento* — `src/LupasReader/Services/Translation/OnnxTranslationService.cs:312-327` (`TranslateSegment`)
+- [x] **`AI-15`** · **Medio** · *Rendimiento* — `src/LupasReader/Services/Translation/OnnxTranslationService.cs:312-327` (`TranslateSegment`)
   - **Detalle:** Clona todos los tensores `present.*.decoder.*` en nuevos `float[]` en cada paso (hasta 512), generando cientos de MB de churn/LOH por segmento en NLLB-200.
   - **Corrección:** Conservar el resultado del paso previo vivo hasta terminar el siguiente paso (reutilizando buffers) o usar `ArrayPool<float>`.
 
-- [ ] **`AI-16`** · **Medio** · *Seguridad/Validación + Fiabilidad* — `src/LupasReader/Services/Translation/SentencePieceUnigramTokenizer.cs:44-48, 163-174, 193-228`
+- [x] **`AI-16`** · **Medio** · *Seguridad/Validación + Fiabilidad* — `src/LupasReader/Services/Translation/SentencePieceUnigramTokenizer.cs:44-48, 163-174, 193-228`
   - **Detalle:** `ReadVarint` no controla `shift >= 64`. `Load`, `ParseSentencePiece` y `SkipField` castean a `int len` sin comprobar límites ni negatividad (un `len < 0` en `SkipField` produce **bucle infinito**).
   - **Corrección:** Lanzar `InvalidDataException` si `shift >= 64` o si `ulong len` excede los bytes restantes.
 
@@ -742,47 +742,47 @@
 
 ### Medio
 
-- [ ] **`EXPL-04`** · **Medio** · *Bug/Implementación* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:581-609, 1021-1053, 1065-1075`
+- [x] **`EXPL-04`** · **Medio** · *Bug/Implementación* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:581-609, 1021-1053, 1065-1075`
   - **Detalle:** `StartBackgroundCoverLoading` solo itera `Files` (filtrada) y solo se llama en `LoadDirectoryFiles`: si se navega/refresca con búsqueda activa y luego se borra `SearchQuery`, los archivos recién mostrados nunca cargan portada.
   - **Corrección:** Relanzar carga para ítems sin portada en `ApplyFileFilterAndSort` (o encolar sobre `_allFilesInDir`).
 
-- [ ] **`EXPL-05`** · **Medio** · *Bug/Implementación* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:1927-1988` (`ConfirmNewCollectionDialogAsync`, `AddFolderToCollectionInternalAsync`)
+- [x] **`EXPL-05`** · **Medio** · *Bug/Implementación* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:1927-1988` (`ConfirmNewCollectionDialogAsync`, `AddFolderToCollectionInternalAsync`)
   - **Detalle:** Comprueba duplicados globalmente ignorando `parentCollectionId` (en contra de la jerarquía real); `ConfirmNewCollectionDialogAsync` reutiliza silenciosamente colecciones raíz existentes con el mismo nombre.
   - **Corrección:** Filtrar duplicados por `c.ParentCollectionId == parentCollectionId` y avisar/confirmar también al crear colección raíz.
 
-- [ ] **`EXPL-06`** · **Medio** · *Bug/Implementación* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:1858-1884, 2040-2060, 2131-2156`
+- [x] **`EXPL-06`** · **Medio** · *Bug/Implementación* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:1858-1884, 2040-2060, 2131-2156`
   - **Detalle:** Si un archivo/archivo comprimido devuelve `totalPages == 0`, no se inserta en SQLite, pero `AddFilesToLibraryAsync`/`AddFolderToLibraryAsync` marcan igualmente `item.IsInLibrary = true` (badge falso).
   - **Corrección:** Retornar `Task<bool>` en `AddComicToLibraryAsync` y marcar/contabilizar solo cuando sea `true`.
 
-- [ ] **`EXPL-07`** · **Medio** · *Concurrencia + Dispose* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:1084-1215, 1266-1395, 1397-1419`
+- [x] **`EXPL-07`** · **Medio** · *Concurrencia + Dispose* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:1084-1215, 1266-1395, 1397-1419`
   - **Detalle:** `CancelCoverLoading` y `CancelFolderPreviewsLoading` disponen `cts` inmediatamente en UI mientras los workers siguen usando `ct` (riesgo `ObjectDisposedException` en tareas externas sin `try/catch`).
   - **Corrección:** En `Cancel*` solo cancelar y desasociar el campo; disponer `cts` en el `finally` tras `await Task.WhenAll(...)`.
 
-- [ ] **`EXPL-08`** · **Medio** · *Dispose/Handles/Fugas* — `src/LupasReader/Views/ExplorerView.axaml.cs:74-95`
+- [x] **`EXPL-08`** · **Medio** · *Dispose/Handles/Fugas* — `src/LupasReader/Views/ExplorerView.axaml.cs:74-95`
   - **Detalle:** No desuscribe eventos del singleton `ExplorerViewModel` en `DetachedFromVisualTree`, reteniendo la vista si se separa sin limpiar `DataContext`.
   - **Corrección:** Desuscribir en `DetachedFromVisualTree` y re-suscribir en `AttachedToVisualTree`.
 
-- [ ] **`EXPL-09`** · **Medio** · *Concurrencia/Thread UI + Rendimiento* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:446-509, 790-807, 2010-2100`
+- [x] **`EXPL-09`** · **Medio** · *Concurrencia/Thread UI + Rendimiento* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:446-509, 790-807, 2010-2100`
   - **Detalle:** `TryNavigate` (`Directory.Exists`/`.Any()`), `RefreshDrives` (`DriveInfo.IsReady`), `RefreshQuickAccess` (`Directory.Exists` por carpeta de biblioteca) y `AddFolderToLibraryAsync` ejecutan E/S síncrona y SQLite en el hilo UI (congelación de 15–30 s en unidades de red caídas).
   - **Corrección:** Mover comprobaciones de disco y SQLite a `Task.Run` y publicar resultados en `Dispatcher.UIThread`.
 
-- [ ] **`EXPL-10`** · **Medio** · *Bug + Concurrencia* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:2259-2290, 2461-2536`
+- [x] **`EXPL-10`** · **Medio** · *Bug + Concurrencia* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:2259-2290, 2461-2536`
   - **Detalle:** `SetupWatcher` solicita `NotifyFilters.LastWrite | NotifyFilters.Size` pero no se suscribe a `_watcher.Changed` (copias grandes se quedan en 0 bytes sin actualizar portada). `LoadSingleIncrementalCoverAsync` se dispara sin tope de concurrencia y con `CancellationToken.None`.
   - **Corrección:** Suscribirse a `Changed` (deduplicando en el lote de 350 ms), vincular `_coverCts` y acotar concurrencia con `SemaphoreSlim`.
 
-- [ ] **`EXPL-11`** · **Medio** · *Try-Catch/Error Handling* — `ExplorerView.axaml.cs:368, 377, 433`, `ExplorerViewModel.cs:1889, 1973-1985`
+- [x] **`EXPL-11`** · **Medio** · *Try-Catch/Error Handling* — `ExplorerView.axaml.cs:368, 377, 433`, `ExplorerViewModel.cs:1889, 1973-1985`
   - **Detalle:** Tareas fire-and-forget desde menús contextuales llaman `GetAllCollections`, `CreateCollection` y `SetItemsCollection` fuera de `try/catch`; fallos SQLite quedan sin observar ni notificar.
   - **Corrección:** Envolver en `try/catch` completo con `_log?.Error(...)` y `AlertRequested?.Invoke(...)`.
 
-- [ ] **`EXPL-12`** · **Medio** · *Bug/Implementación* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:1631-1648` (`GoBack`, `GoForward`)
+- [x] **`EXPL-12`** · **Medio** · *Bug/Implementación* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:1631-1648` (`GoBack`, `GoForward`)
   - **Detalle:** Empujan `CurrentPath` a la pila opuesta antes de verificar el éxito de `TryNavigate`, corrompiendo el historial y el estado `CanGoBack`/`CanGoForward` si la carpeta destino desapareció.
   - **Corrección:** Actualizar la pila opuesta solo si `TryNavigate` devuelve `true` y llamar siempre a `UpdateNavCanExecute()`.
 
-- [ ] **`EXPL-13`** · **Medio** · *Rendimiento* — `ExplorerViewModel.cs:924-943, 1255-1285`, `ExplorerView.axaml.cs:100-154`
+- [x] **`EXPL-13`** · **Medio** · *Rendimiento* — `ExplorerViewModel.cs:924-943, 1255-1285`, `ExplorerView.axaml.cs:100-154`
   - **Detalle:** Cada tecla en `SearchQuery` borra y vuelve a decodificar todos los collages de carpetas. `ScheduleExplorerGridRefresh` ejecuta `RefreshExplorerGridLayout()` dos veces instanciando un `new UniformGridLayout` en cada una.
   - **Corrección:** Reutilizar `PreviewCovers` ya cargados cuando no cambió `FilterIndex` ni `CurrentPath`; mutar propiedades del `UniformGridLayout` existente en vez de reinstanciarlo.
 
-- [ ] **`EXPL-14`** · **Medio** · *Logging + Try-Catch* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:906, 1003, 1098, 1221, 2285, 2418, 2457, 2588, 2598`
+- [x] **`EXPL-14`** · **Medio** · *Logging + Try-Catch* — `src/LupasReader/ViewModels/ExplorerViewModel.cs:906, 1003, 1098, 1221, 2285, 2418, 2457, 2588, 2598`
   - **Detalle:** 9 bloques `catch { }` silenciosos ocultan errores de enumeración, caché SQLite, decode de portadas, `FileSystemWatcher` y serialización de rutas por unidad.
   - **Corrección:** Registrar con `_log?.Warn`/`Debug` según severidad.
 
@@ -842,55 +842,55 @@
 
 ### Medio
 
-- [ ] **`COMIC-10`** · **Medio** · *Concurrencia + Dispose* — `src/LupasReader/Controls/ComicCanvasControl.cs:947-951` (`ComicDrawOperation.Dispose`)
+- [x] **`COMIC-10`** · **Medio** · *Concurrencia + Dispose* — `src/LupasReader/Controls/ComicCanvasControl.cs:947-951` (`ComicDrawOperation.Dispose`)
   - **Detalle:** No es idempotente: doble `Dispose()` decrementa dos veces `SharedBitmap._refCount` liberando prematuramente el bitmap.
   - **Corrección:** Liberar con `Interlocked.Exchange(ref _leftRef, null)?.Release()` (igual que `WebtoonDrawOperation`).
 
-- [ ] **`COMIC-11`** · **Medio** · *Dispose/Handles/Fugas* — `src/LupasReader/Controls/ComicCanvasControl.cs:323, 544-572`
+- [x] **`COMIC-11`** · **Medio** · *Dispose/Handles/Fugas* — `src/LupasReader/Controls/ComicCanvasControl.cs:323, 544-572`
   - **Detalle:** `_guidedAnimTimer` (16 ms) no se detiene en `OnDetachedFromVisualTree`.
   - **Corrección:** Sobrescribir `OnDetachedFromVisualTree` y llamar `_guidedAnimTimer?.Stop()`.
 
-- [ ] **`COMIC-12`** · **Medio** · *Bug/Implementación* — `src/LupasReader/ViewModels/ReaderViewModel.cs:1381-1415` (`NextPage`, `PrevPage`)
+- [x] **`COMIC-12`** · **Medio** · *Bug/Implementación* — `src/LupasReader/ViewModels/ReaderViewModel.cs:1381-1415` (`NextPage`, `PrevPage`)
   - **Detalle:** En modo doble página avanza/retrocede 2 páginas incluso cuando solo se muestra 1 por `DoubleCoverOffset` o por página panorámica siguiente/anterior, saltándose páginas.
   - **Corrección:** En `NextPage()`, usar `step = (ViewMode == ViewMode.Double && RightBitmap is not null) ? 2 : 1`; en `PrevPage()`, retroceder 1 si `CurrentIndex - 1` es panorámica o portada aislada.
 
-- [ ] **`COMIC-13`** · **Medio** · *Bug/Implementación* — `src/LupasReader/ViewModels/ReaderViewModel.cs:562, 1459-1525, 2471-2542`
+- [x] **`COMIC-13`** · **Medio** · *Bug/Implementación* — `src/LupasReader/ViewModels/ReaderViewModel.cs:562, 1459-1525, 2471-2542`
   - **Detalle:** `CanChangeFitOrZoom` no se notifica en `SetViewMode` ni `SyncFromSettings` (y al salir de Vista Guiada hacia Webtoon notifica antes de restaurar `ViewMode`), dejando botones de ajuste habilitados en Webtoon.
   - **Corrección:** Notificar `CanChangeFitOrZoom` en `OnViewModeChanged` / `SyncFromSettings` y tras restaurar `ViewMode`.
 
-- [ ] **`COMIC-14`** · **Medio** · *Concurrencia/Thread UI* — `src/LupasReader/ViewModels/ReaderViewModel.cs:166, 201-288` (`WebtoonPageViewModel.EnsureLoaded`)
+- [x] **`COMIC-14`** · **Medio** · *Concurrencia/Thread UI* — `src/LupasReader/ViewModels/ReaderViewModel.cs:166, 201-288` (`WebtoonPageViewModel.EnsureLoaded`)
   - **Detalle:** `_loading` es un `bool` simple compartido: invalidar/recargar mientras hay una carga en curso hace que la nueva aborta y la vieja descarte su bitmap, dejando la página en blanco permanentemente.
   - **Corrección:** Rastrear `int _loadingGeneration` (o CTS por página).
 
-- [ ] **`COMIC-15`** · **Medio** · *Concurrencia/Thread UI* — `src/LupasReader/ViewModels/ReaderViewModel.cs:3076-3080, 3691-3694`
+- [x] **`COMIC-15`** · **Medio** · *Concurrencia/Thread UI* — `src/LupasReader/ViewModels/ReaderViewModel.cs:3076-3080, 3691-3694`
   - **Detalle:** `RunOcrOnCurrentCropAsync` y `RunGuidedPanelAutoTtsAsync` ponen `IsOcrScanning`/`IsGuidedPanelTextLoading = false` en `finally` sin comprobar `!ct.IsCancellationRequested`, ocultando el estado ocupado de una nueva operación lanzada tras cancelar.
   - **Corrección:** Proteger con `if (!ct.IsCancellationRequested)`.
 
-- [ ] **`COMIC-16`** · **Medio** · *Bug + Usabilidad* — `ComicCanvasControl.cs:590-621, 649-698`, `ReaderView.axaml.cs:322-336`
+- [x] **`COMIC-16`** · **Medio** · *Bug + Usabilidad* — `ComicCanvasControl.cs:590-621, 649-698`, `ReaderView.axaml.cs:322-336`
   - **Detalle:** En Vista Guiada el arrastre mueve `_panX`/`_panY` ignorados por `_animPanX`/`_animPanY`; la rueda no avanza viñetas; doble tap muta `ZoomFactor` a 200% y muestra toast pese a estar deshabilitado el zoom manual.
   - **Corrección:** Ignorar doble tap en Vista Guiada, desactivar pan no guiado y enrutar rueda a `NextPanel`/`PrevPanel`.
 
-- [ ] **`COMIC-17`** · **Medio** · *Bug + Usabilidad* — `src/LupasReader/Views/ReaderView.axaml.cs:862-877, 931-952`
+- [x] **`COMIC-17`** · **Medio** · *Bug + Usabilidad* — `src/LupasReader/Views/ReaderView.axaml.cs:862-877, 931-952`
   - **Detalle:** Durante selección OCR en Webtoon, arrastrar con botón central mueve `CanvasControl` (oculto) en vez de `WebtoonScroll`, y `Ctrl+Wheel`/rueda fallan si `CanvasControl.Bounds.Width == 0`.
   - **Corrección:** Bifurcar por `_vm.IsWebtoonMode` para desplazar `WebtoonScroll` y llamar `_vm.ZoomIn()`/`ZoomOut()`.
 
-- [ ] **`COMIC-18`** · **Medio** · *Usabilidad/Fiabilidad* — `src/LupasReader/Views/ReaderView.axaml.cs:640, 830, 1112, 1233, 1258, 1350, 1376`
+- [x] **`COMIC-18`** · **Medio** · *Usabilidad/Fiabilidad* — `src/LupasReader/Views/ReaderView.axaml.cs:640, 830, 1112, 1233, 1258, 1350, 1376`
   - **Detalle:** 7 controles de arrastre/redimensionado capturan puntero sin `PointerCaptureLost` (pueden quedarse bloqueados tras Alt+Tab/UAC).
   - **Corrección:** Suscribir `PointerCaptureLost` en los 7 para resetear flags y ocultar `OcrSelectionRect`.
 
-- [ ] **`COMIC-19`** · **Medio** · *Concurrencia/Thread UI + Rendimiento* — `src/LupasReader/ViewModels/ReaderViewModel.cs:738-743, 2345-2406, 2446-2468, 3574-3577`
+- [x] **`COMIC-19`** · **Medio** · *Concurrencia/Thread UI + Rendimiento* — `src/LupasReader/ViewModels/ReaderViewModel.cs:738-743, 2345-2406, 2446-2468, 3574-3577`
   - **Detalle:** Cada tick de sliders OCR/TTS/Vista Guiada ejecuta `_settingsRepo.SaveAll(_settings)` síncrono en UI. El constructor escanea modelos de traducción y enumera voces/salidas SAPI síncronamente en UI.
   - **Corrección:** Aplicar debounce (~300 ms con flush en `Dispose()`) a `SaveOcrSettings()`.
 
-- [ ] **`COMIC-20`** · **Medio** · *Try-Catch + Logging* — `ReaderViewModel.cs:1272-1297, 2862-2866, 3791-3795, 4022-4036, 4063-4077`, `ReaderView.axaml.cs:1452-1467, 1483-1538`
+- [x] **`COMIC-20`** · **Medio** · *Try-Catch + Logging* — `ReaderViewModel.cs:1272-1297, 2862-2866, 3791-3795, 4022-4036, 4063-4077`, `ReaderView.axaml.cs:1452-1467, 1483-1538`
   - **Detalle:** `catch { }` vacíos en `EnsureCoverIfMissingAsync` y `OpenOcrTranslation`; `GetByPath` fuera de `try`; `ScheduleSaveProgress` solo captura `OperationCanceledException`; falta `_logService?.Warn` en traducciones; `ExportCurrentPageAsync`/`CopyCurrentPageToClipboardAsync` fire-and-forget sin `try/catch`.
   - **Corrección:** Loguear todas las excepciones y mostrar HUD de error al fallar exportar/copiar página.
 
-- [ ] **`COMIC-21`** · **Medio** · *Dispose/Handles/Fugas* — `ReaderView.axaml.cs:1005-1044`, `ComicCanvasControl.cs:795-823`, `ReaderViewModel.cs:2917-2948`
+- [x] **`COMIC-21`** · **Medio** · *Dispose/Handles/Fugas* — `ReaderView.axaml.cs:1005-1044`, `ComicCanvasControl.cs:795-823`, `ReaderViewModel.cs:2917-2948`
   - **Detalle:** `new SKBitmap(...)` (hasta 256 MB) no se dispone en ruta de excepción antes de `return result;`.
   - **Corrección:** Envolver en `try { ... return result; } catch { result.Dispose(); throw; }`.
 
-- [ ] **`COMIC-22`** · **Medio** · *Concurrencia/Thread UI + Rendimiento* — `src/LupasReader/ViewModels/ReaderViewModel.cs:4039-4061` (`GetCurrentPageBitmapForActionAsync`)
+- [x] **`COMIC-22`** · **Medio** · *Concurrencia/Thread UI + Rendimiento* — `src/LupasReader/ViewModels/ReaderViewModel.cs:4039-4061` (`GetCurrentPageBitmapForActionAsync`)
   - **Detalle:** Ejecuta `CropPanelBitmapWithEffects` a resolución completa en hilo UI y sin `TryAddRef()`/`Release()` sobre `LeftBitmap`.
   - **Corrección:** Adquirir ref de `SharedBitmap`, ejecutar en `Task.Run` y liberar en `finally`.
 
@@ -974,47 +974,47 @@
 
 ### Medio
 
-- [ ] **`BOOK-14`** · **Medio** · *Rendimiento + Concurrencia/Thread UI* — `EpubReaderViewModel.cs:674-714, 911-915, 1072-1365, 1984-2060, 2354-2365`, `EpubReaderView.axaml.cs:114-121, 697`
+- [x] **`BOOK-14`** · **Medio** · *Rendimiento + Concurrencia/Thread UI* — `EpubReaderViewModel.cs:674-714, 911-915, 1072-1365, 1984-2060, 2354-2365`, `EpubReaderView.axaml.cs:114-121, 697`
   - **Detalle:** Sliders de tipografía/márgenes guardan SQLite y repaginan en UI en cada tick; sliders TTS re-sintetizan en cada tick; `ReadingHost.SizeChanged` repagina sin debounce (y re-renderiza innecesariamente en Scroll); abrir menú contextual escanea disco síncronamente vía `TranslationModelDiscovery.DiscoverModels()`.
   - **Corrección:** Debounce en persistencia (~300 ms), resize (~100 ms) y respeak TTS (~250 ms); cachear o descubrir modelos en background.
 
-- [ ] **`BOOK-15`** · **Medio** · *Bug/Implementación* — `EpubReaderView.axaml.cs:1616-1623`, `EpubReaderViewModel.cs:1806`, `JustifiedParagraphControl.cs:582-605`
+- [x] **`BOOK-15`** · **Medio** · *Bug/Implementación* — `EpubReaderView.axaml.cs:1616-1623`, `EpubReaderViewModel.cs:1806`, `JustifiedParagraphControl.cs:582-605`
   - **Detalle:** `CollectBlockHighlights` calcula índices usando `ExtractPlainText` (con `.Trim()`), mientras el render usa texto sin recortar, desplazando resaltados y búsqueda cuando hay espacios iniciales.
   - **Corrección:** Usar el mismo texto sin recortar en el cálculo de rangos.
 
-- [ ] **`BOOK-16`** · **Medio** · *Bug/Implementación* — `EpubReaderView.axaml.cs:2218-2222`, `EpubReaderViewModel.cs:2407-2416`
+- [x] **`BOOK-16`** · **Medio** · *Bug/Implementación* — `EpubReaderView.axaml.cs:2218-2222`, `EpubReaderViewModel.cs:2407-2416`
   - **Detalle:** `TryFindSelectionForTts` no resta `jpc.PrefixLength` (p. ej. `"• "` en listas), omitiendo caracteres al leer desde selección.
   - **Corrección:** Pasar `Math.Max(0, jpc.SelectionStart - jpc.PrefixLength)`.
 
-- [ ] **`BOOK-17`** · **Medio** · *Código muerto + Rendimiento* — `src/LupasReader/Views/EpubReaderView.axaml.cs:835-875` (`PopulateBlocksPanel`)
+- [x] **`BOOK-17`** · **Medio** · *Código muerto + Rendimiento* — `src/LupasReader/Views/EpubReaderView.axaml.cs:835-875` (`PopulateBlocksPanel`)
   - **Detalle:** `visibleIdx` se calcula en O(N²) y nunca se lee; `GetChapterBlockIndex` hace búsqueda lineal por bloque (O(N²)); `vm.Highlights.Any(...)` se evalúa dentro del bucle.
   - **Corrección:** Eliminar `visibleIdx`, extraer `hasChapterHighlights` fuera del bucle y usar índice/mapa O(1).
 
-- [ ] **`BOOK-18`** · **Medio** · *Dispose + Rendimiento* — `src/LupasReader/Views/EpubReaderView.axaml.cs:100, 462-472, 498, 518, 646`
+- [x] **`BOOK-18`** · **Medio** · *Dispose + Rendimiento* — `src/LupasReader/Views/EpubReaderView.axaml.cs:100, 462-472, 498, 518, 646`
   - **Detalle:** `DetachedFromVisualTree` no detiene `_topHideTimer`/`_bottomHideTimer` ni limpia referencias a controles activos; `RenderBlocks` no limpia `_activeSelectionControl`; crea un `ContextMenu` nuevo por cada párrafo en vez de compartir uno.
   - **Corrección:** Detener timers, anular referencias en detach/`RenderBlocks` y reutilizar un único `ContextMenu`.
 
-- [ ] **`BOOK-19`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Views/EpubReaderView.axaml.cs:518-545, 570-585`
+- [x] **`BOOK-19`** · **Medio** · *Bug/Implementación* — `src/LupasReader/Views/EpubReaderView.axaml.cs:518-545, 570-585`
   - **Detalle:** `stb.Text?.Length ?? int.MaxValue` falla con `SelectableTextBlock` poblado por `Inlines` (`stb.Text` es `null`). Iniciar selección en `SelectableTextBlock` no limpia selecciones previas en otros controles.
   - **Corrección:** Calcular longitud desde `stb.Inlines` y limpiar selecciones ajenas en `PointerPressed`.
 
-- [ ] **`BOOK-20`** · **Medio** · *Bug + Usabilidad* — `src/LupasReader/ViewModels/EpubReaderViewModel.cs:284-311, 336-380, 674-714`
+- [x] **`BOOK-20`** · **Medio** · *Bug + Usabilidad* — `src/LupasReader/ViewModels/EpubReaderViewModel.cs:284-311, 336-380, 674-714`
   - **Detalle:** `JumpBack` y `NavigateToInternalTarget` no llaman `ScheduleSaveProgress()`; `LoadChapter` no cierra `IsFootnotePopupOpen` dejando popups antiguos abiertos.
   - **Corrección:** Guardar progreso al cambiar capítulo y poner `IsFootnotePopupOpen = false` en `LoadChapter`.
 
-- [ ] **`BOOK-21`** · **Medio** · *Usabilidad/Fiabilidad* — `MainWindow.axaml.cs:1030-1037`, `EpubReaderView.axaml.cs:2110-2122`
+- [x] **`BOOK-21`** · **Medio** · *Usabilidad/Fiabilidad* — `MainWindow.axaml.cs:1030-1037`, `EpubReaderView.axaml.cs:2110-2122`
   - **Detalle:** `Escape` no cierra Metadatos, Diccionario ni Traducción; pulsar `Escape` dentro de `SearchBox` cierra `TranslationPanel` en vez de `SearchBox`.
   - **Corrección:** Centralizar `TryCloseTransientOverlay()` por orden Z en `EpubReaderView` y hacer que `SearchBox` se cierre directamente.
 
-- [ ] **`BOOK-22`** · **Medio** · *Logging + Try-Catch* — `EpubReaderViewModel.cs:856, 1868, 2251-2252`, `EpubReaderView.axaml.cs:787, 939, 1126, 1998`
+- [x] **`BOOK-22`** · **Medio** · *Logging + Try-Catch* — `EpubReaderViewModel.cs:856, 1868, 2251-2252`, `EpubReaderView.axaml.cs:787, 939, 1126, 1998`
   - **Detalle:** 7 bloques `catch { }` silenciosos en apertura de carpetas/URLs, decodificación de imágenes y disposición TTS.
   - **Corrección:** Registrar vía `LogService` y mostrar HUD en lanzamientos externos fallidos.
 
-- [ ] **`BOOK-23`** · **Medio** · *Rendimiento* — `src/LupasReader/Controls/JustifiedParagraphControl.cs:582-625, 959`
+- [x] **`BOOK-23`** · **Medio** · *Rendimiento* — `src/LupasReader/Controls/JustifiedParagraphControl.cs:582-625, 959`
   - **Detalle:** Asigna `new SolidColorBrush(...)` mutable en cada frame de `Render()` durante *dim-read* TTS y por cada span con estilo en `BuildTextAndStyleOverrides`.
   - **Corrección:** Cachear `ImmutableSolidColorBrush` y `FontFamily` monospace estático.
 
-- [ ] **`BOOK-24`** · **Medio** · *Deuda arquitectónica (Mantenibilidad)* — `EpubReaderView.axaml.cs` (2.673 líneas), `EpubReaderViewModel.cs` (2.537 líneas)
+- [x] **`BOOK-24`** · **Medio** · *Deuda arquitectónica (Mantenibilidad)* — `EpubReaderView.axaml.cs` (2.673 líneas), `EpubReaderViewModel.cs` (2.537 líneas)
   - **Detalle:** Clases monolíticas que mezclan renderizado, tablas, paginación, TTS, búsqueda, anotaciones, diccionario y 4 copias de drag/resize de paneles flotantes.
   - **Corrección:** Extraer `EpubBlockRenderer`, `FloatingPanelDragHelper`, `EpubTtsController`, `EpubSearchController` y `EpubAnnotationsController`.
 

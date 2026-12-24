@@ -13,48 +13,56 @@ public sealed class ImageProcessingService
 
     public SKBitmap ApplyAutoLevels(SKBitmap source)
     {
+        if (source.Width <= 0 || source.Height <= 0)
+            return new SKBitmap();
+
         var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
         var result = new SKBitmap(info);
-
-        using var srcConverted = source.ColorType == SKColorType.Bgra8888
-            ? null
-            : source.Copy(SKColorType.Bgra8888);
-        var src = srcConverted ?? source;
-
-        var pixels = src.GetPixelSpan();
-        int totalPx = src.Width * src.Height;
-        if (totalPx == 0)
+        try
         {
-            src.CopyTo(result);
+            // PeekPixels + ReadPixels converts ColorType and un-premultiplies alpha into Unpremul BGRA natively.
+            using var srcPixmap = source.PeekPixels();
+            if (srcPixmap is null || !srcPixmap.ReadPixels(info, result.GetPixels(), result.RowBytes, 0, 0))
+            {
+                result.Dispose();
+                return source.Copy() ?? new SKBitmap();
+            }
+
+            var pixels = result.GetPixelSpan();
+            int totalPx = result.Width * result.Height;
+            if (totalPx == 0)
+                return result;
+
+            var hR = new int[256];
+            var hG = new int[256];
+            var hB = new int[256];
+
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                hB[pixels[i]]++;
+                hG[pixels[i + 1]]++;
+                hR[pixels[i + 2]]++;
+            }
+
+            int clip = (int)(totalPx * 0.005);
+            var lutR = BuildLut(hR, clip);
+            var lutG = BuildLut(hG, clip);
+            var lutB = BuildLut(hB, clip);
+
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                pixels[i] = lutB[pixels[i]];
+                pixels[i + 1] = lutG[pixels[i + 1]];
+                pixels[i + 2] = lutR[pixels[i + 2]];
+            }
+
             return result;
         }
-
-        var hR = new int[256];
-        var hG = new int[256];
-        var hB = new int[256];
-
-        for (int i = 0; i < pixels.Length; i += 4)
+        catch
         {
-            hB[pixels[i]]++;
-            hG[pixels[i + 1]]++;
-            hR[pixels[i + 2]]++;
+            result.Dispose();
+            throw;
         }
-
-        int clip = (int)(totalPx * 0.005);
-        var lutR = BuildLut(hR, clip);
-        var lutG = BuildLut(hG, clip);
-        var lutB = BuildLut(hB, clip);
-
-        var dst = result.GetPixelSpan();
-        for (int i = 0; i < pixels.Length; i += 4)
-        {
-            dst[i] = lutB[pixels[i]];
-            dst[i + 1] = lutG[pixels[i + 1]];
-            dst[i + 2] = lutR[pixels[i + 2]];
-            dst[i + 3] = pixels[i + 3];
-        }
-
-        return result;
     }
 
     private static byte[] BuildLut(int[] hist, int clip)
@@ -154,6 +162,9 @@ public sealed class ImageProcessingService
 
     public byte[] CreateCoverJpeg(SKBitmap source, int maxW = 540, int maxH = 720, int quality = 85)
     {
+        if (source.Width <= 0 || source.Height <= 0 || maxW <= 0 || maxH <= 0)
+            return [];
+
         float ratio = Math.Min(1f, Math.Min((float)maxW / source.Width, (float)maxH / source.Height));
         int w = Math.Max(1, (int)Math.Round(source.Width * ratio));
         int h = Math.Max(1, (int)Math.Round(source.Height * ratio));
@@ -171,38 +182,47 @@ public sealed class ImageProcessingService
             canvas.DrawBitmap(scaled, x, y);
 
             using var lbImg = SKImage.FromBitmap(letterboxed);
-            using var lbData = lbImg.Encode(SKEncodedImageFormat.Jpeg, quality);
-            return lbData.ToArray();
+            using var lbData = lbImg?.Encode(SKEncodedImageFormat.Jpeg, quality);
+            return lbData?.ToArray() ?? [];
         }
 
         using var img = SKImage.FromBitmap(scaled);
-        using var data = img.Encode(SKEncodedImageFormat.Jpeg, quality);
-        return data.ToArray();
+        using var data = img?.Encode(SKEncodedImageFormat.Jpeg, quality);
+        return data?.ToArray() ?? [];
     }
 
     public SKBitmap CreateThumbnail(SKBitmap source, int maxW, int maxH)
     {
+        if (source.Width <= 0 || source.Height <= 0 || maxW <= 0 || maxH <= 0)
+            return new SKBitmap();
+
         float ratio = Math.Min(1f, Math.Min((float)maxW / source.Width, (float)maxH / source.Height));
         int w = Math.Max(1, (int)Math.Round(source.Width * ratio));
         int h = Math.Max(1, (int)Math.Round(source.Height * ratio));
 
-        return source.Resize(new SKImageInfo(w, h), new SKSamplingOptions(SKFilterMode.Linear)) ?? source.Copy();
+        return source.Resize(new SKImageInfo(w, h), new SKSamplingOptions(SKFilterMode.Linear))
+               ?? source.Copy()
+               ?? new SKBitmap();
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // EXPORTACIÓN A CBZ (SkiaSharp + C# puro)
+    // EXPORTACIÓN A CBZ / EPUB / PDF (SkiaSharp + C# puro)
     // ═══════════════════════════════════════════════════════════════
 
-    public byte[] ProcessForExport(byte[] rawBytes, ExportOptions options, int? pageIndex = null)
+    public SKBitmap ProcessForExportBitmap(byte[] rawBytes, ExportOptions options, int? pageIndex = null)
     {
         using var decoded = SKBitmap.Decode(rawBytes)
             ?? throw new InvalidOperationException("No se pudo decodificar la imagen.");
+        if (decoded.Width <= 0 || decoded.Height <= 0)
+            throw new InvalidOperationException("La imagen tiene dimensiones inválidas.");
 
-        SKBitmap current = decoded.ColorType == SKColorType.Bgra8888 && decoded.AlphaType == SKAlphaType.Unpremul
+        SKBitmap current = (decoded.ColorType == SKColorType.Bgra8888 && decoded.AlphaType == SKAlphaType.Unpremul
             ? decoded.Copy()
-            : decoded.Copy(SKColorType.Bgra8888);
+            : decoded.Copy(SKColorType.Bgra8888))
+            ?? throw new InvalidOperationException("No se pudo preparar la imagen para exportar.");
 
         var ownedFilters = new List<SKColorFilter>();
+        bool ownershipTransferred = false;
         try
         {
             var filters = options.Filters;
@@ -269,25 +289,36 @@ public sealed class ImageProcessingService
                 current = sharpened;
             }
 
-            // 7. Codificación de salida (WebP, PNG o JPG)
-            int quality = Math.Clamp(options.Quality, 1, 100);
-            var outFormat = options.Format.ToLowerInvariant() switch
-            {
-                "png" => SKEncodedImageFormat.Png,
-                "jpg" or "jpeg" => SKEncodedImageFormat.Jpeg,
-                _ => SKEncodedImageFormat.Webp
-            };
-
-            using var image = SKImage.FromBitmap(current);
-            using var data = image.Encode(outFormat, quality);
-            return data.ToArray();
+            ownershipTransferred = true;
+            return current;
         }
         finally
         {
             foreach (var f in ownedFilters)
                 f.Dispose();
-            current.Dispose();
+            if (!ownershipTransferred)
+                current.Dispose();
         }
+    }
+
+    public byte[] ProcessForExport(byte[] rawBytes, ExportOptions options, int? pageIndex = null)
+    {
+        using var current = ProcessForExportBitmap(rawBytes, options, pageIndex);
+
+        // 7. Codificación de salida (WebP, PNG o JPG)
+        int quality = Math.Clamp(options.Quality, 1, 100);
+        var outFormat = options.Format.ToLowerInvariant() switch
+        {
+            "png" => SKEncodedImageFormat.Png,
+            "jpg" or "jpeg" => SKEncodedImageFormat.Jpeg,
+            _ => SKEncodedImageFormat.Webp
+        };
+
+        using var image = SKImage.FromBitmap(current)
+            ?? throw new InvalidOperationException("No se pudo crear la imagen para codificar.");
+        using var data = image.Encode(outFormat, quality)
+            ?? throw new InvalidOperationException("No se pudo codificar la imagen exportada.");
+        return data.ToArray();
     }
 
     public static SKColorFilter? BuildColorFilter(ComicImageSettings filters, List<SKColorFilter> ownedFilters)

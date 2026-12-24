@@ -27,6 +27,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly ITtsService _ttsService;
     private readonly DictionaryService _dictionaryService;
     private readonly IOcrService _ocrService;
+    private readonly bool _ownsOcrService;
     private readonly ITranslationService? _translationService;
     private readonly LocalizationService _loc;
     private readonly AppSettings _settings;
@@ -105,7 +106,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly Dictionary<ExplorerViewModel, ExplorerEventSubscription> _attachedExplorers =
         new(ReferenceEqualityComparer.Instance);
 
-    public ExplorerViewModel ActiveExplorer => ActiveTab?.Explorer ?? Explorer;
+    private ExplorerViewModel? _activeExplorer;
+    public ExplorerViewModel ActiveExplorer => _activeExplorer ?? Explorer;
 
     public string WindowTitle
     {
@@ -191,11 +193,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         _ttsService = ttsService;
         _dictionaryService = dictionaryService;
         _ocrService = ocrService ?? OcrServiceFactory.Create();
+        _ownsOcrService = ocrService is null;
         _translationService = translationService;
         _loc = loc;
         _settings = settings;
         Library = library;
         Explorer = explorer;
+        _activeExplorer = explorer;
         SettingsVm = settingsVm;
         HelpVm = helpVm;
         Shortcuts = shortcuts;
@@ -480,7 +484,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
                 tab.SetExplorer(exp, owns);
                 if (!exp.RestoreSessionFolder(targetDir) && !string.IsNullOrWhiteSpace(targetDir))
                     ShowAlert(_loc.Translate("explorer.sessionDirUnavailable", ("path", targetDir)));
-                tab.ToolTipText = string.IsNullOrWhiteSpace(exp.CurrentPath) ? _loc["tabs.explorer"] : exp.CurrentPath;
+                tab.UpdateExplorerTitle(exp.CurrentPath);
                 if (ReferenceEquals(ActiveTab, tab))
                     RefreshActiveTabView();
                 PersistSession();
@@ -530,8 +534,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             _observedEpubVm.PropertyChanged += OnObservedEpubPropertyChanged;
             value.EpubReader.SetWindowVisualState(IsFullscreen, BarsHidden);
         }
+        if (value?.IsExplorerMode == true && value.Explorer is { } activeExp && !ReferenceEquals(_activeExplorer, activeExp))
+        {
+            _activeExplorer = activeExp;
+            OnPropertyChanged(nameof(ActiveExplorer));
+        }
         OnPropertyChanged(nameof(WindowTitle));
-        OnPropertyChanged(nameof(ActiveExplorer));
         OnPropertyChanged(nameof(IsReaderActive));
         OnPropertyChanged(nameof(IsEpubActive));
         OnPropertyChanged(nameof(IsDocumentReaderActive));
@@ -1252,6 +1260,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
     {
         if (ActiveTab is null || !ActiveTab.IsAnyReaderMode) return;
         BarsHidden = false;
+        if (ActiveTab.Explorer is { } oldExp && !ReferenceEquals(oldExp, Explorer))
+            DetachExplorer(oldExp);
         ActiveTab.ResetToLibrary();
         RefreshActiveTabView(renderComic: false);
         Library.Refresh();
@@ -1287,7 +1297,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
                 if (ReferenceEquals(t.Explorer, exp))
                 {
                     hostedInTab = true;
-                    t.ToolTipText = string.IsNullOrWhiteSpace(exp.CurrentPath) ? _loc["tabs.explorer"] : exp.CurrentPath;
+                    t.UpdateExplorerTitle(exp.CurrentPath);
                 }
             }
 
@@ -1371,6 +1381,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         exp.CopyTextRequested -= sub.CopyTextRequested;
         exp.SettingsRequested -= sub.SettingsRequested;
         exp.BatchExportRequested -= sub.BatchExportRequested;
+
+        if (ReferenceEquals(_activeExplorer, exp))
+        {
+            _activeExplorer = Explorer;
+            OnPropertyChanged(nameof(ActiveExplorer));
+        }
     }
 
     private (ExplorerViewModel Explorer, bool OwnsInstance) AcquireExplorerForTab()
@@ -1406,7 +1422,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         PersistSession();
     }
 
-    private void ShowFolderInExplorer(string path)
+    public void ShowFolderInExplorer(string path)
     {
         string? folder = File.Exists(path)
             ? Path.GetDirectoryName(path)
@@ -1839,5 +1855,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
 
         DetachExplorer(Explorer);
+        if (_ownsOcrService)
+            (_ocrService as IDisposable)?.Dispose();
     }
 }

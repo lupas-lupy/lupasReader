@@ -197,9 +197,11 @@
             <StackPanel Spacing="6">
               <!-- Fila 1: Discos, navegación, panel lateral, ruta/breadcrumbs, marcadores y ajustes -->
               <Grid ColumnDefinitions="Auto,Auto,*,Auto">
-                <ComboBox Grid.Column="0"
+                <ComboBox x:Name="DriveComboBox"
+                          Grid.Column="0"
                           ItemsSource="{Binding Drives}"
-                          SelectedItem="{Binding SelectedDrive}"
+                          SelectedItem="{Binding SelectedDrive, Mode=OneWay}"
+                          SelectionChanged="DriveComboBox_SelectionChanged"
                           ToolTip.Tip="{Binding Loc[explorer.drive]}"
                           Width="78" Margin="0,0,6,0"
                           Background="{DynamicResource BgInputBrush}"

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
 using LupasReader.Models;
@@ -106,7 +107,7 @@ public static class ComicInfoParser
                 .FirstOrDefault(e => string.Equals(e.Name.LocalName, name, StringComparison.OrdinalIgnoreCase))
                 ?.Value?.Trim();
 
-        int? year = int.TryParse(Get("Year"), out int y) ? y : null;
+        int? year = int.TryParse(Get("Year"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int y) ? y : null;
 
         var meta = new ComicMetadata
         {
@@ -120,9 +121,7 @@ public static class ComicInfoParser
             Summary = EmptyToNull(Get("Summary"))
         };
 
-        return meta.Title is null && meta.Series is null && meta.Writer is null && meta.Summary is null
-            ? null
-            : meta;
+        return meta.HasMeaningfulInfo() ? meta : null;
     }
 
     private static string? EmptyToNull(string? s)

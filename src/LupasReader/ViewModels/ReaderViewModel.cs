@@ -209,7 +209,7 @@ public sealed partial class WebtoonPageViewModel : ViewModelBase, IDisposable
     private readonly Func<bool>? _isPreviewOriginal;
     private readonly CancellationToken _lifetimeToken;
     private readonly LogService? _log;
-    private bool _loading;
+    private int _loadingGeneration = -1;
     private int _generation;
 
     public int Index { get; }
@@ -271,9 +271,9 @@ public sealed partial class WebtoonPageViewModel : ViewModelBase, IDisposable
 
     public void EnsureLoaded()
     {
-        if (PageSharedBitmap is not null || _loading || _lifetimeToken.IsCancellationRequested) return;
-        _loading = true;
+        if (PageSharedBitmap is not null || _lifetimeToken.IsCancellationRequested) return;
         int gen = Volatile.Read(ref _generation);
+        if (Interlocked.Exchange(ref _loadingGeneration, gen) == gen) return;
 
         _ = Task.Run(async () =>
         {
@@ -342,7 +342,7 @@ public sealed partial class WebtoonPageViewModel : ViewModelBase, IDisposable
             {
                 if (!transferred)
                     shared?.Release();
-                _loading = false;
+                Interlocked.CompareExchange(ref _loadingGeneration, -1, gen);
             }
         });
     }
@@ -454,6 +454,10 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private CancellationTokenSource? _renderCts;
     private CancellationTokenSource? _saveDebounceCts;
     private CancellationTokenSource? _effectsSaveDebounceCts;
+    private CancellationTokenSource? _ocrSettingsSaveDebounceCts;
+    private readonly object _pendingOcrSettingsLock = new();
+    private bool _hasPendingOcrSettingsSave;
+    internal int OcrSettingsSaveDebounceMs { get; set; } = 300;
     private readonly object _pendingImageSettingsLock = new();
     private bool _hasPendingImageSettingsSave;
     private ComicImageSettings? _pendingImageSettings;
@@ -463,6 +467,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private readonly SemaphoreSlim _thumbLoadGate = new(3, 3);
     private int _activeThumbLoads;
     private readonly IOcrService _ocr;
+    private readonly bool _ownsOcrService;
     private readonly ITtsService _ocrTts;
     private readonly ITranslationService? _translationService;
     private CancellationTokenSource? _ocrCts;
@@ -773,6 +778,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _isNotInLibrary = isNotInLibrary;
         IsFromClipboard = isFromClipboard;
         _ocr = ocrService ?? OcrServiceFactory.Create();
+        _ownsOcrService = ocrService is null;
         _ocrTts = ttsService ?? TtsServiceFactory.Create();
         _translationService = translationService;
         _ocrTts.SpeakCompleted += OnOcrTtsSpeakCompleted;
@@ -809,6 +815,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             ViewMode = ComicImage.ViewMode ?? _settings.ViewMode;
             _hasInitializedViewMode = true;
         }
+        OnPropertyChanged(nameof(CanChangeFitOrZoom));
         FitMode = _settings.FitMode;
         Rotation = _settings.Rotation;
         MangaMode = _settings.MangaMode;
@@ -1371,11 +1378,12 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public async Task EnsureCoverIfMissingAsync()
     {
         if (_disposed || IsNotInLibrary || _source.Pages.Count == 0) return;
-        var existing = _libraryRepo.GetByPath(ComicPath);
-        if (existing?.CoverBytes is { Length: > 0 }) return;
 
         try
         {
+            var existing = _libraryRepo.GetByPath(ComicPath);
+            if (existing?.CoverBytes is { Length: > 0 }) return;
+
             byte[]? raw = await _source.GetPageBytesAsync(0).ConfigureAwait(false);
             if (_disposed || raw is null || raw.Length == 0) return;
 
@@ -1392,7 +1400,10 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                 if (!_disposed) CoverUpdated?.Invoke();
             });
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _logService?.Warn("ComicCover", $"Error asegurando portada en '{ComicPath}'", ex);
+        }
     }
 
     private void UpdateProgressBindings()
@@ -1476,6 +1487,13 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void LastPage() => GoToPage(TotalPages - 1);
 
+    private bool IsLeftHalfOfDoublePair(int idx)
+    {
+        int coverShift = _settings.DoubleCoverOffset ? 1 : 0;
+        int pairIdx = idx - coverShift;
+        return pairIdx >= 0 && pairIdx % 2 == 0;
+    }
+
     [RelayCommand]
     public void NextPage()
     {
@@ -1484,15 +1502,26 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             NextPanel();
             return;
         }
-        bool atEnd = TotalPages == 0 || CurrentIndex >= TotalPages - 1 ||
-                     (ViewMode == ViewMode.Double && RightBitmap is not null && CurrentIndex + 1 >= TotalPages - 1);
-        if (atEnd)
+        if (ViewMode == ViewMode.Double)
+        {
+            bool showsTwo = RightBitmap is not null;
+            bool anchoredLeft = showsTwo && IsLeftHalfOfDoublePair(CurrentIndex);
+            int highestShown = anchoredLeft ? CurrentIndex + 1 : CurrentIndex;
+            if (TotalPages == 0 || highestShown >= TotalPages - 1)
+            {
+                BoundaryReached?.Invoke(1);
+                return;
+            }
+            int step = anchoredLeft ? 2 : 1;
+            GoToPage(CurrentIndex + step);
+            return;
+        }
+        if (TotalPages == 0 || CurrentIndex >= TotalPages - 1)
         {
             BoundaryReached?.Invoke(1);
             return;
         }
-        int step = ViewMode == ViewMode.Double && !IsPanoramic(CurrentIndex) ? 2 : 1;
-        GoToPage(CurrentIndex + step);
+        GoToPage(CurrentIndex + 1);
     }
 
     [RelayCommand]
@@ -1503,13 +1532,34 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             PrevPanel();
             return;
         }
+        if (ViewMode == ViewMode.Double)
+        {
+            bool showsTwo = RightBitmap is not null;
+            int currentStart = (showsTwo && !IsLeftHalfOfDoublePair(CurrentIndex)) ? CurrentIndex - 1 : CurrentIndex;
+            int prevEnd = currentStart - 1;
+            if (prevEnd < 0)
+            {
+                BoundaryReached?.Invoke(-1);
+                return;
+            }
+
+            int coverShift = _settings.DoubleCoverOffset ? 1 : 0;
+            int target = prevEnd;
+            if (prevEnd >= coverShift && !IsPanoramic(prevEnd))
+            {
+                int prevPairIdx = prevEnd - coverShift;
+                if (prevPairIdx % 2 == 1 && prevEnd - 1 >= coverShift && !IsPanoramic(prevEnd - 1))
+                    target = prevEnd - 1;
+            }
+            GoToPage(target);
+            return;
+        }
         if (CurrentIndex <= 0)
         {
             BoundaryReached?.Invoke(-1);
             return;
         }
-        int step = ViewMode == ViewMode.Double && !IsPanoramic(CurrentIndex) ? 2 : 1;
-        GoToPage(CurrentIndex - step);
+        GoToPage(CurrentIndex - 1);
     }
 
     public void JumpToPageText(string? text)
@@ -1622,6 +1672,15 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                 _isSwitchingViewMode = false;
             }
         }
+    }
+
+    partial void OnViewModeChanged(ViewMode value)
+    {
+        OnPropertyChanged(nameof(IsSingleMode));
+        OnPropertyChanged(nameof(IsDoubleMode));
+        OnPropertyChanged(nameof(IsWebtoonMode));
+        OnPropertyChanged(nameof(CanChangeFitOrZoom));
+        OnPropertyChanged(nameof(CanUseAutoCrop));
     }
 
     partial void OnZoomFactorChanged(double value)
@@ -2444,7 +2503,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         CanAdjustOcrTtsPitch = selected is null || _ocrTts.SupportsPitch(selected.Id);
     }
 
-    private void SaveOcrSettings()
+    private void SaveOcrSettings(bool immediate = false)
     {
         if (_suppressOcrSave) return;
         _settings.OcrKeepSelectionMode = OcrKeepSelectionMode;
@@ -2504,7 +2563,51 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _settings.GuidedViewHighlightFillEnabled = GuidedViewHighlightFillEnabled;
         _settings.GuidedViewHighlightFillColor = $"#{GuidedViewHighlightFillColor.R:X2}{GuidedViewHighlightFillColor.G:X2}{GuidedViewHighlightFillColor.B:X2}";
         _settings.GuidedViewHighlightFillOpacity = GuidedViewHighlightFillOpacity;
-        if (_settingsRepo is not null)
+
+        if (_settingsRepo is null) return;
+
+        if (immediate || OcrSettingsSaveDebounceMs <= 0)
+        {
+            CancelAndDispose(ref _ocrSettingsSaveDebounceCts);
+            lock (_pendingOcrSettingsLock)
+                _hasPendingOcrSettingsSave = false;
+            _settingsRepo.SaveAll(_settings);
+            return;
+        }
+
+        lock (_pendingOcrSettingsLock)
+            _hasPendingOcrSettingsSave = true;
+
+        CancelAndDispose(ref _ocrSettingsSaveDebounceCts);
+        var cts = new CancellationTokenSource();
+        _ocrSettingsSaveDebounceCts = cts;
+        var ct = cts.Token;
+        int delayMs = OcrSettingsSaveDebounceMs;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                FlushPendingOcrSettingsSave();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                _logService?.Warn("OcrSettings", "Error guardando ajustes de OCR/TTS", ex);
+            }
+        }, ct);
+    }
+
+    internal void FlushPendingOcrSettingsSave()
+    {
+        bool shouldSave;
+        lock (_pendingOcrSettingsLock)
+        {
+            shouldSave = _hasPendingOcrSettingsSave;
+            _hasPendingOcrSettingsSave = false;
+        }
+        if (shouldSave && _settingsRepo is not null)
             _settingsRepo.SaveAll(_settings);
     }
 
@@ -2622,6 +2725,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(IsDoubleMode));
                 OnPropertyChanged(nameof(IsWebtoonMode));
                 OnPropertyChanged(nameof(CanUseAutoCrop));
+                OnPropertyChanged(nameof(CanChangeFitOrZoom));
             }
             if (_savedPreGuidedFitMode.HasValue)
             {
@@ -2637,6 +2741,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             _savedPreGuidedFitMode = null;
             _savedPreGuidedZoom = null;
 
+            OnPropertyChanged(nameof(CanChangeFitOrZoom));
             _ = RenderCurrentPageAsync();
             ShowHud(_loc["guided.hudOff"], force: true);
         }
@@ -2959,6 +3064,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
+            _logService?.Warn("GuidedTts", $"Error refrescando texto de viñeta en '{ComicPath}'", ex);
             if (!ct.IsCancellationRequested)
                 GuidedPanelTextStatus = _loc.Translate("translation.error", ("msg", ex.Message));
         }
@@ -3009,27 +3115,35 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         int outH = (rot == 90 || rot == 270) ? w : h;
 
         var result = new SKBitmap(new SKImageInfo(outW, outH, SKColorType.Bgra8888, SKAlphaType.Premul));
-        using var canvas = new SKCanvas(result);
-        canvas.Clear(SKColors.White);
-
-        using var paintScope = Controls.ComicCanvasControl.CreateFilteredPaintScope(
-            previewOriginal: false, Brightness, Contrast, Sharp, Gamma,
-            BlackLevel, Exposure, TempOriginal, TempIntended, Saturation,
-            GrayscaleCleanFilter, WarmPaperFilter, InvertColorsFilter);
-        canvas.Translate(outW / 2f, outH / 2f);
-        if (rot != 0) canvas.RotateDegrees(rot);
-        using var img = SKImage.FromBitmap(src);
-        if (img is not null)
+        try
         {
-            canvas.DrawImage(
-                img,
-                new SKRect(left, top, right, bottom),
-                new SKRect(-w / 2f, -h / 2f, w / 2f, h / 2f),
-                new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None),
-                paintScope.Paint);
+            using var canvas = new SKCanvas(result);
+            canvas.Clear(SKColors.White);
+
+            using var paintScope = Controls.ComicCanvasControl.CreateFilteredPaintScope(
+                previewOriginal: false, Brightness, Contrast, Sharp, Gamma,
+                BlackLevel, Exposure, TempOriginal, TempIntended, Saturation,
+                GrayscaleCleanFilter, WarmPaperFilter, InvertColorsFilter);
+            canvas.Translate(outW / 2f, outH / 2f);
+            if (rot != 0) canvas.RotateDegrees(rot);
+            using var img = SKImage.FromBitmap(src);
+            if (img is not null)
+            {
+                canvas.DrawImage(
+                    img,
+                    new SKRect(left, top, right, bottom),
+                    new SKRect(-w / 2f, -h / 2f, w / 2f, h / 2f),
+                    new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None),
+                    paintScope.Paint);
+            }
+            canvas.Flush();
+            return result;
         }
-        canvas.Flush();
-        return result;
+        catch
+        {
+            result.Dispose();
+            throw;
+        }
     }
 
     private void CancelGuidedAutoTts()
@@ -3166,7 +3280,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            if (IsGuidedPanelTextOpen)
+            if (!ct.IsCancellationRequested && IsGuidedPanelTextOpen)
                 IsGuidedPanelTextLoading = false;
         }
     }
@@ -3779,7 +3893,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            IsOcrScanning = false;
+            if (!ct.IsCancellationRequested)
+                IsOcrScanning = false;
         }
     }
 
@@ -3933,6 +4048,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
+            _logService?.Warn("Translation", $"Error traduciendo texto OCR en '{ComicPath}'", ex);
             if (!ct.IsCancellationRequested)
                 OcrTranslationStatus = _loc.Translate("translation.error", ("msg", ex.Message));
         }
@@ -4132,11 +4248,11 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         string url = Views.EpubReaderView.BuildTranslationUrl(provider, OcrResultText, _loc.CurrentLanguage);
         try
         {
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            using var _ = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore shell open failures on restricted environments.
+            _logService?.Warn("Translation", $"Error abriendo proveedor de traducción '{provider}'", ex);
         }
     }
 
@@ -4151,19 +4267,28 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         if (!withFilters)
             return await _source.DecodePageAsync(CurrentIndex);
 
-        var src = LeftBitmap?.Bitmap;
-        if (src is null || src.IsNull || src.Handle == IntPtr.Zero)
-            src = await _source.DecodePageAsync(CurrentIndex);
-
-        if (src is null) return null;
-        bool ownsSrc = LeftBitmap?.Bitmap != src;
+        SharedBitmap? heldRef = LeftBitmap is { } lb && lb.TryAddRef() ? lb : null;
+        SKBitmap? decoded = null;
         try
         {
-            return CropPanelBitmapWithEffects(src, new SKRectI(0, 0, src.Width, src.Height));
+            SKBitmap? src = heldRef?.Bitmap;
+            if (src is null || src.IsNull || src.Handle == IntPtr.Zero)
+            {
+                decoded = await _source.DecodePageAsync(CurrentIndex).ConfigureAwait(false);
+                src = decoded;
+            }
+            if (src is null || src.IsNull || src.Handle == IntPtr.Zero)
+                return null;
+
+            var capturedSrc = src;
+            return await Task.Run(() =>
+                CropPanelBitmapWithEffects(capturedSrc, new SKRectI(0, 0, capturedSrc.Width, capturedSrc.Height)))
+                .ConfigureAwait(false);
         }
         finally
         {
-            if (ownsSrc) src.Dispose();
+            decoded?.Dispose();
+            heldRef?.Release();
         }
     }
 
@@ -4181,6 +4306,10 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                 SaveProgressNow();
             }
             catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                _logService?.Warn("ComicProgress", $"Error guardando progreso de '{ComicPath}'", ex);
+            }
         }, ct);
     }
 
@@ -4262,6 +4391,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         if (!IsNotInLibrary)
             _libraryRepo.UpdateProgress(ComicPath, CurrentIndex, TotalPages);
         FlushPendingImageSettingsSave();
+        FlushPendingOcrSettingsSave();
         _onSessionChanged();
     }
 
@@ -4274,6 +4404,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         CancelAndDispose(ref _saveDebounceCts);
         CancelAndDispose(ref _effectsSaveDebounceCts);
         FlushPendingImageSettingsSave();
+        CancelAndDispose(ref _ocrSettingsSaveDebounceCts);
+        FlushPendingOcrSettingsSave();
         CancelAndDispose(ref _hudCts);
         CancelAndDispose(ref _ocrCts);
         CancelAndDispose(ref _ocrTranslateCts);
@@ -4292,6 +4424,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _ocrTts.SpeakCompleted -= OnOcrTtsSpeakCompleted;
         _ocrTts.Stop();
         _ocrTts.Dispose();
+        if (_ownsOcrService)
+            (_ocr as IDisposable)?.Dispose();
 
         LeftBitmap = null;
         RightBitmap = null;

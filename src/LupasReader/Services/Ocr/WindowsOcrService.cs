@@ -163,14 +163,15 @@ public sealed class WindowsOcrService : IOcrService
         int? overridePadPx = null,
         int thickenPasses = 0)
     {
-        using var prepared = PrepareBitmapForOcr(bitmap, invert, out double prepScale, out int padPx, overrideScale, overrideScaleY, overridePadPx, thickenPasses);
-        return await RecognizePreparedBitmapAsync(prepared, languageTag, prepScale, padPx, ct).ConfigureAwait(false);
+        using var prepared = PrepareBitmapForOcr(bitmap, invert, out double prepScaleX, out double prepScaleY, out int padPx, overrideScale, overrideScaleY, overridePadPx, thickenPasses);
+        return await RecognizePreparedBitmapAsync(prepared, languageTag, prepScaleX, prepScaleY, padPx, ct).ConfigureAwait(false);
     }
 
     private async Task<OcrRecognitionResult> RecognizePreparedBitmapAsync(
         SKBitmap prepared,
         string? languageTag,
-        double prepScale,
+        double prepScaleX,
+        double prepScaleY,
         int padPx,
         CancellationToken ct)
     {
@@ -192,7 +193,7 @@ public sealed class WindowsOcrService : IOcrService
                         return new OcrRecognitionResult(false, "");
                     try
                     {
-                        string text = ExtractTextAndRegionsFromOcrResult(ocrResult, prepScale, padPx, out var regions, out var lines);
+                        string text = ExtractTextAndRegionsFromOcrResult(ocrResult, prepScaleX, prepScaleY, padPx, out var regions, out var lines);
                         return new OcrRecognitionResult(!string.IsNullOrWhiteSpace(text), text, Regions: regions, Lines: lines);
                     }
                     finally
@@ -208,6 +209,7 @@ public sealed class WindowsOcrService : IOcrService
         }
         catch (OperationCanceledException)
         {
+            TryCancelAsyncOperation(asyncOp);
             throw;
         }
         catch (Exception ex)
@@ -219,6 +221,27 @@ public sealed class WindowsOcrService : IOcrService
             ReleasePtr(asyncOp);
             ReleasePtr(swBitmap);
             ReleasePtr(engine);
+        }
+    }
+
+    private static unsafe void TryCancelAsyncOperation(IntPtr asyncOp)
+    {
+        if (asyncOp == IntPtr.Zero)
+            return;
+
+        Guid iidAsyncInfo = IID_IAsyncInfo;
+        if (Marshal.QueryInterface(asyncOp, in iidAsyncInfo, out IntPtr asyncInfo) < 0 || asyncInfo == IntPtr.Zero)
+            return;
+
+        try
+        {
+            // IAsyncInfo::Cancel (slot 9)
+            var cancel = (delegate* unmanaged[Stdcall]<IntPtr, int>)VTable(asyncInfo, 9);
+            _ = cancel(asyncInfo);
+        }
+        finally
+        {
+            Marshal.Release(asyncInfo);
         }
     }
 
@@ -288,7 +311,8 @@ public sealed class WindowsOcrService : IOcrService
     private static SKBitmap PrepareBitmapForOcr(
         SKBitmap source,
         bool invert,
-        out double scaleFactor,
+        out double scaleFactorX,
+        out double scaleFactorY,
         out int padPx,
         double? overrideScale = null,
         double? overrideScaleY = null,
@@ -303,11 +327,14 @@ public sealed class WindowsOcrService : IOcrService
 
         double scaleX = scale;
         double scaleY = overrideScaleY ?? scale;
-        scaleFactor = scaleX;
+        if (source.Height * scaleY > 2600)
+            scaleY = 2600.0 / source.Height;
         padPx = overridePadPx ?? (isSmallStrip ? 64 : 24);
 
         int scaledW = Math.Max(1, (int)Math.Round(source.Width * scaleX));
         int scaledH = Math.Max(1, (int)Math.Round(source.Height * scaleY));
+        scaleFactorX = source.Width > 0 ? (double)scaledW / source.Width : scaleX;
+        scaleFactorY = source.Height > 0 ? (double)scaledH / source.Height : scaleY;
         int targetW = scaledW + padPx * 2;
         int targetH = scaledH + padPx * 2;
 
@@ -378,10 +405,14 @@ public sealed class WindowsOcrService : IOcrService
     {
         int w = bmp.Width;
         int h = bmp.Height;
-        if (w < 3 || h < 3 || passes <= 0)
+        if (w < 3 || h < 3 || passes <= 0 || bmp.ColorType != SKColorType.Bgra8888)
             return;
 
-        byte* ptr = (byte*)bmp.GetPixels().ToPointer();
+        IntPtr pixels = bmp.GetPixels();
+        if (pixels == IntPtr.Zero)
+            return;
+
+        byte* ptr = (byte*)pixels.ToPointer();
         int rowBytes = bmp.RowBytes;
         var srcLum = new byte[w * h];
         var dstLum = new byte[w * h];
@@ -507,8 +538,18 @@ public sealed class WindowsOcrService : IOcrService
 
     private static unsafe IntPtr CreateSoftwareBitmap(SKBitmap bgraBitmap)
     {
-        uint byteCount = (uint)bgraBitmap.ByteCount;
-        if (byteCount == 0) return IntPtr.Zero;
+        if (bgraBitmap.Width <= 0 || bgraBitmap.Height <= 0 || bgraBitmap.ColorType != SKColorType.Bgra8888)
+            return IntPtr.Zero;
+
+        int rawByteCount = bgraBitmap.ByteCount;
+        if (rawByteCount <= 0)
+            return IntPtr.Zero;
+
+        IntPtr srcPixels = bgraBitmap.GetPixels();
+        if (srcPixels == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        uint byteCount = (uint)rawByteCount;
 
         IntPtr bufFactory = GetActivationFactory("Windows.Storage.Streams.Buffer", IID_IBufferFactory);
         if (bufFactory == IntPtr.Zero) return IntPtr.Zero;
@@ -546,7 +587,7 @@ public sealed class WindowsOcrService : IOcrService
                 if (getRawPtr(byteAccess, &destPtr) < 0 || destPtr == null)
                     return IntPtr.Zero;
 
-                void* srcPtr = bgraBitmap.GetPixels().ToPointer();
+                void* srcPtr = srcPixels.ToPointer();
                 Buffer.MemoryCopy(srcPtr, destPtr, byteCount, byteCount);
             }
             finally
@@ -578,7 +619,8 @@ public sealed class WindowsOcrService : IOcrService
 
     private static unsafe string ExtractTextAndRegionsFromOcrResult(
         IntPtr ocrResult,
-        double prepScale,
+        double prepScaleX,
+        double prepScaleY,
         int padPx,
         out IReadOnlyList<OcrTextRegion> regions,
         out IReadOnlyList<OcrTextLine> ocrLines)
@@ -587,7 +629,8 @@ public sealed class WindowsOcrService : IOcrService
         var lineList = new List<OcrTextLine>();
         regions = regionList;
         ocrLines = lineList;
-        double invScale = prepScale > 0 ? 1.0 / prepScale : 1.0;
+        double invScaleX = prepScaleX > 0 ? 1.0 / prepScaleX : 1.0;
+        double invScaleY = prepScaleY > 0 ? 1.0 / prepScaleY : 1.0;
 
         // IOcrResult::get_Lines (slot 6)
         var getLines = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)VTable(ocrResult, 6);
@@ -613,7 +656,7 @@ public sealed class WindowsOcrService : IOcrService
                                 string cleaned = OcrTextPostProcessor.CleanLine(rawLine);
                                 if (!string.IsNullOrEmpty(cleaned))
                                 {
-                                    OcrTextRegion? lineRect = TryGetLineBoundingRect(linePtr, invScale, padPx, out var parsedRect)
+                                    OcrTextRegion? lineRect = TryGetLineBoundingRect(linePtr, invScaleX, invScaleY, padPx, out var parsedRect)
                                         ? parsedRect
                                         : null;
                                     if (lineRect is not null)
@@ -645,7 +688,7 @@ public sealed class WindowsOcrService : IOcrService
     public static string JoinLinesWithParagraphBreaks(IReadOnlyList<(string Text, OcrTextRegion? Rect)> lines)
         => OcrTextPostProcessor.JoinLinesWithParagraphBreaks(lines);
 
-    private static unsafe bool TryGetLineBoundingRect(IntPtr linePtr, double invScale, int padPx, out OcrTextRegion rect)
+    private static unsafe bool TryGetLineBoundingRect(IntPtr linePtr, double invScaleX, double invScaleY, int padPx, out OcrTextRegion rect)
     {
         rect = default!;
         // IOcrLine::get_Words (slot 6)
@@ -678,10 +721,10 @@ public sealed class WindowsOcrService : IOcrService
                         WinRtRect r = default;
                         if (getRect(wordPtr, &r) >= 0 && r.Width > 0 && r.Height > 0)
                         {
-                            double x0 = Math.Max(0, (r.X - padPx) * invScale);
-                            double y0 = Math.Max(0, (r.Y - padPx) * invScale);
-                            double x1 = Math.Max(x0, (r.X + r.Width - padPx) * invScale);
-                            double y1 = Math.Max(y0, (r.Y + r.Height - padPx) * invScale);
+                            double x0 = Math.Max(0, (r.X - padPx) * invScaleX);
+                            double y0 = Math.Max(0, (r.Y - padPx) * invScaleY);
+                            double x1 = Math.Max(x0, (r.X + r.Width - padPx) * invScaleX);
+                            double y1 = Math.Max(y0, (r.Y + r.Height - padPx) * invScaleY);
                             minX = Math.Min(minX, x0);
                             minY = Math.Min(minY, y0);
                             maxX = Math.Max(maxX, x1);
@@ -750,11 +793,18 @@ public sealed class WindowsOcrService : IOcrService
         return ((void**)vtbl)[slot];
     }
 
+    [ThreadStatic]
+    private static bool t_roInitialized;
+
     private static void EnsureRoInitialized()
     {
+        if (t_roInitialized)
+            return;
+
         int hr = RoInitialize(RoInitMultithreaded);
         // S_OK (0), S_FALSE (1), or RPC_E_CHANGED_MODE (0x80010106) are all fine
-        _ = hr;
+        if (hr >= 0 || hr == unchecked((int)0x80010106))
+            t_roInitialized = true;
     }
 
     [DllImport("combase.dll", ExactSpelling = true)]

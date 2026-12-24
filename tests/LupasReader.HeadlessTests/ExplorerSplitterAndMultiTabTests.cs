@@ -131,11 +131,105 @@ public sealed class ExplorerSplitterAndMultiTabTests : IDisposable
 
             var explorerView = window.FindDescendantOfType<ExplorerView>();
             Assert.NotNull(explorerView);
+            var driveCombo = explorerView.FindControl<ComboBox>("DriveComboBox");
+            Assert.NotNull(driveCombo);
+
             Assert.Same(exp2, explorerView.DataContext);
+            Assert.Equal(_dirB, exp2.CurrentPath);
+            Assert.Equal(exp2.SelectedDrive, driveCombo.SelectedItem);
 
             mainVm.ActivateTab(tab1);
             Dispatcher.UIThread.RunJobs();
             Assert.Same(exp1, explorerView.DataContext);
+            Assert.Equal(_dirA, exp1.CurrentPath);
+            Assert.Equal(_dirB, exp2.CurrentPath);
+            Assert.Equal(exp1.SelectedDrive, driveCombo.SelectedItem);
+
+            mainVm.ActivateTab(tab2);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Same(exp2, explorerView.DataContext);
+            Assert.Equal(_dirA, exp1.CurrentPath);
+            Assert.Equal(_dirB, exp2.CurrentPath);
+            Assert.Equal(exp2.SelectedDrive, driveCombo.SelectedItem);
+
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ShowFolderInExplorer_SwitchToOtherTabAndBack_PreservesFolderPath()
+    {
+        var (mainVm, _, _) = CreateHost("show_folder_ui.db", allowMultiple: true);
+        using (mainVm)
+        {
+            string bookPath = Path.Combine(_dirB, "book.epub");
+            File.WriteAllText(bookPath, "dummy");
+
+            var window = new MainWindow { DataContext = mainVm, Width = 1100, Height = 720 };
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var libTab = mainVm.ActiveTab!;
+
+            // Open an existing Explorer tab at _dirA so ShowFolderInExplorer opens a second Explorer instance.
+            mainVm.OpenExplorerTab();
+            var tab1 = mainVm.ActiveTab!;
+            var exp1 = tab1.Explorer!;
+            exp1.NavigateTo(_dirA, recordHistory: false);
+            Dispatcher.UIThread.RunJobs();
+
+            // Return to Library tab and open the book's folder in Explorer.
+            mainVm.ActivateTab(libTab);
+            Dispatcher.UIThread.RunJobs();
+            mainVm.ShowFolderInExplorer(bookPath);
+            Dispatcher.UIThread.RunJobs();
+
+            var tab2 = mainVm.ActiveTab!;
+            var exp2 = tab2.Explorer!;
+            var explorerView = window.FindDescendantOfType<ExplorerView>();
+            Assert.NotNull(explorerView);
+            var driveCombo = explorerView.FindControl<ComboBox>("DriveComboBox");
+            Assert.NotNull(driveCombo);
+
+            Assert.NotSame(tab1, tab2);
+            Assert.Same(exp2, explorerView.DataContext);
+            Assert.Equal(_dirB, exp2.CurrentPath);
+            Assert.Equal(exp2.SelectedDrive, driveCombo.SelectedItem);
+
+            // Switch to Library tab: ExplorerView.DataContext should not thrash back to singleton Explorer.
+            mainVm.ActivateTab(libTab);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Same(exp2, explorerView.DataContext);
+            Assert.Equal(_dirB, exp2.CurrentPath);
+
+            // Switch back to tab2: must stay at _dirB (not jump to drive root C:\).
+            mainVm.ActivateTab(tab2);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Same(exp2, explorerView.DataContext);
+            Assert.Equal(_dirB, exp2.CurrentPath);
+            Assert.Equal(exp2.SelectedDrive, driveCombo.SelectedItem);
+
+            // Switch to tab1 and back to tab2: both tabs keep their own folder paths.
+            mainVm.ActivateTab(tab1);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Same(exp1, explorerView.DataContext);
+            Assert.Equal(_dirA, exp1.CurrentPath);
+            Assert.Equal(_dirB, exp2.CurrentPath);
+
+            mainVm.ActivateTab(tab2);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Same(exp2, explorerView.DataContext);
+            Assert.Equal(_dirA, exp1.CurrentPath);
+            Assert.Equal(_dirB, exp2.CurrentPath);
+            Assert.Equal(exp2.SelectedDrive, driveCombo.SelectedItem);
+
+            // Closing tab2 while on Library tab must release _activeExplorer back to mainVm.Explorer.
+            mainVm.ActivateTab(libTab);
+            Dispatcher.UIThread.RunJobs();
+            mainVm.CloseTab(tab2);
+            Dispatcher.UIThread.RunJobs();
+            Assert.NotSame(exp2, mainVm.ActiveExplorer);
+            Assert.Same(mainVm.Explorer, mainVm.ActiveExplorer);
 
             window.Close();
         }

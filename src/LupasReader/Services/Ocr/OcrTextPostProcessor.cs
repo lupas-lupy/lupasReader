@@ -185,7 +185,11 @@ public static partial class OcrTextPostProcessor
             c.Flush();
         }
 
-        byte* srcPtr = (byte*)sub.GetPixels().ToPointer();
+        IntPtr srcPixels = sub.GetPixels();
+        if (srcPixels == IntPtr.Zero)
+            return null;
+
+        byte* srcPtr = (byte*)srcPixels.ToPointer();
         int rowBytes = sub.RowBytes;
         int total = w * h;
         var isLight = new bool[total];
@@ -296,7 +300,14 @@ public static partial class OcrTextPostProcessor
         using (var c = new SKCanvas(clean))
             c.Clear(SKColors.White);
 
-        byte* dstPtr = (byte*)clean.GetPixels().ToPointer();
+        IntPtr dstPixels = clean.GetPixels();
+        if (dstPixels == IntPtr.Zero)
+        {
+            clean.Dispose();
+            return null;
+        }
+
+        byte* dstPtr = (byte*)dstPixels.ToPointer();
         int dstRowBytes = clean.RowBytes;
         for (int y = 0; y < outH; y++)
         {
@@ -322,55 +333,79 @@ public static partial class OcrTextPostProcessor
 
     public static unsafe SKBitmap? ExtractMissedInkStrip(SKBitmap cleanBubble, int yStart, int yEnd)
     {
-        int w = cleanBubble.Width;
-        int h = cleanBubble.Height;
-        int ys = Math.Clamp(yStart, 0, h);
-        int ye = Math.Clamp(yEnd, 0, h);
-        if (ye - ys < 6 || w < 10) return null;
-
-        byte* ptr = (byte*)cleanBubble.GetPixels().ToPointer();
-        int rowBytes = cleanBubble.RowBytes;
-        int minX = w, minY = ye, maxX = -1, maxY = -1;
-        int inkCount = 0;
-
-        for (int y = ys; y < ye; y++)
-        {
-            byte* row = ptr + y * rowBytes;
-            for (int x = 0; x < w; x++)
-            {
-                int lum = (row[x * 4 + 2] * 299 + row[x * 4 + 1] * 587 + row[x * 4 + 0] * 114) / 1000;
-                if (lum < 170)
-                {
-                    inkCount++;
-                    if (x < minX) minX = x;
-                    if (x > maxX) maxX = x;
-                    if (y < minY) minY = y;
-                    if (y > maxY) maxY = y;
-                }
-            }
-        }
-
-        if (inkCount < 15 || maxX < minX || (maxX - minX + 1) < 10 || (maxY - minY + 1) < 5)
+        if (cleanBubble is null || cleanBubble.Width <= 0 || cleanBubble.Height <= 0)
             return null;
 
-        int left = Math.Max(0, minX - 2);
-        int top = Math.Max(ys, minY - 2);
-        int right = Math.Min(w, maxX + 3);
-        int bottom = Math.Min(ye, maxY + 3);
-        int cw = right - left;
-        int ch = bottom - top;
-        if (cw < 10 || ch < 6) return null;
-
-        const int margin = 6;
-        var strip = new SKBitmap(new SKImageInfo(cw + margin * 2, ch + margin * 2, SKColorType.Bgra8888, SKAlphaType.Premul));
-        using (var c = new SKCanvas(strip))
+        SKBitmap? converted = null;
+        try
         {
-            c.Clear(SKColors.White);
-            using var img = SKImage.FromBitmap(cleanBubble);
-            if (img is not null)
-                c.DrawImage(img, new SKRect(left, top, right, bottom), new SKRect(margin, margin, margin + cw, margin + ch));
-            c.Flush();
+            SKBitmap bgra = cleanBubble;
+            if (cleanBubble.ColorType != SKColorType.Bgra8888)
+            {
+                converted = cleanBubble.Copy(SKColorType.Bgra8888);
+                if (converted is null)
+                    return null;
+                bgra = converted;
+            }
+
+            int w = bgra.Width;
+            int h = bgra.Height;
+            int ys = Math.Clamp(yStart, 0, h);
+            int ye = Math.Clamp(yEnd, 0, h);
+            if (ye - ys < 6 || w < 10) return null;
+
+            IntPtr pixels = bgra.GetPixels();
+            if (pixels == IntPtr.Zero)
+                return null;
+
+            byte* ptr = (byte*)pixels.ToPointer();
+            int rowBytes = bgra.RowBytes;
+            int minX = w, minY = ye, maxX = -1, maxY = -1;
+            int inkCount = 0;
+
+            for (int y = ys; y < ye; y++)
+            {
+                byte* row = ptr + y * rowBytes;
+                for (int x = 0; x < w; x++)
+                {
+                    int lum = (row[x * 4 + 2] * 299 + row[x * 4 + 1] * 587 + row[x * 4 + 0] * 114) / 1000;
+                    if (lum < 170)
+                    {
+                        inkCount++;
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+
+            if (inkCount < 15 || maxX < minX || (maxX - minX + 1) < 10 || (maxY - minY + 1) < 5)
+                return null;
+
+            int left = Math.Max(0, minX - 2);
+            int top = Math.Max(ys, minY - 2);
+            int right = Math.Min(w, maxX + 3);
+            int bottom = Math.Min(ye, maxY + 3);
+            int cw = right - left;
+            int ch = bottom - top;
+            if (cw < 10 || ch < 6) return null;
+
+            const int margin = 6;
+            var strip = new SKBitmap(new SKImageInfo(cw + margin * 2, ch + margin * 2, SKColorType.Bgra8888, SKAlphaType.Premul));
+            using (var c = new SKCanvas(strip))
+            {
+                c.Clear(SKColors.White);
+                using var img = SKImage.FromBitmap(bgra);
+                if (img is not null)
+                    c.DrawImage(img, new SKRect(left, top, right, bottom), new SKRect(margin, margin, margin + cw, margin + ch));
+                c.Flush();
+            }
+            return strip;
         }
-        return strip;
+        finally
+        {
+            converted?.Dispose();
+        }
     }
 }

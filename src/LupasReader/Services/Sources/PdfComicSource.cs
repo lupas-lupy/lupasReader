@@ -86,20 +86,7 @@ public sealed class PdfComicSource : IComicSource
                 if (_disposed || ct.IsCancellationRequested) return null;
 
                 // Escala ~144 DPI (2x) limitada a ~2800px en el lado mayor, igual que CBReaderEx
-                int dpi = 144;
-                if (index < _pageSizes.Length)
-                {
-                    var pageSize = _pageSizes[index];
-                    float maxDim = Math.Max(pageSize.Width, pageSize.Height);
-                    if (maxDim > 0)
-                    {
-                        float pxAt144 = maxDim * (144f / 72f);
-                        if (pxAt144 > 2800f)
-                        {
-                            dpi = Math.Max(72, (int)Math.Floor(2800f / maxDim * 72f));
-                        }
-                    }
-                }
+                int dpi = ComputeRenderDpi(index);
 
                 _pdfStream.Position = 0;
                 return Conversion.ToImage(_pdfStream, page: new Index(index), leaveOpen: true, options: new RenderOptions(Dpi: dpi));
@@ -129,11 +116,36 @@ public sealed class PdfComicSource : IComicSource
         return data.ToArray();
     }
 
-    public async Task<ImageMetadataInfo?> GetPageInfoAsync(int index, CancellationToken ct = default)
+    private int ComputeRenderDpi(int index)
     {
-        using var bmp = await DecodePageAsync(index, ct).ConfigureAwait(false);
-        if (bmp is null) return null;
-        return new ImageMetadataInfo(bmp.Width, bmp.Height, bmp.BytesPerPixel * 8, "PDF");
+        int dpi = 144;
+        if (index >= 0 && index < _pageSizes.Length)
+        {
+            var pageSize = _pageSizes[index];
+            float maxDim = Math.Max(pageSize.Width, pageSize.Height);
+            if (maxDim > 0)
+            {
+                float pxAt144 = maxDim * (144f / 72f);
+                if (pxAt144 > 2800f)
+                    dpi = Math.Max(72, (int)Math.Floor(2800f / maxDim * 72f));
+            }
+        }
+        return dpi;
+    }
+
+    public Task<ImageMetadataInfo?> GetPageInfoAsync(int index, CancellationToken ct = default)
+    {
+        if (_disposed || index < 0 || index >= _pageSizes.Length)
+            return Task.FromResult<ImageMetadataInfo?>(null);
+
+        var pageSize = _pageSizes[index];
+        if (pageSize.Width <= 0 || pageSize.Height <= 0)
+            return Task.FromResult<ImageMetadataInfo?>(null);
+
+        int dpi = ComputeRenderDpi(index);
+        int w = Math.Max(1, (int)Math.Round(pageSize.Width * (dpi / 72f)));
+        int h = Math.Max(1, (int)Math.Round(pageSize.Height * (dpi / 72f)));
+        return Task.FromResult<ImageMetadataInfo?>(new ImageMetadataInfo(w, h, 32, "PDF"));
     }
 
     public void Dispose()
