@@ -102,7 +102,10 @@ public static class FfmpegHelper
                     if (File.Exists(full))
                         return full;
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    Trace.TraceWarning($"[AudioExport] Error comprobando ruta FFmpeg en PATH: {ex.Message}");
+                }
             }
         }
 
@@ -153,7 +156,10 @@ public static class FfmpegHelper
                                 UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
                                 UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
                         }
-                        catch { }
+                        catch (Exception ex)
+                        {
+                            Trace.TraceWarning($"[AudioExport] No se pudieron asignar permisos de ejecución a FFmpeg: {ex.Message}");
+                        }
                     }
 
                     File.Move(tmpPath, targetPath, overwrite: true);
@@ -162,8 +168,9 @@ public static class FfmpegHelper
 
                 return File.Exists(targetPath) ? targetPath : null;
             }
-            catch
+            catch (Exception ex)
             {
+                Trace.TraceWarning($"[AudioExport] No se pudo extraer FFmpeg embebido: {ex.Message}");
                 return null;
             }
             finally
@@ -297,9 +304,10 @@ public static class AudioExportService
         ITtsService tts,
         AudioExportOptions options,
         IProgress<AudioExportProgress> progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        LogService? log = null)
     {
-        return Task.Run(() => ExportInternal(book, tts, options, progress, ct), CancellationToken.None);
+        return Task.Run(() => ExportInternal(book, tts, options, progress, ct, log), CancellationToken.None);
     }
 
     private static AudioExportResult ExportInternal(
@@ -307,7 +315,8 @@ public static class AudioExportService
         ITtsService tts,
         AudioExportOptions options,
         IProgress<AudioExportProgress> progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        LogService? log)
     {
         if (options.ChapterIndices.Count == 0)
             return new AudioExportResult(false, false, 0, 0, 0, "No chapters selected.");
@@ -338,7 +347,13 @@ public static class AudioExportService
                 if (coverExt is not null)
                 {
                     coverPath = Path.Combine(tempRoot, "cover" + coverExt);
-                    try { File.WriteAllBytes(coverPath, book.CoverBytes); } catch { coverPath = null; }
+                    try { File.WriteAllBytes(coverPath, book.CoverBytes); }
+                    catch (Exception ex)
+                    {
+                        if (log is not null) log.Warn("AudioExport", "No se pudo guardar portada temporal para metadatos", ex);
+                        else Trace.TraceWarning($"[AudioExport] Error guardando portada temporal: {ex.Message}");
+                        coverPath = null;
+                    }
                 }
             }
             if (!effectiveSingleFile)
@@ -528,6 +543,8 @@ public static class AudioExportService
         }
         catch (Exception ex)
         {
+            if (log is not null) log.Warn("AudioExport", "Error durante la exportación de audio", ex);
+            else Trace.TraceWarning($"[AudioExport] Error durante la exportación: {ex.Message}");
             return new AudioExportResult(false, false, exported, skippedEmpty, skippedExisting, ex.Message);
         }
         finally
@@ -551,7 +568,7 @@ public static class AudioExportService
         var blocks = book.ReadChapterBlocks(chapterIndex);
         foreach (var b in blocks)
         {
-            string text = LupasReader.ViewModels.EpubReaderViewModel.ExtractPlainText(b);
+            string text = EpubHtmlParser.ExtractPlainText(b);
             if (!string.IsNullOrWhiteSpace(text))
                 list.Add(text);
         }
@@ -711,7 +728,10 @@ public static class AudioExportService
                 fs.Position = nextChunkPos;
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning($"[AudioExport] Error leyendo duración WAV: {ex.Message}");
+        }
 
         return 0;
     }

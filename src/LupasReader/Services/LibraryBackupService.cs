@@ -326,6 +326,7 @@ public sealed class LibraryBackupService
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             // Fichero ilegible, bloqueado o JSON corrupto: se trata como copia no válida.
+            _log?.Warn("LibraryBackup", $"No se pudo leer la copia de seguridad '{jsonPath}'", ex);
             return null;
         }
 

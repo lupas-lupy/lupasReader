@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using LupasReader.Models;
 using SkiaSharp;
 
@@ -30,7 +31,10 @@ public sealed class FolderComicSource : IComicSource
                 _comicInfoBytes = File.ReadAllBytes(comicInfoPath);
                 Metadata = ComicInfoParser.Parse(_comicInfoBytes);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Trace.TraceWarning($"[FolderComicSource] Error leyendo ComicInfo.xml en '{comicInfoPath}': {ex.Message}");
+            }
         }
 
         var enumOpts = new EnumerationOptions

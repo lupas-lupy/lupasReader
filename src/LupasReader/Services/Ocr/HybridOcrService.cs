@@ -17,11 +17,11 @@ public sealed class HybridOcrService : IOcrService, IDisposable
     private string _activeEngine = OcrServiceFactory.EngineWindows;
     private int _disposed;
 
-    public HybridOcrService() : this(null, null) { }
+    public HybridOcrService() : this(null, null, null) { }
 
-    public HybridOcrService(IOcrService? windowsService = null, OnnxOcrService? onnxService = null)
+    public HybridOcrService(IOcrService? windowsService = null, OnnxOcrService? onnxService = null, LogService? logService = null)
     {
-        _windows = windowsService ?? (OperatingSystem.IsWindows() ? new WindowsOcrService() : null);
+        _windows = windowsService ?? (OperatingSystem.IsWindows() ? new WindowsOcrService(logService) : null);
         _onnx = onnxService ?? new OnnxOcrService();
     }
 

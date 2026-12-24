@@ -381,6 +381,14 @@ public sealed class ComicCanvasControl : Control
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
+        bool isGeometric =
+            change.Property == LeftBitmapProperty ||
+            change.Property == RightBitmapProperty ||
+            change.Property == ZoomFactorProperty ||
+            change.Property == FitModeProperty ||
+            change.Property == RotationProperty ||
+            change.Property == BoundsProperty;
+
         if (change.Property == LeftBitmapProperty ||
             change.Property == RightBitmapProperty ||
             change.Property == FitModeProperty ||
@@ -397,7 +405,8 @@ public sealed class ComicCanvasControl : Control
         {
             UpdateGuidedAnimationTarget();
         }
-        ClampPan();
+        if (isGeometric)
+            ClampPan();
     }
 
     public void ResetPan()
@@ -747,6 +756,7 @@ public sealed class ComicCanvasControl : Control
         double panX;
         double panY;
 
+        ClampPan();
         if (IsGuidedView && _hasGuidedAnim)
         {
             scale = _animScale;
@@ -765,8 +775,6 @@ public sealed class ComicCanvasControl : Control
             _lastReportedScale = scale;
             Dispatcher.UIThread.Post(() => EffectiveScaleChanged?.Invoke(scale), DispatcherPriority.Background);
         }
-
-        ClampPan();
 
         context.Custom(new ComicDrawOperation(
             bounds,
@@ -817,6 +825,7 @@ public sealed class ComicCanvasControl : Control
         double scale;
         double panX;
         double panY;
+        ClampPan();
         if (IsGuidedView && _hasGuidedAnim)
         {
             scale = _animScale;

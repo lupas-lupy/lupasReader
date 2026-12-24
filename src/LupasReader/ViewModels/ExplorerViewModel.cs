@@ -45,7 +45,7 @@ public sealed class ExplorerQuickAccessItem
 public sealed partial class ExplorerFolderItemViewModel : ObservableObject
 {
     public string FullPath { get; }
-    public string Name { get; }
+    [ObservableProperty] private string _name;
     public DateTime ModifiedUtc { get; }
     public string ModifiedText { get; }
     public bool IsParentEntry { get; }
@@ -59,7 +59,7 @@ public sealed partial class ExplorerFolderItemViewModel : ObservableObject
     public ExplorerFolderItemViewModel(string fullPath, string name, DateTime modifiedUtc, bool isBookmarked, bool isParentEntry = false)
     {
         FullPath = fullPath;
-        Name = name;
+        _name = name;
         ModifiedUtc = modifiedUtc;
         IsParentEntry = isParentEntry;
         ModifiedText = isParentEntry ? "" : modifiedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
@@ -115,7 +115,6 @@ public sealed partial class ExplorerFileItemViewModel : ObservableObject
     [ObservableProperty] private bool _isSelected;
     [ObservableProperty] private bool _isInLibrary;
     [ObservableProperty] private int _readingProgressPercent;
-    [ObservableProperty] private bool _isLoadingCover;
 
     public bool HasCover => CoverImage is not null;
     public bool HasReadingProgress => ReadingProgressPercent > 0;
@@ -126,7 +125,6 @@ public sealed partial class ExplorerFileItemViewModel : ObservableObject
 
     internal bool CoverQueuedOrLoaded;
     internal bool CoverLoadedOrAttempted;
-    internal int PriorityScore;
 
     public ExplorerFileItemViewModel(
         string filePath,
@@ -281,8 +279,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isCurrentFolderBookmarked;
     [ObservableProperty] private string _statusText = "";
     [ObservableProperty] private string _coverProgressText = "";
-    [ObservableProperty] private bool _isLoadingCovers;
-    [ObservableProperty] private bool _hasFiles;
     [ObservableProperty] private bool _hasFolders;
     [ObservableProperty] private bool _hasFilteredFolders;
     [ObservableProperty] private bool _hasDisplayItems;
@@ -397,6 +393,11 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
         _onLocChanged = (_, _) =>
         {
+            foreach (var f in Folders)
+            {
+                if (f.IsParentEntry)
+                    f.Name = _loc["explorer.parentFolderEntry"];
+            }
             _ = RefreshQuickAccessAsync();
             UpdateStatusText();
         };
@@ -845,16 +846,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         UpdateSelectionCount();
     }
 
-    public int MoveFolderSelection(int targetIndex)
-    {
-        if (FilteredFolders.Count == 0) return -1;
-        int idx = Math.Clamp(targetIndex, 0, FilteredFolders.Count - 1);
-        foreach (var f in Folders) f.IsSelected = false;
-        FilteredFolders[idx].IsSelected = true;
-        FocusedFolderIndex = idx;
-        return idx;
-    }
-
     public void OpenSelectedFolder()
     {
         ExplorerFolderItemViewModel? folder = null;
@@ -1250,7 +1241,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         foreach (var item in sorted)
             Files.Add(item);
 
-        HasFiles = Files.Count > 0;
         _anchorIndex = -1;
         FocusedFileIndex = -1;
         if (rebuildDisplay)
@@ -1262,7 +1252,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     public void PrioritizeFileCover(ExplorerFileItemViewModel item)
     {
         if (item.CoverQueuedOrLoaded) return;
-        item.PriorityScore = 1;
         _priorityQueue.Enqueue(item);
     }
 
@@ -1275,7 +1264,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         var items = Files.Where(f => !f.CoverLoadedOrAttempted).ToList();
         if (items.Count == 0)
         {
-            IsLoadingCovers = false;
             CoverProgressText = "";
             return;
         }
@@ -1289,7 +1277,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
         int total = items.Count;
         int done = 0;
-        IsLoadingCovers = true;
         CoverProgressText = CoverCaption(0, total);
 
         // Do NOT pass ct to the outer Task.Run so finally { cts.Dispose(); } always runs
@@ -1346,7 +1333,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     {
                         if (!ct.IsCancellationRequested && !_disposed)
                         {
-                            IsLoadingCovers = false;
                             CoverProgressText = "";
                         }
                     });
@@ -1382,7 +1368,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                         if (next is null) break;
 
                         next.CoverQueuedOrLoaded = true;
-                        Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested && !_disposed) next.IsLoadingCover = true; });
 
                         Bitmap? bmp = null;
                         bool cancelled = false;
@@ -1413,8 +1398,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                             bmp?.Dispose();
                             next.CoverQueuedOrLoaded = false;
                             next.CoverLoadedOrAttempted = false;
-                            var cancelledTarget = next;
-                            Dispatcher.UIThread.Post(() => cancelledTarget.IsLoadingCover = false);
                             break;
                         }
 
@@ -1427,12 +1410,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                             if (ct.IsCancellationRequested || _disposed)
                             {
                                 finalBmp?.Dispose();
-                                target.IsLoadingCover = false;
                                 target.CoverLoadedOrAttempted = false;
                                 target.CoverQueuedOrLoaded = false;
                                 return;
                             }
-                            target.IsLoadingCover = false;
                             if (finalBmp is not null) target.CoverImage = finalBmp;
                             CoverProgressText = CoverCaption(currentDone, total);
                         });
@@ -1448,7 +1429,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                 {
                     if (!ct.IsCancellationRequested && !_disposed)
                     {
-                        IsLoadingCovers = false;
                         CoverProgressText = "";
                     }
                 });
@@ -1701,7 +1681,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         }
 
         while (_priorityQueue.TryDequeue(out _)) { }
-        IsLoadingCovers = false;
         CoverProgressText = "";
     }
 
@@ -2617,7 +2596,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             PropertiesTitle = f.Name;
             PropertiesBody = string.Join(Environment.NewLine,
                 $"{_loc["explorer.propType"]}: {f.KindLabel}",
-                $"{_loc["explorer.propSize"]}: {f.FileSizeText} ({f.FileSize:N0} bytes)",
+                $"{_loc["explorer.propSize"]}: {f.FileSizeText} ({f.FileSize:N0} {_loc["explorer.propBytes"]})",
                 $"{_loc["explorer.propModified"]}: {f.ModifiedText}",
                 $"{_loc["explorer.propPath"]}: {f.FilePath}",
                 $"{_loc["explorer.propLibrary"]}: {(f.IsInLibrary ? _loc["common.yes"] : _loc["common.no"])}");
@@ -2628,7 +2607,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             PropertiesTitle = _loc.Translate("explorer.propMultiTitle", ("count", selected.Count));
             PropertiesBody = string.Join(Environment.NewLine,
                 $"{_loc["explorer.propCount"]}: {selected.Count}",
-                $"{_loc["explorer.propSize"]}: {ExplorerFileItemViewModel.FormatBytes(totalSize)} ({totalSize:N0} bytes)",
+                $"{_loc["explorer.propSize"]}: {ExplorerFileItemViewModel.FormatBytes(totalSize)} ({totalSize:N0} {_loc["explorer.propBytes"]})",
                 $"{_loc["explorer.propPath"]}: {CurrentPath}");
         }
 

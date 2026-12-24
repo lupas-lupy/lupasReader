@@ -78,6 +78,7 @@ public partial class MainWindow : Window
         {
             WindowState = WindowState.Maximized;
         }
+        _vm.IsMaximized = WindowState == WindowState.Maximized;
 
         WireWindowEvents();
     }
@@ -118,6 +119,11 @@ public partial class MainWindow : Window
         _vm.RequestClipboardImageAsync = () => PlatformService.GetClipboardImagePngAsync(TopLevel.GetTopLevel(this));
 
         PositionChanged += (_, _) => TrackNormalBounds();
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == WindowStateProperty)
+                _vm.IsMaximized = WindowState == WindowState.Maximized;
+        };
         SizeChanged += (_, _) => TrackNormalBounds();
 
         Closing += (_, _) =>
@@ -1346,24 +1352,19 @@ public partial class MainWindow : Window
                 }
             }
         }
-        else if (e.Key == Key.PageDown && reader is { IsWebtoonMode: true })
+        else if (e.Key == Key.PageDown && e.KeyModifiers == KeyModifiers.None && reader is { IsWebtoonMode: true })
         {
             this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonByFraction(1);
             e.Handled = true;
         }
-        else if (e.Key == Key.PageUp && reader is { IsWebtoonMode: true })
+        else if (e.Key == Key.PageUp && e.KeyModifiers == KeyModifiers.None && reader is { IsWebtoonMode: true })
         {
             this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonByFraction(-1);
             e.Handled = true;
         }
         else if (sc.Matches(ShortcutAction.NextPage, e))
         {
-            if (reader is { IsWebtoonMode: true } && e.Key == Key.PageDown)
-            {
-                this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonByFraction(1);
-                e.Handled = true;
-            }
-            else if (reader is not null)
+            if (reader is not null)
             {
                 if (reader.MangaMode) reader.PrevPage();
                 else reader.NextPage();
@@ -1377,12 +1378,7 @@ public partial class MainWindow : Window
         }
         else if (sc.Matches(ShortcutAction.PrevPage, e))
         {
-            if (reader is { IsWebtoonMode: true } && e.Key == Key.PageUp)
-            {
-                this.FindDescendantOfType<ReaderView>()?.SmoothScrollWebtoonByFraction(-1);
-                e.Handled = true;
-            }
-            else if (reader is not null)
+            if (reader is not null)
             {
                 if (reader.MangaMode) reader.NextPage();
                 else reader.PrevPage();

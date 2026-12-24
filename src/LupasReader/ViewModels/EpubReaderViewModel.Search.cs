@@ -229,24 +229,7 @@ public sealed partial class EpubReaderViewModel
     }
 
     public static string ExtractPlainText(EpubContentBlock block)
-    {
-        if (block.Kind == EpubBlockKind.Table && block.TableRows is { Count: > 0 } rows)
-        {
-            var lines = new List<string>(rows.Count);
-            foreach (var row in rows)
-            {
-                var cellTexts = row.Cells
-                    .Select(c => string.Concat(c.Inlines.Select(s => s.Text)).Trim())
-                    .Where(t => !string.IsNullOrEmpty(t));
-                string line = string.Join(" | ", cellTexts);
-                if (!string.IsNullOrEmpty(line))
-                    lines.Add(line);
-            }
-            return string.Join("\n", lines);
-        }
-        if (block.Inlines.Count == 0) return "";
-        return string.Concat(block.Inlines.Select(s => s.Text)).Trim();
-    }
+        => LupasReader.Services.Epub.EpubHtmlParser.ExtractPlainText(block);
 
     public static string ExtractRawText(EpubContentBlock block)
     {

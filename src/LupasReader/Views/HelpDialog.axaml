@@ -146,7 +146,7 @@
               <StackPanel Orientation="Horizontal" Spacing="24" HorizontalAlignment="Center" Margin="0,6,0,0">
                 <StackPanel>
                   <TextBlock Text="{Binding Loc[about.version]}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
-                  <TextBlock Text="1.0.0 (.NET 8)" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                  <TextBlock Text="{Binding VersionText}" FontWeight="SemiBold" HorizontalAlignment="Center" />
                 </StackPanel>
                 <StackPanel>
                   <TextBlock Text="{Binding Loc[about.date]}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />

@@ -96,7 +96,10 @@ public sealed class LogService : IDisposable
                 if (File.Exists(rotated))
                     File.Delete(rotated);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Trace.TraceWarning($"[LogService] Failed to delete log file: {ex}");
+            }
         }
     }
 
@@ -110,7 +113,10 @@ public sealed class LogService : IDisposable
             Directory.CreateDirectory(dir);
             PlatformService.ShowInFolder(File.Exists(path) ? path : dir);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Warn("LogService", "Failed to open log folder", ex);
+        }
     }
 
     public void Info(string source, string message) => Write("INFO", source, message, null);

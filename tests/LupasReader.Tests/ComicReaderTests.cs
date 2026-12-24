@@ -258,7 +258,8 @@ public sealed class ComicReaderTests : IDisposable
         loc.SetLanguage("en");
         Assert.Equal("Settings", loc["settings.title"]);
         Assert.Contains("Item[]", notified);
-        Assert.Contains("Item", notified);
+        Assert.Contains(nameof(LocalizationService.CurrentLanguage), notified);
+        Assert.Equal(2, notified.Count);
     }
 
     [Fact]
@@ -542,17 +543,6 @@ public sealed class ComicReaderTests : IDisposable
         Assert.All(exactPages, p => Assert.True(FakeMeasurePage(p) <= maxUsable));
         Assert.True(exactPages[0][^1].ContinuesOnNextPage);
         Assert.False(exactPages[^1][^1].ContinuesOnNextPage);
-
-        // SplitInlinesAtCharIndex preserves inline formatting across the split point
-        var spans = new[]
-        {
-            new Services.Epub.EpubInlineSpan("Primera parte "),
-            new Services.Epub.EpubInlineSpan("negrita y final", Bold: true)
-        };
-        var (headSpans, tailSpans) = Services.Epub.EpubHtmlParser.SplitInlinesAtCharIndex(spans, 22);
-        Assert.Equal("Primera parte negrita", string.Concat(headSpans.Select(s => s.Text)));
-        Assert.Equal("y final", string.Concat(tailSpans.Select(s => s.Text)));
-        Assert.True(tailSpans[0].Bold);
     }
 
     [Fact]
@@ -1688,61 +1678,6 @@ public sealed class ComicReaderTests : IDisposable
 
         using var outArchive = new System.IO.Compression.ZipArchive(File.OpenRead(outZip), System.IO.Compression.ZipArchiveMode.Read);
         Assert.Contains(outArchive.Entries, e => e.FullName.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase));
-    }
-
-    [Fact]
-    public void WebtoonPage_CopySkBitmapToBuffer_CopiesBgra8888AndConvertsOtherFormats()
-    {
-        // 1. Bgra8888 directo con RowBytes distinto (stride con padding)
-        using var bgra = new SKBitmap(new SKImageInfo(3, 2, SKColorType.Bgra8888, SKAlphaType.Premul));
-        bgra.SetPixel(0, 0, new SKColor(10, 20, 30, 255));
-        bgra.SetPixel(2, 1, new SKColor(200, 150, 100, 255));
-
-        int paddedRowBytes = 3 * 4 + 8;
-        byte[] dstBgra = new byte[paddedRowBytes * 2];
-        var hDst = System.Runtime.InteropServices.GCHandle.Alloc(dstBgra, System.Runtime.InteropServices.GCHandleType.Pinned);
-        try
-        {
-            Assert.True(WebtoonPageViewModel.CopySkBitmapToBuffer(bgra, hDst.AddrOfPinnedObject(), paddedRowBytes));
-        }
-        finally
-        {
-            hDst.Free();
-        }
-
-        // Pixel (0,0) -> BGRA: 30, 20, 10, 255
-        Assert.Equal(30, dstBgra[0]);
-        Assert.Equal(20, dstBgra[1]);
-        Assert.Equal(10, dstBgra[2]);
-        Assert.Equal(255, dstBgra[3]);
-
-        // Pixel (2,1) -> offset paddedRowBytes + 2*4 -> BGRA: 100, 150, 200, 255
-        int p21 = paddedRowBytes + 8;
-        Assert.Equal(100, dstBgra[p21]);
-        Assert.Equal(150, dstBgra[p21 + 1]);
-        Assert.Equal(200, dstBgra[p21 + 2]);
-        Assert.Equal(255, dstBgra[p21 + 3]);
-
-        // 2. Formato distinto (Rgba8888) convertido a Bgra8888 Premul en destino
-        using var rgba = new SKBitmap(new SKImageInfo(2, 2, SKColorType.Rgba8888, SKAlphaType.Opaque));
-        rgba.SetPixel(1, 0, new SKColor(40, 80, 120, 255));
-
-        byte[] dstConverted = new byte[2 * 4 * 2];
-        var hConv = System.Runtime.InteropServices.GCHandle.Alloc(dstConverted, System.Runtime.InteropServices.GCHandleType.Pinned);
-        try
-        {
-            Assert.True(WebtoonPageViewModel.CopySkBitmapToBuffer(rgba, hConv.AddrOfPinnedObject(), 2 * 4));
-        }
-        finally
-        {
-            hConv.Free();
-        }
-
-        // Pixel (1,0) en BGRA -> B=120, G=80, R=40, A=255
-        Assert.Equal(120, dstConverted[4]);
-        Assert.Equal(80, dstConverted[5]);
-        Assert.Equal(40, dstConverted[6]);
-        Assert.Equal(255, dstConverted[7]);
     }
 
     [Fact]

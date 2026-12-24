@@ -53,9 +53,14 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty] private TabViewModel? _activeTab;
     [ObservableProperty] private bool _isFullscreen;
-    [ObservableProperty] private bool _isMaximized;
-    [ObservableProperty] private bool _barsHidden;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(MaximizeRestoreGlyph))]
+    [NotifyPropertyChangedFor(nameof(MaximizeRestoreToolTip))]
+    private bool _isMaximized;
     [ObservableProperty] private bool _isLoading;
+
+    public string MaximizeRestoreGlyph => IsMaximized ? "❐" : "☐";
+    public string MaximizeRestoreToolTip => _loc[IsMaximized ? "win.restore" : "win.maximize"];
     [ObservableProperty] private string _loadingMessage = "";
 
     [ObservableProperty] private bool _isContinueDialogOpen;
@@ -207,7 +212,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         BatchExportVm = batchExportVm;
 
         _loc.SetLanguage(_settings.Language);
-        _loc.PropertyChanged += (_, _) => OnPropertyChanged(nameof(WindowTitle));
+        _loc.PropertyChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(WindowTitle));
+            OnPropertyChanged(nameof(MaximizeRestoreToolTip));
+        };
         AttachExplorer(Explorer);
         UpdateNightOverlay();
 
@@ -524,7 +533,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         if (value?.Reader is not null)
         {
-            value.Reader.SetWindowVisualState(IsFullscreen, BarsHidden);
+            value.Reader.SetWindowVisualState(IsFullscreen, false);
             if (renderComic)
                 FireAndForget(value.Reader.RenderCurrentPageAsync(), "RenderActiveComic");
         }
@@ -532,7 +541,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         {
             _observedEpubVm = value.EpubReader;
             _observedEpubVm.PropertyChanged += OnObservedEpubPropertyChanged;
-            value.EpubReader.SetWindowVisualState(IsFullscreen, BarsHidden);
+            value.EpubReader.SetWindowVisualState(IsFullscreen, false);
         }
         if (value?.IsExplorerMode == true && value.Explorer is { } activeExp && !ReferenceEquals(_activeExplorer, activeExp))
         {
@@ -1239,27 +1248,18 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
     public void OnWindowFullscreenChanged(bool isFullscreen)
     {
         IsFullscreen = isFullscreen;
-        if (!isFullscreen) BarsHidden = false;
         OnPropertyChanged(nameof(ShowTabsBar));
-        ActiveTab?.Reader?.SetWindowVisualState(IsFullscreen, BarsHidden);
-        ActiveTab?.EpubReader?.SetWindowVisualState(IsFullscreen, BarsHidden);
+        ActiveTab?.Reader?.SetWindowVisualState(IsFullscreen, false);
+        ActiveTab?.EpubReader?.SetWindowVisualState(IsFullscreen, false);
         if (isFullscreen && IsReaderActive)
             ActiveTab?.Reader?.ShowHud(_loc["hud.fullscreen"]);
         else if (isFullscreen && IsEpubActive)
             ActiveTab?.EpubReader?.ShowHud(_loc["hud.fullscreen"]);
     }
 
-    public void ToggleBarsVisibility()
-    {
-        BarsHidden = false;
-        ActiveTab?.Reader?.SetWindowVisualState(IsFullscreen, false);
-        ActiveTab?.EpubReader?.SetWindowVisualState(IsFullscreen, false);
-    }
-
     public void ReturnActiveTabToLibrary()
     {
         if (ActiveTab is null || !ActiveTab.IsAnyReaderMode) return;
-        BarsHidden = false;
         if (ActiveTab.Explorer is { } oldExp && !ReferenceEquals(oldExp, Explorer))
             DetachExplorer(oldExp);
         ActiveTab.ResetToLibrary();

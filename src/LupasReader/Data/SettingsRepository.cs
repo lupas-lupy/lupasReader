@@ -54,14 +54,18 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.ShowThumbFolders), out v) && bool.TryParse(v, out b)) s.ShowThumbFolders = b;
         if (map.TryGetValue(nameof(AppSettings.ThumbnailCacheMinPages), out v) && int.TryParse(v, out i)) s.ThumbnailCacheMinPages = Math.Clamp(i, 1, 500);
         if (map.TryGetValue(nameof(AppSettings.ThumbSize), out v) && Enum.TryParse<ThumbSizePreset>(v, true, out var ts)) s.ThumbSize = ts;
-        if (map.TryGetValue(nameof(AppSettings.ThumbPanelWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var tw)) s.ThumbPanelWidth = Math.Clamp(tw, 120, 1040);
+        if (map.TryGetValue(nameof(AppSettings.ThumbPanelWidth), out v) && TryGetFiniteDouble(v, out var tw)) s.ThumbPanelWidth = Math.Clamp(tw, 120, 1040);
 
         if (map.TryGetValue(nameof(AppSettings.MagnifierSize), out v) && int.TryParse(v, out i)) s.MagnifierSize = Math.Clamp(i, 220, 660);
-        if (map.TryGetValue(nameof(AppSettings.MagnifierZoom), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)) s.MagnifierZoom = Math.Clamp(d, 1.5, 8.0);
+        if (map.TryGetValue(nameof(AppSettings.MagnifierZoom), out v) && TryGetFiniteDouble(v, out var d)) s.MagnifierZoom = Math.Clamp(d, 1.5, 8.0);
         if (map.TryGetValue(nameof(AppSettings.ContinuePrevious), out v) && Enum.TryParse<ContinueBehavior>(v, true, out var cb)) s.ContinuePrevious = cb;
         if (map.TryGetValue(nameof(AppSettings.EndOfComicAction), out v) && Enum.TryParse<EndOfComicBehavior>(v, true, out var ecb)) s.EndOfComicAction = ecb;
 
-        if (map.TryGetValue(nameof(AppSettings.ExportFormat), out v)) s.ExportFormat = v is "png" or "jpg" ? v : "webp";
+        if (map.TryGetValue(nameof(AppSettings.ExportFormat), out v))
+        {
+            var fmt = v.Trim().ToLowerInvariant();
+            s.ExportFormat = fmt is "png" or "jpg" ? fmt : "webp";
+        }
         if (map.TryGetValue(nameof(AppSettings.ExportQuality), out v) && int.TryParse(v, out i)) s.ExportQuality = Math.Clamp(i, 1, 100);
         if (map.TryGetValue(nameof(AppSettings.ExportScaleMode), out v)) s.ExportScaleMode = v;
         if (map.TryGetValue(nameof(AppSettings.ExportScaleValue), out v) && int.TryParse(v, out i)) s.ExportScaleValue = i;
@@ -70,8 +74,8 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.ExportFileSuffix), out v)) s.ExportFileSuffix = v;
         if (map.TryGetValue(nameof(AppSettings.LogFilePath), out v)) s.LogFilePath = v;
 
-        if (map.TryGetValue(nameof(AppSettings.WindowWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.WindowWidth = Math.Max(900, d);
-        if (map.TryGetValue(nameof(AppSettings.WindowHeight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.WindowHeight = Math.Max(600, d);
+        if (map.TryGetValue(nameof(AppSettings.WindowWidth), out v) && TryGetFiniteDouble(v, out d)) s.WindowWidth = Math.Max(900, d);
+        if (map.TryGetValue(nameof(AppSettings.WindowHeight), out v) && TryGetFiniteDouble(v, out d)) s.WindowHeight = Math.Max(600, d);
         if (map.TryGetValue(nameof(AppSettings.WindowX), out v) && int.TryParse(v, out i)) s.WindowX = i;
         if (map.TryGetValue(nameof(AppSettings.WindowY), out v) && int.TryParse(v, out i)) s.WindowY = i;
         if (map.TryGetValue(nameof(AppSettings.WindowMaximized), out v) && bool.TryParse(v, out b)) s.WindowMaximized = b;
@@ -85,21 +89,21 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.EpubBoldText), out v) && bool.TryParse(v, out b)) s.EpubBoldText = b;
         if (map.TryGetValue(nameof(AppSettings.EpubCustomBg), out v) && !string.IsNullOrWhiteSpace(v)) s.EpubCustomBg = v;
         if (map.TryGetValue(nameof(AppSettings.EpubCustomFg), out v) && !string.IsNullOrWhiteSpace(v)) s.EpubCustomFg = v;
-        if (map.TryGetValue(nameof(AppSettings.EpubFontSize), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubFontSize = Math.Clamp(d, 12, 36);
-        if (map.TryGetValue(nameof(AppSettings.EpubLineHeight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubLineHeight = Math.Clamp(d, 1.2, 2.4);
-        if (map.TryGetValue(nameof(AppSettings.EpubMaxWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMaxWidth = Math.Clamp(d, 480, 4000);
-        if (map.TryGetValue(nameof(AppSettings.EpubMarginTop), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginTop = Math.Clamp(d, 0, 140);
-        if (map.TryGetValue(nameof(AppSettings.EpubMarginBottom), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginBottom = Math.Clamp(d, 0, 140);
-        if (map.TryGetValue(nameof(AppSettings.EpubMarginLeft), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginLeft = Math.Clamp(d, 0, 180);
-        if (map.TryGetValue(nameof(AppSettings.EpubMarginRight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubMarginRight = Math.Clamp(d, 0, 180);
-        if (map.TryGetValue(nameof(AppSettings.EpubTocWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubTocWidth = Math.Clamp(d, 160, 1600);
+        if (map.TryGetValue(nameof(AppSettings.EpubFontSize), out v) && TryGetFiniteDouble(v, out d)) s.EpubFontSize = Math.Clamp(d, 12, 36);
+        if (map.TryGetValue(nameof(AppSettings.EpubLineHeight), out v) && TryGetFiniteDouble(v, out d)) s.EpubLineHeight = Math.Clamp(d, 1.2, 2.4);
+        if (map.TryGetValue(nameof(AppSettings.EpubMaxWidth), out v) && TryGetFiniteDouble(v, out d)) s.EpubMaxWidth = Math.Clamp(d, 480, 4000);
+        if (map.TryGetValue(nameof(AppSettings.EpubMarginTop), out v) && TryGetFiniteDouble(v, out d)) s.EpubMarginTop = Math.Clamp(d, 0, 140);
+        if (map.TryGetValue(nameof(AppSettings.EpubMarginBottom), out v) && TryGetFiniteDouble(v, out d)) s.EpubMarginBottom = Math.Clamp(d, 0, 140);
+        if (map.TryGetValue(nameof(AppSettings.EpubMarginLeft), out v) && TryGetFiniteDouble(v, out d)) s.EpubMarginLeft = Math.Clamp(d, 0, 180);
+        if (map.TryGetValue(nameof(AppSettings.EpubMarginRight), out v) && TryGetFiniteDouble(v, out d)) s.EpubMarginRight = Math.Clamp(d, 0, 180);
+        if (map.TryGetValue(nameof(AppSettings.EpubTocWidth), out v) && TryGetFiniteDouble(v, out d)) s.EpubTocWidth = Math.Clamp(d, 160, 1600);
         if (map.TryGetValue(nameof(AppSettings.EpubTocVisible), out v) && bool.TryParse(v, out b)) s.EpubTocVisible = b;
         if (map.TryGetValue(nameof(AppSettings.EpubSidePanelTabIndex), out v) && int.TryParse(v, out i)) s.EpubSidePanelTabIndex = Math.Clamp(i, 0, 1);
         if (map.TryGetValue(nameof(AppSettings.EpubClickToTurnPage), out v) && bool.TryParse(v, out b)) s.EpubClickToTurnPage = b;
         if (map.TryGetValue(nameof(AppSettings.ComicClickToTurnPage), out v) && bool.TryParse(v, out b)) s.ComicClickToTurnPage = b;
         if (map.TryGetValue(nameof(AppSettings.EpubShowHighlights), out v) && bool.TryParse(v, out b)) s.EpubShowHighlights = b;
-        if (map.TryGetValue(nameof(AppSettings.EpubParagraphSpacing), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubParagraphSpacing = Math.Clamp(d, 0, 24);
-        if (map.TryGetValue(nameof(AppSettings.EpubFirstLineIndent), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.EpubFirstLineIndent = Math.Clamp(d, 0, 3.0);
+        if (map.TryGetValue(nameof(AppSettings.EpubParagraphSpacing), out v) && TryGetFiniteDouble(v, out d)) s.EpubParagraphSpacing = Math.Clamp(d, 0, 24);
+        if (map.TryGetValue(nameof(AppSettings.EpubFirstLineIndent), out v) && TryGetFiniteDouble(v, out d)) s.EpubFirstLineIndent = Math.Clamp(d, 0, 3.0);
         if (map.TryGetValue(nameof(AppSettings.EpubHyphenation), out v) && bool.TryParse(v, out b)) s.EpubHyphenation = b;
         if (map.TryGetValue(nameof(AppSettings.EpubRespectPublisherCss), out v) && bool.TryParse(v, out b)) s.EpubRespectPublisherCss = b;
         if (map.TryGetValue(nameof(AppSettings.EpubAvoidWidowsOrphans), out v) && bool.TryParse(v, out b)) s.EpubAvoidWidowsOrphans = b;
@@ -128,17 +132,17 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.ExplorerDrivePathsJson), out v) && !string.IsNullOrWhiteSpace(v)) s.ExplorerDrivePathsJson = v;
         if (map.TryGetValue(nameof(AppSettings.ExplorerSidebarOpen), out v) && bool.TryParse(v, out b)) s.ExplorerSidebarOpen = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerBookmarksOpen), out v) && bool.TryParse(v, out b)) s.ExplorerBookmarksOpen = b;
-        if (map.TryGetValue(nameof(AppSettings.ExplorerSidebarWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerSidebarWidth = Math.Max(260, d);
-        if (map.TryGetValue(nameof(AppSettings.ExplorerBookmarksHeight), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerBookmarksHeight = Math.Max(110, d);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerSidebarWidth), out v) && TryGetFiniteDouble(v, out d)) s.ExplorerSidebarWidth = Math.Clamp(d, 260, 1600);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerBookmarksHeight), out v) && TryGetFiniteDouble(v, out d)) s.ExplorerBookmarksHeight = Math.Clamp(d, 110, 1600);
         if (map.TryGetValue(nameof(AppSettings.ExplorerShowFileSize), out v) && bool.TryParse(v, out b)) s.ExplorerShowFileSize = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerShowFoldersInGrid), out v) && bool.TryParse(v, out b)) s.ExplorerShowFoldersInGrid = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerIsDetailView), out v) && bool.TryParse(v, out b)) s.ExplorerIsDetailView = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerDetailScaleIndex), out v) && int.TryParse(v, out i)) s.ExplorerDetailScaleIndex = Math.Clamp(i, 0, 7);
         if (map.TryGetValue(nameof(AppSettings.ExplorerSortDescending), out v) && bool.TryParse(v, out b)) s.ExplorerSortDescending = b;
-        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColImageWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerDetailColImageWidth = Math.Clamp(d, 40, 220);
-        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColNameWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerDetailColNameWidth = Math.Clamp(d, 140, 1200);
-        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColSizeWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerDetailColSizeWidth = Math.Clamp(d, 70, 400);
-        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColDateWidth), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.ExplorerDetailColDateWidth = Math.Clamp(d, 100, 400);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColImageWidth), out v) && TryGetFiniteDouble(v, out d)) s.ExplorerDetailColImageWidth = Math.Clamp(d, 40, 220);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColNameWidth), out v) && TryGetFiniteDouble(v, out d)) s.ExplorerDetailColNameWidth = Math.Clamp(d, 140, 1200);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColSizeWidth), out v) && TryGetFiniteDouble(v, out d)) s.ExplorerDetailColSizeWidth = Math.Clamp(d, 70, 400);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColDateWidth), out v) && TryGetFiniteDouble(v, out d)) s.ExplorerDetailColDateWidth = Math.Clamp(d, 100, 400);
 
         if (map.TryGetValue(nameof(AppSettings.OcrEngine), out v)) s.OcrEngine = string.IsNullOrWhiteSpace(v) ? "windows" : v;
         if (map.TryGetValue(nameof(AppSettings.OcrLanguageTag), out v)) s.OcrLanguageTag = string.IsNullOrWhiteSpace(v) ? "auto" : v;
@@ -167,13 +171,16 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.GuidedViewLowercaseTts), out v) && bool.TryParse(v, out b)) s.GuidedViewLowercaseTts = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewShowTextHighlight), out v) && bool.TryParse(v, out b)) s.GuidedViewShowTextHighlight = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightColor), out v) && !string.IsNullOrWhiteSpace(v)) s.GuidedViewHighlightColor = v;
-        if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightThickness), out v) && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) s.GuidedViewHighlightThickness = Math.Clamp(d, 1.0, 8.0);
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightThickness), out v) && TryGetFiniteDouble(v, out d)) s.GuidedViewHighlightThickness = Math.Clamp(d, 1.0, 8.0);
         if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightFillEnabled), out v) && bool.TryParse(v, out b)) s.GuidedViewHighlightFillEnabled = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightFillColor), out v) && !string.IsNullOrWhiteSpace(v)) s.GuidedViewHighlightFillColor = v;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightFillOpacity), out v) && int.TryParse(v, out i)) s.GuidedViewHighlightFillOpacity = Math.Clamp(i, 0, 90);
 
         return s;
     }
+
+    private static bool TryGetFiniteDouble(string value, out double result)
+        => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out result) && double.IsFinite(result);
 
     public void Set(string key, object? value)
     {
@@ -351,9 +358,19 @@ public sealed class SettingsRepository
             var pK = cmd.Parameters.Add("$k", SqliteType.Text);
             var pV = cmd.Parameters.Add("$v", SqliteType.Text);
 
+            using var deleteCmd = conn.CreateCommand();
+            deleteCmd.Transaction = tx;
+            deleteCmd.CommandText = "DELETE FROM Settings WHERE Key = $k;";
+            var pDelK = deleteCmd.Parameters.Add("$k", SqliteType.Text);
+
             foreach (var (k, v) in entries)
             {
-                if (v is null) continue;
+                if (v is null)
+                {
+                    pDelK.Value = k;
+                    deleteCmd.ExecuteNonQuery();
+                    continue;
+                }
                 pK.Value = k;
                 pV.Value = v is IFormattable fmt
                     ? fmt.ToString(null, CultureInfo.InvariantCulture)

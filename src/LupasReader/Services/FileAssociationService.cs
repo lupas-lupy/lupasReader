@@ -14,7 +14,7 @@ public static class FileAssociationService
     [
         ".cbz", ".cbr", ".cb7", ".cbt",
         ".zip", ".rar", ".7z", ".tar",
-        ".pdf", ".epub", ".fb2", ".md", ".txt"
+        ".pdf", ".epub", ".fb2", ".md", ".markdown", ".txt"
     ];
 
     public static bool IsSupported => OperatingSystem.IsWindows();
@@ -22,20 +22,20 @@ public static class FileAssociationService
     [DllImport("shell32.dll")]
     private static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
-    public static HashSet<string> GetCurrentlyAssociatedExtensions(IEnumerable<string> extensions)
+    public static HashSet<string> GetCurrentlyAssociatedExtensions(IEnumerable<string> extensions, LogService? log = null)
     {
         var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (!OperatingSystem.IsWindows()) return result;
 
         foreach (var ext in extensions)
         {
-            if (IsExtensionAssociatedWindows(ext))
+            if (IsExtensionAssociatedWindows(ext, log))
                 result.Add(ext);
         }
         return result;
     }
 
-    public static bool ApplyAssociations(IEnumerable<string> selectedExtensions, IEnumerable<string> managedExtensions)
+    public static bool ApplyAssociations(IEnumerable<string> selectedExtensions, IEnumerable<string> managedExtensions, LogService? log = null)
     {
         if (!OperatingSystem.IsWindows()) return false;
 
@@ -61,8 +61,10 @@ public static class FileAssociationService
             SHChangeNotify(ShcneAssocChanged, ShcnfIdList, IntPtr.Zero, IntPtr.Zero);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            if (log is not null) log.Warn("FileAssociation", "Failed to apply file associations", ex);
+            else System.Diagnostics.Trace.TraceWarning($"[FileAssociation] Failed to apply file associations: {ex}");
             return false;
         }
     }
@@ -81,7 +83,7 @@ public static class FileAssociationService
     }
 
     [SupportedOSPlatform("windows")]
-    private static bool IsExtensionAssociatedWindows(string ext)
+    private static bool IsExtensionAssociatedWindows(string ext, LogService? log = null)
     {
         try
         {
@@ -95,8 +97,10 @@ public static class FileAssociationService
             using var openWith = key.OpenSubKey("OpenWithProgids");
             return openWith?.GetValue(ProgId) is not null;
         }
-        catch
+        catch (Exception ex)
         {
+            if (log is not null) log.Warn("FileAssociation", $"Failed reading association for '{ext}'", ex);
+            else System.Diagnostics.Trace.TraceWarning($"[FileAssociation] Failed reading association for '{ext}': {ex}");
             return false;
         }
     }

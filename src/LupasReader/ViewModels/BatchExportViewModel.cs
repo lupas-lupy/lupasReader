@@ -15,8 +15,6 @@ public sealed partial class BatchExportItemViewModel : ViewModelBase
     public string RelativeFolder { get; }
 
     [ObservableProperty] private string _statusText = "";
-    [ObservableProperty] private bool _isCompleted;
-    [ObservableProperty] private bool _hasError;
 
     public BatchExportItemViewModel(string sourcePath, string displayName, string relativeFolder, string initialStatus)
     {
@@ -36,7 +34,6 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
     private readonly PdfExportService _pdfExportService;
     private readonly AppSettings _settings;
     private readonly LocalizationService _loc;
-    private readonly EffectPresetRepository _presetRepo;
     private readonly LogService? _logService;
 
     private CancellationTokenSource? _cts;
@@ -91,7 +88,7 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
 
     public string ScaleUnit => ScaleModeIndex == 1 ? "%" : "px";
     public int ScaleMin => ScaleModeIndex == 1 ? 10 : 200;
-    public int ScaleMax => ScaleModeIndex == 1 ? 100 : 4000;
+    public int ScaleMax => ScaleModeIndex == 1 ? 100 : 8000;
     public int ScaleStep => ScaleModeIndex == 1 ? 5 : 100;
 
     public Func<Task<IReadOnlyList<string>>>? RequestPickFilesAsync { get; set; }
@@ -112,10 +109,9 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
         _pdfExportService = pdfExportService ?? new PdfExportService(new ImageProcessingService());
         _settings = settings;
         _loc = loc;
-        _presetRepo = presetRepo;
         _logService = logService;
 
-        Effects = new ComicEffectsViewModel(presetRepo, settings, loc, showReaderBg: false);
+        Effects = new ComicEffectsViewModel(presetRepo, settings, loc, showReaderBg: false, logService: logService);
         Effects.SettingsChanged += (_, _) => UpdateFiltersSummary();
         Effects.CloseRequested += () => IsEffectsOpen = false;
 
@@ -541,8 +537,6 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
                 CurrentProgressPercent = 0;
                 CurrentProgressText = "0 / 0";
                 item.StatusText = _loc["batch.converting"];
-                item.HasError = false;
-                item.IsCompleted = false;
 
                 string? tempPath = null;
                 string? resolvedDestPath = null;
@@ -621,14 +615,12 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
                     if (!outcome)
                     {
                         item.StatusText = _loc["batch.skipped"];
-                        item.IsCompleted = true;
                         skipCount++;
                         AppendProgressLog($"[{_loc["batch.skipped"]}] {logPath}");
                         continue;
                     }
 
                     item.StatusText = _loc["batch.done"];
-                    item.IsCompleted = true;
                     okCount++;
                     AppendProgressLog($"[{_loc["batch.done"]}] {logPath}");
                 }
@@ -646,7 +638,6 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
                         await Task.Run(() => TryDeleteQuiet(tempPath));
                     _logService?.Error("BatchExport", $"Error converting '{item.SourcePath}'", ex);
                     item.StatusText = $"{_loc["batch.error"]}: {ex.Message}";
-                    item.HasError = true;
                     errCount++;
                     AppendProgressLog($"[{_loc["batch.error"]}] {resolvedDestPath ?? item.SourcePath}: {ex.Message}");
                 }
@@ -702,7 +693,7 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
         {
             1 => 75,
             2 => 1600,
-            3 => 2000,
+            3 => 2160,
             _ => ScaleValue
         };
     }

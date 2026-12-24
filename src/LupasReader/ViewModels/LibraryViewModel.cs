@@ -201,12 +201,10 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
         }
     }
 
+    internal static readonly SemaphoreSlim LibraryCoverDecodeGate = new(5, 5);
+
     private readonly Action<long> _openAction;
-    private readonly Action<long> _renameAction;
-    private readonly Action<long> _deleteAction;
     private readonly Action<long> _pickCoverFileAction;
-    private readonly Action<long> _pickCoverItemAction;
-    private readonly Action<long> _resetCoverAction;
     private readonly LogService _log;
 
     public LibraryCollectionCardViewModel(
@@ -217,11 +215,7 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
         LocalizationService loc,
         LogService log,
         Action<long> openAction,
-        Action<long> renameAction,
-        Action<long> deleteAction,
-        Action<long> pickCoverFileAction,
-        Action<long> pickCoverItemAction,
-        Action<long> resetCoverAction)
+        Action<long> pickCoverFileAction)
     {
         Id = collection.Id;
         Name = collection.Name;
@@ -248,11 +242,7 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
         HasCustomCover = collection.CustomCoverBytes is { Length: > 0 };
 
         _openAction = openAction;
-        _renameAction = renameAction;
-        _deleteAction = deleteAction;
         _pickCoverFileAction = pickCoverFileAction;
-        _pickCoverItemAction = pickCoverItemAction;
-        _resetCoverAction = resetCoverAction;
 
         _previewCovers.CollectionChanged += (_, _) =>
         {
@@ -304,8 +294,11 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
 
     private async Task DecodeCustomCoverAsync(byte[] bytes)
     {
+        if (_detached) return;
+        await LibraryCoverDecodeGate.WaitAsync();
         try
         {
+            if (_detached) return;
             var bmp = await Task.Run(() =>
             {
                 if (_detached) return null;
@@ -313,6 +306,7 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
                 return Bitmap.DecodeToWidth(ms, 600);
             });
             if (bmp is null) return;
+            if (_detached) { bmp.Dispose(); return; }
             Dispatcher.UIThread.Post(() =>
             {
                 if (_detached) { bmp.Dispose(); return; }
@@ -323,13 +317,20 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
         {
             _log.Warn("LibraryCover", $"No se pudo decodificar la portada de la colección '{Name}'", ex);
         }
+        finally
+        {
+            LibraryCoverDecodeGate.Release();
+        }
     }
 
     private async Task LoadAutoPreviewCoversAsync(Func<IReadOnlyList<byte[]>> fetcher)
     {
+        if (_detached) return;
         IReadOnlyList<byte[]> coverList;
+        await LibraryCoverDecodeGate.WaitAsync();
         try
         {
+            if (_detached) return;
             coverList = await Task.Run(() => _detached ? [] : fetcher());
         }
         catch (Exception ex)
@@ -337,13 +338,19 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
             _log.Warn("LibraryCover", $"No se pudieron cargar las portadas de la colección '{Name}'", ex);
             return;
         }
+        finally
+        {
+            LibraryCoverDecodeGate.Release();
+        }
 
         foreach (var bytes in coverList.Take(4))
         {
             if (_detached) break;
             if (bytes is not { Length: > 0 }) continue;
+            await LibraryCoverDecodeGate.WaitAsync();
             try
             {
+                if (_detached) break;
                 var bmp = await Task.Run(() =>
                 {
                     if (_detached) return null;
@@ -351,6 +358,7 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
                     return Bitmap.DecodeToWidth(ms, 260);
                 });
                 if (bmp is null) continue;
+                if (_detached) { bmp.Dispose(); break; }
                 Dispatcher.UIThread.Post(() =>
                 {
                     if (_detached) { bmp.Dispose(); return; }
@@ -361,15 +369,15 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
             {
                 _log.Warn("LibraryCover", $"No se pudo decodificar una portada del collage de '{Name}'", ex);
             }
+            finally
+            {
+                LibraryCoverDecodeGate.Release();
+            }
         }
     }
 
     [RelayCommand] private void Open() => _openAction(Id);
-    [RelayCommand] private void Rename() => _renameAction(Id);
-    [RelayCommand] private void Delete() => _deleteAction(Id);
     [RelayCommand] private void PickCoverFromFile() => _pickCoverFileAction(Id);
-    [RelayCommand] private void PickCoverFromItem() => _pickCoverItemAction(Id);
-    [RelayCommand] private void ResetCoverToAuto() => _resetCoverAction(Id);
 }
 
 public sealed partial class LibraryCardViewModel : ViewModelBase
@@ -380,11 +388,9 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
     public bool HasSubtitle => !string.IsNullOrEmpty(Subtitle);
     public string CardToolTip { get; }
     public int ProgressPercent { get; }
-    public double ProgressFraction => ProgressPercent / 100.0;
     public string ProgressLabel { get; }
     [ObservableProperty] private bool _isFavorite;
     public LibraryReadingState ReadingState { get; }
-    public bool IsRead => ReadingState == LibraryReadingState.Read;
     public long? CollectionId { get; }
     public IReadOnlyList<string> Tags { get; }
     public bool HasTags => Tags.Count > 0;
@@ -436,8 +442,6 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
     private readonly Action<string> _toggleFavoriteAction;
     private readonly Action<string> _openInExplorerAction;
     private readonly Action<ComicMetadata> _showMetadataAction;
-    private readonly Action<string> _copyPathAction;
-    private readonly Action<string> _batchExportAction;
     private readonly Action<string> _removeAction;
     private readonly LogService _log;
 
@@ -451,8 +455,6 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
         Action<string> toggleFavoriteAction,
         Action<string> openInExplorerAction,
         Action<ComicMetadata> showMetadataAction,
-        Action<string> copyPathAction,
-        Action<string> batchExportAction,
         Action<string> removeAction)
     {
         FilePath = entry.FilePath;
@@ -503,8 +505,6 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
         _toggleFavoriteAction = toggleFavoriteAction;
         _openInExplorerAction = openInExplorerAction;
         _showMetadataAction = showMetadataAction;
-        _copyPathAction = copyPathAction;
-        _batchExportAction = batchExportAction;
         _removeAction = removeAction;
         _log = log;
     }
@@ -530,16 +530,21 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
 
     private async Task LoadCoverAsync(Func<byte[]?> coverFetcher)
     {
+        if (_detached) return;
+        await LibraryCollectionCardViewModel.LibraryCoverDecodeGate.WaitAsync();
         try
         {
+            if (_detached) return;
             var bmp = await Task.Run(() =>
             {
+                if (_detached) return null;
                 var bytes = coverFetcher();
-                if (bytes is not { Length: > 0 }) return null;
+                if (_detached || bytes is not { Length: > 0 }) return null;
                 using var ms = new MemoryStream(bytes);
                 return Bitmap.DecodeToWidth(ms, 600);
             });
             if (bmp is null) return;
+            if (_detached) { bmp.Dispose(); return; }
             Dispatcher.UIThread.Post(() =>
             {
                 if (_detached) { bmp.Dispose(); return; }
@@ -550,14 +555,16 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
         {
             _log.Warn("LibraryCover", $"No se pudo cargar la portada de '{FilePath}'", ex);
         }
+        finally
+        {
+            LibraryCollectionCardViewModel.LibraryCoverDecodeGate.Release();
+        }
     }
 
     [RelayCommand] private void Open() => _openAction(FilePath);
     [RelayCommand] private void ToggleFavorite() => _toggleFavoriteAction(FilePath);
     [RelayCommand] private void ShowMetadata() { if (Metadata is not null) _showMetadataAction(Metadata); }
     [RelayCommand] private void OpenInExplorer() => _openInExplorerAction(FilePath);
-    [RelayCommand] private void CopyPath() => _copyPathAction(FilePath);
-    [RelayCommand] private void SendToBatchExport() => _batchExportAction(FilePath);
     [RelayCommand] private void ShowInFolder() => PlatformService.ShowInFolder(FilePath);
     [RelayCommand] private void Remove() => _removeAction(FilePath);
 }
@@ -651,7 +658,6 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     public double CoverHeight => Math.Round(238.0 * CardScale);
     public double CardTitleFontSize => Math.Round(13.0 * Math.Clamp(CardScale, 0.9, 1.25), 1);
 
-    public ObservableCollection<LibraryCardViewModel> Cards { get; } = [];
     public ObservableCollection<ViewModelBase> DisplayItems { get; } = [];
     public ObservableCollection<List<ViewModelBase>> DisplayRows { get; } = [];
 
@@ -707,7 +713,6 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     {
         _loc.PropertyChanged -= _onLocChanged;
         var items = DisplayItems.ToList();
-        Cards.Clear();
         DisplayItems.Clear();
         DisplayRows.Clear();
         foreach (var vm in items)
@@ -946,7 +951,6 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
             else if (vm is LibraryCollectionCardViewModel) ((LibraryCollectionCardViewModel)vm).MarkDetached();
         }
 
-        Cards.Clear();
         DisplayItems.Clear();
         DisplayRows.Clear();
 
@@ -1039,11 +1043,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
                     _loc,
                     _log,
                     EnterCollection,
-                    BeginRenameCollection,
-                    RequestDeleteCollection,
-                    id => PickCollectionCoverFileRequested?.Invoke(id),
-                    BeginPickCoverFromItem,
-                    ResetCollectionCover));
+                    id => PickCollectionCoverFileRequested?.Invoke(id)));
             }
         }
 
@@ -1109,10 +1109,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
                 ToggleSingleFavorite,
                 fp => OpenInExplorerRequested?.Invoke(fp),
                 ShowMetadataModal,
-                fp => CopyPathRequested?.Invoke(fp),
-                fp => SendToBatchExportRequested?.Invoke([fp]),
                 RemoveEntry);
-            Cards.Add(card);
             DisplayItems.Add(card);
         }
 
@@ -1640,6 +1637,9 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
                     : _loc.Translate("toast.itemsMovedToCollection", ("count", totalMoved), ("target", targetName)));
             }
 
+            if (failedCols > 0)
+                ToastRequested?.Invoke(_loc.Translate("toast.movePartialFailed", ("count", failedCols)));
+
             Refresh();
         }
         else if (failedCols > 0)
@@ -1747,7 +1747,11 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
 
         if (_editingCollectionId.HasValue)
         {
-            _libraryRepo.RenameCollection(_editingCollectionId.Value, name);
+            if (!_libraryRepo.RenameCollection(_editingCollectionId.Value, name))
+            {
+                ToastRequested?.Invoke(_loc["toast.collectionRenameFailed"]);
+                return;
+            }
             ToastRequested?.Invoke(_loc["toast.collectionRenamed"]);
         }
         else
@@ -2093,17 +2097,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     }
 
     private bool IsInsideSubtree(long rootId)
-    {
-        long? current = CurrentCollectionId;
-        if (!current.HasValue) return false;
-        var byId = _allCollections.ToDictionary(c => c.Id);
-        while (current.HasValue && byId.TryGetValue(current.Value, out var col))
-        {
-            if (col.Id == rootId) return true;
-            current = col.ParentCollectionId;
-        }
-        return false;
-    }
+        => CurrentCollectionId.HasValue && GetDescendantCollectionIds(rootId).Contains(CurrentCollectionId.Value);
 
     public void SetCollectionCoverFromBytes(long collectionId, byte[]? coverBytes)
     {
@@ -2163,6 +2157,11 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
 
         if (CoverPickerItems.Count > 0)
             IsCoverPickerOpen = true;
+        else
+        {
+            _pickingCoverCollectionId = null;
+            ToastRequested?.Invoke(_loc["toast.noCoversInCollection"]);
+        }
     }
 
     [RelayCommand]

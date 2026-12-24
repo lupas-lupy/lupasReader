@@ -37,7 +37,7 @@
             <Button Classes="tb-win-btn" Command="{Binding MinimizeWindowCommand}"
                     ToolTip.Tip="{Binding Loc[win.minimize]}" Content="−" />
             <Button Classes="tb-win-btn" Command="{Binding MaximizeRestoreWindowCommand}"
-                    ToolTip.Tip="{Binding Loc[win.maximize]}" Content="☐" />
+                    ToolTip.Tip="{Binding MaximizeRestoreToolTip}" Content="{Binding MaximizeRestoreGlyph}" />
             <Button Classes="tb-win-btn tb-win-close" Command="{Binding CloseWindowCommand}"
                     ToolTip.Tip="{Binding Loc[common.close]}" Content="✕" />
           </StackPanel>

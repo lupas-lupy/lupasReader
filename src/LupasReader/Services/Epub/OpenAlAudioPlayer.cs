@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Silk.NET.OpenAL;
@@ -12,7 +13,13 @@ namespace LupasReader.Services.Epub;
 internal sealed unsafe class OpenAlAudioPlayer : IDisposable
 {
     private readonly object _sync = new();
+    private readonly LogService? _log;
     private ALContext? _alc;
+
+    public OpenAlAudioPlayer(LogService? log = null)
+    {
+        _log = log;
+    }
     private AL? _al;
     private Device* _device;
     private Context* _context;
@@ -30,7 +37,7 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
     private const int AlcDeviceSpecifier = 0x1005;
     private const string OpenAlSoftPrefix = "OpenAL Soft on ";
 
-    public static IReadOnlyList<TtsAudioOutputChoice> GetOutputDevices()
+    public static IReadOnlyList<TtsAudioOutputChoice> GetOutputDevices(LogService? log = null)
     {
         var list = new List<TtsAudioOutputChoice>();
         try
@@ -58,9 +65,11 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
                     list.Add(new TtsAudioOutputChoice(name, name));
             }
         }
-        catch
+        catch (Exception ex)
         {
             // Ignore if audio subsystem cannot be queried.
+            if (log is not null) log.Warn("OpenAL", "No se pudieron listar los dispositivos de salida", ex);
+            else Trace.TraceWarning($"[OpenAL] No se pudieron listar dispositivos: {ex.Message}");
         }
         return list;
     }
@@ -192,8 +201,9 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
                 _openedDeviceName = target;
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
+                LogWarn("No se pudo abrir dispositivo OpenAL", ex);
                 CloseDeviceLocked();
                 return false;
             }
@@ -293,7 +303,8 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
             _paused = true;
             if (_al is not null && _source != 0)
             {
-                try { _al.SourcePause(_source); } catch { }
+                try { _al.SourcePause(_source); }
+                catch (Exception ex) { LogWarn("Error pausando fuente OpenAL", ex); }
             }
         }
     }
@@ -312,7 +323,7 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
                     if (queued > 0)
                         _al.SourcePlay(_source);
                 }
-                catch { }
+                catch (Exception ex) { LogWarn("Error reanudando fuente OpenAL", ex); }
             }
         }
     }
@@ -330,7 +341,7 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
                     _al.GetSourceProperty(_source, GetSourceInteger.BuffersQueued, out int queued);
                     UnqueueAndDeleteBuffersLocked(queued);
                 }
-                catch { }
+                catch (Exception ex) { LogWarn("Error deteniendo fuente OpenAL", ex); }
             }
             _queuedInfo.Clear();
         }
@@ -450,6 +461,12 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
         _al = null;
         _alc = null;
         _openedDeviceName = null;
+    }
+
+    private void LogWarn(string message, Exception? ex = null)
+    {
+        if (_log is not null) _log.Warn("OpenAL", message, ex);
+        else Trace.TraceWarning(ex is null ? $"[OpenAL] {message}" : $"[OpenAL] {message}: {ex.Message}");
     }
 
     ~OpenAlAudioPlayer() => Dispose(disposing: false);

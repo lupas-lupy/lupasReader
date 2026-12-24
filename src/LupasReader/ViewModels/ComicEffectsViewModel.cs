@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -13,6 +14,7 @@ public sealed partial class ComicEffectsViewModel : ViewModelBase
     private readonly EffectPresetRepository? _presetRepo;
     private readonly AppSettings _settings;
     private readonly LocalizationService _loc;
+    private readonly LogService? _log;
     private bool _suppressSync;
     private bool _suppressPresetApply;
 
@@ -77,11 +79,13 @@ public sealed partial class ComicEffectsViewModel : ViewModelBase
         EffectPresetRepository? presetRepo,
         AppSettings settings,
         LocalizationService loc,
-        bool showReaderBg = true)
+        bool showReaderBg = true,
+        LogService? logService = null)
     {
         _presetRepo = presetRepo;
         _settings = settings;
         _loc = loc;
+        _log = logService;
         ShowReaderBg = showReaderBg;
         RefreshPresets();
     }
@@ -94,8 +98,15 @@ public sealed partial class ComicEffectsViewModel : ViewModelBase
             Presets.Clear();
             if (_presetRepo is not null)
             {
-                foreach (var p in _presetRepo.GetAll())
-                    Presets.Add(p);
+                try
+                {
+                    foreach (var p in _presetRepo.GetAll())
+                        Presets.Add(p);
+                }
+                catch (Exception ex)
+                {
+                    LogWarn("No se pudieron cargar los presets de efectos", ex);
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(selectName))
@@ -193,9 +204,16 @@ public sealed partial class ComicEffectsViewModel : ViewModelBase
     private void ConfirmSavePreset()
     {
         if (_presetRepo is null || string.IsNullOrWhiteSpace(PresetNameInput)) return;
-        var saved = _presetRepo.Save(PresetNameInput, ToSettings());
-        IsSavePresetOpen = false;
-        RefreshPresets(saved.Name);
+        try
+        {
+            var saved = _presetRepo.Save(PresetNameInput, ToSettings());
+            IsSavePresetOpen = false;
+            RefreshPresets(saved.Name);
+        }
+        catch (Exception ex)
+        {
+            LogWarn($"No se pudo guardar el preset '{PresetNameInput}'", ex);
+        }
     }
 
     [RelayCommand]
@@ -208,8 +226,21 @@ public sealed partial class ComicEffectsViewModel : ViewModelBase
     private void DeleteSelectedPreset()
     {
         if (_presetRepo is null || !HasSelectedPreset) return;
-        _presetRepo.Delete(Presets[SelectedPresetIndex].Id);
-        RefreshPresets();
+        try
+        {
+            _presetRepo.Delete(Presets[SelectedPresetIndex].Id);
+            RefreshPresets();
+        }
+        catch (Exception ex)
+        {
+            LogWarn("No se pudo eliminar el preset seleccionado", ex);
+        }
+    }
+
+    private void LogWarn(string message, Exception? ex = null)
+    {
+        if (_log is not null) _log.Warn("ComicEffects", message, ex);
+        else Trace.TraceWarning(ex is null ? $"[ComicEffects] {message}" : $"[ComicEffects] {message}: {ex.Message}");
     }
 
     [RelayCommand]

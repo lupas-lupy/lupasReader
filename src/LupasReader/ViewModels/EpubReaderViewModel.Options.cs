@@ -179,12 +179,6 @@ public sealed partial class EpubReaderViewModel
     }
 
     [RelayCommand]
-    public void DecreaseColumnWidth() => MaxReadingWidth = Math.Max(480, EffectiveColumnWidth - 40);
-
-    [RelayCommand]
-    public void IncreaseColumnWidth() => MaxReadingWidth = Math.Min(MaxAvailableColumnWidth, EffectiveColumnWidth + 40);
-
-    [RelayCommand]
     public void IncreaseFont() => FontSize = Math.Min(36, FontSize + 1);
 
     [RelayCommand]
@@ -419,8 +413,6 @@ public sealed partial class EpubReaderViewModel
         {
             ReadingModeIndex = defaults.ReadingMode == EpubReadingMode.Paginated ? 1 : 0;
             ReadingMode = defaults.ReadingMode;
-            OnPropertyChanged(nameof(IsScrollMode));
-            OnPropertyChanged(nameof(IsPaginatedMode));
             ThemeIndex = (int)defaults.Theme;
             FontChoiceIndex = EpubFontService.FindFontIndex(defaults.FontKey, AvailableFonts, defaults.FontFamily);
             JustifyText = defaults.Justify;

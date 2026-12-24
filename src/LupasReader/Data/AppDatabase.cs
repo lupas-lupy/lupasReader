@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 
 namespace LupasReader.Data;
@@ -35,7 +36,6 @@ public sealed class AppDatabase
         else
         {
             DatabasePath = GetDefaultDatabasePath();
-            Directory.CreateDirectory(Path.GetDirectoryName(DatabasePath)!);
         }
 
         var dir = Path.GetDirectoryName(DatabasePath);
@@ -71,7 +71,10 @@ public sealed class AppDatabase
                 if (File.Exists(path))
                     File.Delete(path);
             }
-            catch { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Trace.TraceWarning($"[AppDatabase] No se pudo eliminar '{path}': {ex.Message}");
+            }
         }
     }
 
@@ -95,7 +98,10 @@ public sealed class AppDatabase
                 if (File.Exists(path))
                     totalBytes += new FileInfo(path).Length;
             }
-            catch { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Trace.TraceWarning($"[AppDatabase] No se pudo leer el tamaño de '{path}': {ex.Message}");
+            }
         }
         return totalBytes / (1024.0 * 1024.0);
     }

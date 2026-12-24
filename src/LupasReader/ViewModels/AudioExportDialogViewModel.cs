@@ -114,7 +114,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         IsWholeBook = isWholeBook;
         _currentChapterIndex = Math.Clamp(currentChapterIndex, 0, Math.Max(0, book.Chapters.Count - 1));
         _voiceId = voiceId;
-        _voiceDisplayName = string.IsNullOrWhiteSpace(voiceDisplayName) ? "Default" : voiceDisplayName;
+        _voiceDisplayName = string.IsNullOrWhiteSpace(voiceDisplayName) ? loc["epub.audioDefaultVoice"] : voiceDisplayName;
         _rate = rate;
         _volume = volume;
         _pitch = pitch;
@@ -126,7 +126,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         for (int i = 0; i < book.Chapters.Count; i++)
         {
             string t = string.IsNullOrWhiteSpace(book.Chapters[i].Title)
-                ? $"Chapter {i + 1}"
+                ? string.Format(_loc["epub.audioChapterFallback"], i + 1)
                 : book.Chapters[i].Title;
             Chapters.Add(new AudioChapterOption(i, $"{i + 1}. {t}"));
         }
@@ -163,7 +163,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         int paragraphPauseMs)
     {
         _voiceId = voiceId;
-        _voiceDisplayName = string.IsNullOrWhiteSpace(voiceDisplayName) ? "Default" : voiceDisplayName;
+        _voiceDisplayName = string.IsNullOrWhiteSpace(voiceDisplayName) ? _loc["epub.audioDefaultVoice"] : voiceDisplayName;
         _rate = rate;
         _volume = volume;
         _pitch = pitch;
@@ -302,7 +302,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         {
             string chTitle = _currentChapterIndex >= 0 && _currentChapterIndex < _book.Chapters.Count
                 ? _book.Chapters[_currentChapterIndex].Title
-                : $"Chapter {_currentChapterIndex + 1}";
+                : string.Format(_loc["epub.audioChapterFallback"], _currentChapterIndex + 1);
             string safeCh = AudioExportService.SanitizeFileName(chTitle);
             return Path.Combine(baseDir, $"{safeBook} - {safeCh}{ext}");
         }
@@ -310,7 +310,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         if (MergeIntoSingleFile || IsM4bSelected)
             return Path.Combine(baseDir, $"{safeBook}{ext}");
 
-        return Path.Combine(baseDir, $"{safeBook} (Audio)");
+        return Path.Combine(baseDir, $"{safeBook} ({_loc["epub.audioFolderSuffix"]})");
     }
 
     private void UpdateOutputExtension()

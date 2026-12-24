@@ -63,18 +63,6 @@ public sealed class ThumbnailCacheRepository
         return cmd.ExecuteScalar() as string ?? fromLibrary;
     }
 
-    public void DeleteForComic(string filePath)
-    {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"DELETE FROM ThumbnailCache {AppDatabase.PathWhereClause};";
-            cmd.Parameters.AddWithValue("$fp", filePath);
-            cmd.ExecuteNonQuery();
-        }
-    }
-
     public int PurgeOrphansNotInLibrary(bool vacuum = false)
     {
         lock (_db.SyncRoot)

@@ -80,7 +80,7 @@ public static partial class TextBookParser
             for (int offset = 0; offset < rawParagraphs.Count; offset += ChunkParagraphLimit)
             {
                 int chIdx = chapters.Count;
-                string title = rawParagraphs.Count > ChunkParagraphLimit ? $"{fallbackTitle} ({chIdx + 1})" : fallbackTitle;
+                string title = $"{fallbackTitle} ({chIdx + 1})";
                 var blocks = BuildBlocks(rawParagraphs.Skip(offset).Take(ChunkParagraphLimit));
                 chapters.Add(new EpubChapterInfo(chIdx, $"txt-ch-{chIdx}", $"txt://chapter/{chIdx}", title));
                 toc.Add(new EpubTocItem(title, $"txt://chapter/{chIdx}", chIdx));

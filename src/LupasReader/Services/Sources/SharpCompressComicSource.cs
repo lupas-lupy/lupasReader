@@ -68,7 +68,10 @@ public abstract class SharpCompressComicSource : IComicSource
                         _comicInfoRelPath = ComicSourceHelpers.NormalizeRelativePath(xmlEntry.Key!);
                         _metadata = ComicInfoParser.Parse(_comicInfoBytes);
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        Trace.TraceWarning($"[SharpCompressComicSource] Error leyendo ComicInfo.xml en '{filePath}': {ex.Message}");
+                    }
                 }
             }
 
@@ -203,7 +206,10 @@ public abstract class SharpCompressComicSource : IComicSource
                         _metadata = ComicInfoParser.Parse(xmlBytes);
                     }
                     catch (OperationCanceledException) { throw; }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        Trace.TraceWarning($"[SharpCompressComicSource] Error leyendo ComicInfo.xml sólido en '{FilePath}': {ex.Message}");
+                    }
                     continue;
                 }
 
@@ -461,7 +467,10 @@ public abstract class SharpCompressComicSource : IComicSource
             _archive?.Dispose();
             _archive = null;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning($"[SharpCompressComicSource] Error al cerrar '{FilePath}': {ex.Message}");
+        }
         finally
         {
             try { _ioLock.Release(); } catch (ObjectDisposedException) { }

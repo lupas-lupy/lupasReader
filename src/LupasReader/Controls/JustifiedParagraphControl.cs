@@ -2,11 +2,13 @@ using System.Collections.Concurrent;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using Avalonia.Media.TextFormatting;
 using Avalonia.Utilities;
+using Avalonia.VisualTree;
 using LupasReader.Services.Epub;
 
 namespace LupasReader.Controls;
@@ -101,10 +103,16 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
     private readonly List<(int Start, int End, IBrush Brush)> _inlineBgSpans = [];
     private readonly List<(int Start, int End, string Href, bool IsFootnoteRef)> _linkSpans = [];
     private readonly List<(int Start, int End)> _superscriptSpans = [];
+    private readonly List<(int Start, int End)> _smallCapsSpans = [];
     private readonly List<ComposedLine> _composedLines = [];
     private TextLayout? _hyphenMeasureLayout;
 
+    private enum SelectionGranularity { Char, Word, Paragraph }
+
     private int _selAnchor = -1;
+    private int _selAnchorWordStart;
+    private int _selAnchorWordEnd;
+    private SelectionGranularity _selGranularity = SelectionGranularity.Char;
     private int _selStart;
     private int _selEnd;
     private bool _isSelecting;
@@ -602,6 +610,7 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         _inlineBgSpans.Clear();
         _linkSpans.Clear();
         _superscriptSpans.Clear();
+        _smallCapsSpans.Clear();
 
         if (!string.IsNullOrEmpty(_prefix))
             sb.Append(_prefix);
@@ -614,14 +623,11 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         {
             int start = sb.Length;
             string text = span.Text;
-            if (span.SmallCaps)
-            {
-                var upper = text.ToUpperInvariant();
-                if (upper.Length == text.Length)
-                    text = upper;
-            }
             sb.Append(text);
             int end = start + text.Length;
+
+            if (span.SmallCaps)
+                _smallCapsSpans.Add((start, end));
 
             bool hasLink = !string.IsNullOrEmpty(span.LinkHref);
             if (hasLink)
@@ -706,8 +712,9 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
     private TextLayout CreateWordLayout(string text, int startChar, int length, Typeface defaultTypeface)
     {
         var sliceOverrides = ExtractSliceOverrides(startChar, length);
+        string displayText = ApplySmallCapsTransform(text, startChar, length);
         return new TextLayout(
-            text,
+            displayText,
             defaultTypeface,
             _fontSize,
             _foreground,
@@ -715,6 +722,28 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
             TextWrapping.NoWrap,
             lineHeight: _lineHeight,
             textStyleOverrides: sliceOverrides);
+    }
+
+    private string ApplySmallCapsTransform(string text, int startChar, int length)
+    {
+        if (_smallCapsSpans.Count == 0 || length == 0) return text;
+        int endChar = startChar + length;
+        char[]? buffer = null;
+        foreach (var sc in _smallCapsSpans)
+        {
+            int s = Math.Max(startChar, sc.Start);
+            int e = Math.Min(endChar, sc.End);
+            if (e <= s) continue;
+            buffer ??= text.ToCharArray();
+            for (int i = s; i < e; i++)
+            {
+                int local = i - startChar;
+                char up = char.ToUpperInvariant(buffer[local]);
+                if (up != buffer[local])
+                    buffer[local] = up;
+            }
+        }
+        return buffer is null ? text : new string(buffer);
     }
 
     private double MeasureTextWidth(string text, Typeface defaultTypeface, int startChar, int length)
@@ -809,6 +838,49 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         return false;
     }
 
+    private (int Start, int End) GetWordBoundsAt(int charIndex)
+    {
+        if (_fullText.Length == 0) return (0, 0);
+        int idx = Math.Clamp(charIndex, 0, _fullText.Length - 1);
+        static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+        if (IsWordChar(_fullText[idx]))
+        {
+            int s = idx;
+            while (s > 0 && IsWordChar(_fullText[s - 1])) s--;
+            int e = idx + 1;
+            while (e < _fullText.Length && IsWordChar(_fullText[e])) e++;
+            return (s, e);
+        }
+        if (char.IsWhiteSpace(_fullText[idx]))
+        {
+            int s = idx;
+            while (s > 0 && char.IsWhiteSpace(_fullText[s - 1])) s--;
+            int e = idx + 1;
+            while (e < _fullText.Length && char.IsWhiteSpace(_fullText[e])) e++;
+            return (s, e);
+        }
+        return (idx, idx + 1);
+    }
+
+    private void ApplyGranularSelection(int current)
+    {
+        switch (_selGranularity)
+        {
+            case SelectionGranularity.Word:
+            {
+                var (wStart, wEnd) = GetWordBoundsAt(current);
+                SetSelection(Math.Min(_selAnchorWordStart, wStart), Math.Max(_selAnchorWordEnd, wEnd));
+                break;
+            }
+            case SelectionGranularity.Paragraph:
+                SetSelection(0, _fullText.Length);
+                break;
+            default:
+                SetSelection(_selAnchor, current);
+                break;
+        }
+    }
+
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
@@ -818,7 +890,26 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         Focus();
         _pressPoint = e.GetPosition(this);
         _selAnchor = HitTestCharIndex(_pressPoint);
-        SetSelection(_selAnchor, _selAnchor);
+
+        if (e.ClickCount >= 3)
+        {
+            _selGranularity = SelectionGranularity.Paragraph;
+            SetSelection(0, _fullText.Length);
+            e.Handled = true;
+        }
+        else if (e.ClickCount == 2)
+        {
+            _selGranularity = SelectionGranularity.Word;
+            (_selAnchorWordStart, _selAnchorWordEnd) = GetWordBoundsAt(_selAnchor);
+            SetSelection(_selAnchorWordStart, _selAnchorWordEnd);
+            e.Handled = true;
+        }
+        else
+        {
+            _selGranularity = SelectionGranularity.Char;
+            SetSelection(_selAnchor, _selAnchor);
+        }
+
         _isSelecting = true;
         e.Pointer.Capture(this);
     }
@@ -868,7 +959,7 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         }
 
         int current = HitTestCharIndex(pos);
-        SetSelection(_selAnchor, current);
+        ApplyGranularSelection(current);
     }
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
@@ -878,12 +969,14 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         {
             var pos = e.GetPosition(this);
             int current = HitTestCharIndex(pos);
-            SetSelection(_selAnchor, current);
+            ApplyGranularSelection(current);
             _isSelecting = false;
+            bool wasMultiClick = _selGranularity != SelectionGranularity.Char;
+            _selGranularity = SelectionGranularity.Char;
             if (ReferenceEquals(e.Pointer.Captured, this))
                 e.Pointer.Capture(null);
 
-            if (!HasSelection && _linkSpans.Count > 0)
+            if (!wasMultiClick && !HasSelection && _linkSpans.Count > 0)
             {
                 double dx = pos.X - _pressPoint.X;
                 double dy = pos.Y - _pressPoint.Y;
@@ -898,6 +991,8 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
                     }
                 }
             }
+            if (wasMultiClick)
+                e.Handled = true;
             SelectionCompleted?.Invoke();
         }
     }
@@ -931,12 +1026,13 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         bool isDarkPage = _pageBgColor.HasValue && EpubContrastHelper.RelativeLuminance(_pageBgColor.Value) < 0.35;
         if (_ttsActive && _composedLines.Count > 0)
         {
-            // Line band (animated between lines) + accent marker in the left gutter.
+            // Line band (animated between lines) + accent marker in the left gutter, clamped to visible clipping bounds.
             var band = CurrentAnimatedBand(w);
             if (band is { } b)
             {
-                context.DrawRectangle(isDarkPage ? TtsLineBrushDark : TtsLineBrushLight, null, b, 5, 5);
-                var marker = new Rect(b.X - 7, b.Y + b.Height * 0.15, 3.5, b.Height * 0.7);
+                double gutter = GetAvailableLeftGutter();
+                var (clampedBand, marker) = ComputeTtsLineVisuals(b, w, gutter);
+                context.DrawRectangle(isDarkPage ? TtsLineBrushDark : TtsLineBrushLight, null, clampedBand, 5, 5);
                 context.DrawRectangle(isDarkPage ? TtsMarkerBrushDark : TtsMarkerBrushLight, null, marker, 1.75, 1.75);
 
                 if (_ttsBandFrom is not null &&
@@ -995,6 +1091,51 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
                 DrawCharRangeHighlight(context, line, 0, _ttsWordStart, fade);
             }
         }
+    }
+
+    internal static (Rect Band, Rect Marker) ComputeTtsLineVisuals(Rect lineBounds, double width, double availableLeftGutter)
+    {
+        double gutter = Math.Max(0, availableLeftGutter);
+        double leftLimit = -gutter;
+        double bandLeft;
+        double markerLeft;
+        if (gutter >= 13.0)
+        {
+            bandLeft = -6.0;
+            markerLeft = -13.0;
+        }
+        else if (gutter >= 4.0)
+        {
+            bandLeft = Math.Clamp(leftLimit + 4.5, -6.0, 0.0);
+            markerLeft = Math.Max(leftLimit, bandLeft - 7.0);
+        }
+        else
+        {
+            bandLeft = 0.0;
+            markerLeft = 0.0;
+        }
+
+        double rightEdge = Math.Max(bandLeft, width + (gutter >= 4.0 ? 4.0 : 0.0));
+        var band = new Rect(bandLeft, lineBounds.Y, rightEdge - bandLeft, lineBounds.Height);
+        var marker = new Rect(markerLeft, lineBounds.Y + lineBounds.Height * 0.15, 3.5, lineBounds.Height * 0.7);
+        return (band, marker);
+    }
+
+    private double GetAvailableLeftGutter()
+    {
+        Visual? current = this.GetVisualParent();
+        while (current is not null)
+        {
+            if (current is ScrollContentPresenter || current.ClipToBounds)
+            {
+                var pt = this.TranslatePoint(new Point(0, 0), current);
+                if (pt.HasValue)
+                    return Math.Max(0, pt.Value.X);
+                break;
+            }
+            current = current.GetVisualParent();
+        }
+        return 16.0;
     }
 
     private static readonly IBrush TtsLineBrushLight = new ImmutableSolidColorBrush(Color.FromArgb(46, 109, 79, 230));

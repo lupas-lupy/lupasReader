@@ -65,6 +65,8 @@ internal sealed class SentencePieceUnigramTokenizer
             return Array.Empty<string>();
 
         int n = normalized.Length;
+        ReadOnlySpan<char> span = normalized.AsSpan();
+        var lookup = _scores.GetAlternateLookup<ReadOnlySpan<char>>();
         var bestScore = new float[n + 1];
         var bestLen = new int[n + 1];
         Array.Fill(bestScore, float.NegativeInfinity);
@@ -80,8 +82,10 @@ internal sealed class SentencePieceUnigramTokenizer
 
             for (int len = 1; len <= limit; len++)
             {
-                string sub = normalized.Substring(i, len);
-                if (_scores.TryGetValue(sub, out float score))
+                if (i + len < n && char.IsLowSurrogate(span[i + len]) && char.IsHighSurrogate(span[i + len - 1]))
+                    continue;
+
+                if (lookup.TryGetValue(span.Slice(i, len), out float score))
                 {
                     float cand = bestScore[i] + score;
                     if (cand > bestScore[i + len])
@@ -93,13 +97,14 @@ internal sealed class SentencePieceUnigramTokenizer
                 }
             }
 
-            if (!matchedAny || float.IsNegativeInfinity(bestScore[i + 1]))
+            int step = i + 1 < n && char.IsSurrogatePair(span[i], span[i + 1]) ? 2 : 1;
+            if (!matchedAny || float.IsNegativeInfinity(bestScore[i + step]))
             {
                 float fallback = bestScore[i] + UnknownCharPenalty;
-                if (fallback > bestScore[i + 1])
+                if (fallback > bestScore[i + step])
                 {
-                    bestScore[i + 1] = fallback;
-                    bestLen[i + 1] = 1;
+                    bestScore[i + step] = fallback;
+                    bestLen[i + step] = step;
                 }
             }
         }

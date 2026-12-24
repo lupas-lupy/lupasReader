@@ -1097,50 +1097,24 @@ public static partial class EpubHtmlParser
         return merged.Where(s => !string.IsNullOrEmpty(s.Text)).ToList();
     }
 
-    public static (IReadOnlyList<EpubInlineSpan> Head, IReadOnlyList<EpubInlineSpan> Tail) SplitInlinesAtCharIndex(
-        IReadOnlyList<EpubInlineSpan> inlines,
-        int charIndex,
-        string? prefix = null)
+    public static string ExtractPlainText(EpubContentBlock block)
     {
-        var all = new List<EpubInlineSpan>();
-        if (!string.IsNullOrEmpty(prefix))
-            all.Add(new EpubInlineSpan(prefix));
-        all.AddRange(inlines);
-
-        var head = new List<EpubInlineSpan>();
-        var tail = new List<EpubInlineSpan>();
-        int remaining = Math.Max(0, charIndex);
-
-        foreach (var span in all)
+        if (block.Kind == EpubBlockKind.Table && block.TableRows is { Count: > 0 } rows)
         {
-            if (remaining <= 0)
+            var lines = new List<string>(rows.Count);
+            foreach (var row in rows)
             {
-                tail.Add(span);
+                var cellTexts = row.Cells
+                    .Select(c => string.Concat(c.Inlines.Select(s => s.Text)).Trim())
+                    .Where(t => !string.IsNullOrEmpty(t));
+                string line = string.Join(" | ", cellTexts);
+                if (!string.IsNullOrEmpty(line))
+                    lines.Add(line);
             }
-            else if (remaining >= span.Text.Length)
-            {
-                head.Add(span);
-                remaining -= span.Text.Length;
-            }
-            else
-            {
-                var hText = span.Text[..remaining];
-                var tText = span.Text[remaining..];
-                if (!string.IsNullOrEmpty(hText))
-                    head.Add(span with { Text = hText });
-                if (!string.IsNullOrEmpty(tText))
-                    tail.Add(span with { Text = tText });
-                remaining = 0;
-            }
+            return string.Join("\n", lines);
         }
-
-        if (head.Count > 0)
-            head[^1] = head[^1] with { Text = head[^1].Text.TrimEnd() };
-        if (tail.Count > 0)
-            tail[0] = tail[0] with { Text = tail[0].Text.TrimStart() };
-
-        return (head.Where(s => !string.IsNullOrEmpty(s.Text)).ToList(),
-                tail.Where(s => !string.IsNullOrEmpty(s.Text)).ToList());
+        if (block.Inlines.Count == 0) return "";
+        return string.Concat(block.Inlines.Select(s => s.Text)).Trim();
     }
 
     private static string NormalizeInlineText(string text)

@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -28,7 +29,6 @@ internal sealed class StarDictEntry
 public sealed partial class StarDictDictionary
 {
     private readonly object _sync = new();
-    private readonly string _ifoPath;
     private readonly string _idxPath;
     private readonly string _dictPath;
     private readonly bool _isIdxGz;
@@ -43,7 +43,6 @@ public sealed partial class StarDictDictionary
     public int WordCount { get; }
 
     private StarDictDictionary(
-        string ifoPath,
         string idxPath,
         bool isIdxGz,
         string dictPath,
@@ -53,7 +52,6 @@ public sealed partial class StarDictDictionary
         int offsetBits,
         string sameTypeSequence)
     {
-        _ifoPath = ifoPath;
         _idxPath = idxPath;
         _isIdxGz = isIdxGz;
         _dictPath = dictPath;
@@ -64,7 +62,7 @@ public sealed partial class StarDictDictionary
         _sameTypeSequence = sameTypeSequence;
     }
 
-    public static StarDictDictionary? TryOpen(string ifoPath)
+    public static StarDictDictionary? TryOpen(string ifoPath, LogService? log = null)
     {
         try
         {
@@ -105,10 +103,12 @@ public sealed partial class StarDictDictionary
             int offsetBits = meta.TryGetValue("idxoffsetbits", out var ob) && int.TryParse(ob, out int b) && b == 64 ? 64 : 32;
             string sameType = meta.TryGetValue("sametypesequence", out var sts) ? sts : "";
 
-            return new StarDictDictionary(ifoPath, idxPath, isIdxGz, dictPath, isDictDz, bookName, wordCount, offsetBits, sameType);
+            return new StarDictDictionary(idxPath, isIdxGz, dictPath, isDictDz, bookName, wordCount, offsetBits, sameType);
         }
-        catch
+        catch (Exception ex)
         {
+            if (log is not null) log.Warn("Dictionary", $"No se pudo abrir el diccionario '{ifoPath}'", ex);
+            else Trace.TraceWarning($"[Dictionary] No se pudo abrir '{ifoPath}': {ex.Message}");
             return null;
         }
     }
@@ -561,7 +561,7 @@ public sealed partial class StarDictDictionary
         public required int[] ChunkSizes { get; init; }
         public required long[] ChunkOffsets { get; init; }
 
-        public static DictZipHeader? TryRead(string path)
+        public static DictZipHeader? TryRead(string path, LogService? log = null)
         {
             try
             {
@@ -629,8 +629,10 @@ public sealed partial class StarDictDictionary
                     ChunkOffsets = offsets
                 };
             }
-            catch
+            catch (Exception ex)
             {
+                if (log is not null) log.Warn("Dictionary", $"No se pudo leer cabecera dictzip '{path}'", ex);
+                else Trace.TraceWarning($"[Dictionary] Error leyendo cabecera dictzip '{path}': {ex.Message}");
                 return null;
             }
         }
@@ -667,6 +669,7 @@ public sealed partial class StarDictDictionary
 public sealed class DictionaryService
 {
     private readonly object _sync = new();
+    private readonly LogService? _log;
     private List<StarDictDictionary> _dictionaries = [];
 
     public static string ExecutableDictionariesRoot => Path.Combine(AppContext.BaseDirectory, "dictionaries");
@@ -680,12 +683,17 @@ public sealed class DictionaryService
     {
         if (Directory.Exists(ExecutableDictionariesRoot))
             return ExecutableDictionariesRoot;
-        Directory.CreateDirectory(UserDataDictionariesRoot);
+        try { Directory.CreateDirectory(UserDataDictionariesRoot); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning($"[Dictionary] No se pudo crear '{UserDataDictionariesRoot}': {ex.Message}");
+        }
         return UserDataDictionariesRoot;
     }
 
-    public DictionaryService()
+    public DictionaryService(LogService? log = null)
     {
+        _log = log;
         RefreshDictionaries();
     }
 
@@ -703,19 +711,21 @@ public sealed class DictionaryService
         {
             if (!Directory.Exists(root)) continue;
 
-            IEnumerable<string> ifos;
+            List<string> ifos;
             try
             {
-                ifos = Directory.EnumerateFiles(root, "*.ifo", SearchOption.AllDirectories);
+                var enumOpts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+                ifos = Directory.EnumerateFiles(root, "*.ifo", enumOpts).ToList();
             }
-            catch
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                LogWarn($"No se pudieron enumerar diccionarios en '{root}'", ex);
                 continue;
             }
 
             foreach (var ifo in ifos)
             {
-                var dict = StarDictDictionary.TryOpen(ifo);
+                var dict = StarDictDictionary.TryOpen(ifo, _log);
                 if (dict is not null && seenNames.Add(dict.BookName))
                     loaded.Add(dict);
             }
@@ -738,11 +748,18 @@ public sealed class DictionaryService
             {
                 results.AddRange(dict.Lookup(word));
             }
-            catch
+            catch (Exception ex)
             {
                 // Keep searching other dictionaries if one dictionary file is corrupt.
+                LogWarn($"Error consultando '{word}' en diccionario '{dict.BookName}'", ex);
             }
         }
         return results;
+    }
+
+    private void LogWarn(string message, Exception? ex = null)
+    {
+        if (_log is not null) _log.Warn("Dictionary", message, ex);
+        else Trace.TraceWarning(ex is null ? $"[Dictionary] {message}" : $"[Dictionary] {message}: {ex.Message}");
     }
 }

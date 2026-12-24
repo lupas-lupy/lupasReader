@@ -18,11 +18,13 @@ public sealed class EpubExportService
 {
     private readonly ImageProcessingService _imgProc;
     private readonly LogService? _log;
+    private readonly LocalizationService? _loc;
 
-    public EpubExportService(ImageProcessingService imgProc, LogService? log = null)
+    public EpubExportService(ImageProcessingService imgProc, LogService? log = null, LocalizationService? loc = null)
     {
         _imgProc = imgProc;
         _log = log;
+        _loc = loc;
     }
 
     private sealed record EpubPage(string ImgHref, string PageHref, int Width, int Height);
@@ -165,13 +167,14 @@ public sealed class EpubExportService
                     : !string.IsNullOrWhiteSpace(meta?.FormatSubtitle()) ? meta!.FormatSubtitle()
                     : fallbackTitle;
 
+                string pageWord = _loc?["reader.page"] ?? "Page";
                 for (int i = 0; i < pages.Count; i++)
                 {
                     ct.ThrowIfCancellationRequested();
-                    await WriteTextEntryAsync(archive, "OEBPS/" + pages[i].PageHref, BuildPageXhtml(i + 1, pages[i]), ct).ConfigureAwait(false);
+                    await WriteTextEntryAsync(archive, "OEBPS/" + pages[i].PageHref, BuildPageXhtml(i + 1, pages[i], pageWord), ct).ConfigureAwait(false);
                 }
 
-                await WriteTextEntryAsync(archive, "OEBPS/nav.xhtml", BuildNavXhtml(pages, title), ct).ConfigureAwait(false);
+                await WriteTextEntryAsync(archive, "OEBPS/nav.xhtml", BuildNavXhtml(pages, title, pageWord), ct).ConfigureAwait(false);
                 await WriteTextEntryAsync(archive, "OEBPS/content.opf", BuildOpf(pages, meta, languageIso, rightToLeft, title, imageMediaType), ct).ConfigureAwait(false);
             }
 
@@ -210,9 +213,9 @@ public sealed class EpubExportService
         "  </rootfiles>\n" +
         "</container>";
 
-    private static string BuildPageXhtml(int number, EpubPage page)
+    private static string BuildPageXhtml(int number, EpubPage page, string pageWord)
     {
-        string label = $"Página {number}";
+        string label = WebUtility.HtmlEncode($"{pageWord} {number}");
         return $$"""
             <?xml version="1.0" encoding="utf-8"?>
             <!DOCTYPE html>
@@ -227,12 +230,15 @@ public sealed class EpubExportService
             """;
     }
 
-    private static string BuildNavXhtml(List<EpubPage> pages, string title)
+    private static string BuildNavXhtml(List<EpubPage> pages, string title, string pageWord)
     {
         string enc = WebUtility.HtmlEncode(title);
         var items = new StringBuilder();
         for (int i = 0; i < pages.Count; i++)
-            items.Append($"<li><a href=\"{pages[i].PageHref}\">Página {i + 1}</a></li>");
+        {
+            string label = WebUtility.HtmlEncode($"{pageWord} {i + 1}");
+            items.Append($"<li><a href=\"{pages[i].PageHref}\">{label}</a></li>");
+        }
 
         return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
             "<!DOCTYPE html>\n" +

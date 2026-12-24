@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -25,6 +26,12 @@ public sealed class OnnxTranslationService : ITranslationService
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, string> _cache = new(StringComparer.Ordinal);
     private readonly Queue<string> _cacheOrder = new();
+    private readonly LogService? _log;
+
+    public OnnxTranslationService(LogService? log = null)
+    {
+        _log = log;
+    }
 
     private LoadedTranslationModel? _loaded;
     private int _disposed;
@@ -275,7 +282,7 @@ public sealed class OnnxTranslationService : ITranslationService
 
         _loaded?.Dispose();
         _loaded = null;
-        _loaded = LoadedTranslationModel.Load(modelInfo);
+        _loaded = LoadedTranslationModel.Load(modelInfo, _log);
         return _loaded;
     }
 
@@ -695,7 +702,7 @@ public sealed class OnnxTranslationService : ITranslationService
                 .ToList();
         }
 
-        public static LoadedTranslationModel Load(DiscoveredTranslationModel model)
+        public static LoadedTranslationModel Load(DiscoveredTranslationModel model, LogService? log = null)
         {
             using var sessionOptions = new SessionOptions
             {
@@ -722,12 +729,12 @@ public sealed class OnnxTranslationService : ITranslationService
 
                 if (model.Descriptor.Kind == TranslationModelKind.OpusMt)
                 {
-                    encodePieces = LoadSubwordEncoder(Path.Combine(model.FolderPath, "source.spm"));
+                    encodePieces = LoadSubwordEncoder(Path.Combine(model.FolderPath, "source.spm"), log);
                     (tokenToId, idToToken) = LoadOpusVocab(Path.Combine(model.FolderPath, "vocab.json"));
                 }
                 else
                 {
-                    encodePieces = LoadSubwordEncoder(Path.Combine(model.FolderPath, "sentencepiece.bpe.model"));
+                    encodePieces = LoadSubwordEncoder(Path.Combine(model.FolderPath, "sentencepiece.bpe.model"), log);
                     (tokenToId, idToToken) = LoadNllbTokenizerJson(
                         Path.Combine(model.FolderPath, "tokenizer.json"),
                         specialTokens);
@@ -745,7 +752,7 @@ public sealed class OnnxTranslationService : ITranslationService
             }
         }
 
-        private static Func<string, IReadOnlyList<string>> LoadSubwordEncoder(string spmPath)
+        private static Func<string, IReadOnlyList<string>> LoadSubwordEncoder(string spmPath, LogService? log)
         {
             try
             {
@@ -756,8 +763,12 @@ public sealed class OnnxTranslationService : ITranslationService
                     addEndOfSentence: false);
                 return text => llama.EncodeToTokens(text, out _).Select(t => t.Value).ToList();
             }
-            catch
+            catch (Exception ex) when (ex is not IOException and not UnauthorizedAccessException)
             {
+                if (log is not null)
+                    log.Info("OnnxTranslation", $"Fallback a SentencePiece Unigram para '{spmPath}': {ex.Message}");
+                else
+                    Trace.TraceInformation($"[OnnxTranslation] Fallback a SentencePiece Unigram para '{spmPath}': {ex.Message}");
                 using var unigramStream = File.OpenRead(spmPath);
                 var unigram = SentencePieceUnigramTokenizer.Load(unigramStream);
                 return unigram.EncodeToPieces;

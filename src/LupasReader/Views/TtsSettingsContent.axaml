@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:LupasReader.ViewModels"
              xmlns:epub="using:LupasReader.Services.Epub"
+             xmlns:views="using:LupasReader.Views"
              x:Class="LupasReader.Views.TtsSettingsContent"
              x:DataType="vm:EpubReaderViewModel">
 
@@ -108,7 +109,7 @@
         </Grid>
       </StackPanel>
 
-      <StackPanel Spacing="3">
+      <StackPanel Spacing="3" IsVisible="{Binding ShowPlaybackOptions, RelativeSource={RelativeSource AncestorType=views:TtsSettingsContent}}">
         <TextBlock Text="{Binding Loc[epub.ttsSleepTimer]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
         <ComboBox Classes="setting-field" ItemsSource="{Binding TtsSleepTimers}" SelectedIndex="{Binding TtsSleepTimerIndex}" HorizontalAlignment="Stretch">
           <ComboBox.ItemTemplate>
@@ -119,7 +120,7 @@
         </ComboBox>
       </StackPanel>
 
-      <StackPanel Spacing="8" Margin="0,4,0,0">
+      <StackPanel Spacing="8" Margin="0,4,0,0" IsVisible="{Binding ShowPlaybackOptions, RelativeSource={RelativeSource AncestorType=views:TtsSettingsContent}}">
         <CheckBox IsChecked="{Binding TtsHighlightParagraph}" Content="{Binding Loc[epub.ttsHighlight]}" FontSize="12.5" />
         <StackPanel Spacing="3">
           <TextBlock Text="{Binding Loc[epub.ttsTrackingMode]}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />

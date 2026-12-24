@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 
@@ -45,7 +46,11 @@ public static class TranslationModelDiscovery
     {
         if (Directory.Exists(ExecutableTranslationsRoot))
             return ExecutableTranslationsRoot;
-        Directory.CreateDirectory(UserDataTranslationsRoot);
+        try { Directory.CreateDirectory(UserDataTranslationsRoot); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning($"[TranslationModelDiscovery] No se pudo crear '{UserDataTranslationsRoot}': {ex.Message}");
+        }
         return UserDataTranslationsRoot;
     }
 

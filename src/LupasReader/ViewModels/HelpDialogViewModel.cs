@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using Avalonia.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -91,6 +93,17 @@ public sealed partial class HelpDialogViewModel : ViewModelBase
 
     [ObservableProperty] private bool _isOpen;
     [ObservableProperty] private string _databaseSizeText = "0 MB";
+
+    public string VersionText { get; } = BuildVersionText();
+
+    private static string BuildVersionText()
+    {
+        var ver = Assembly.GetExecutingAssembly().GetName().Version;
+        string verStr = ver is not null
+            ? $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}"
+            : "1.0.0";
+        return $"{verStr} ({RuntimeInformation.FrameworkDescription})";
+    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsNavTab))]

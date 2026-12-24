@@ -114,18 +114,49 @@ public static class OcrModelCatalog
 
     public static bool IsInstalled(OcrModelDescriptor model, params string[] roots)
     {
+        var enumOpts = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true
+        };
+
         foreach (var root in roots)
         {
             if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
                 continue;
 
-            bool allPresent = model.Files.All(f =>
+            bool allPresentAtRoot = model.Files.All(f =>
             {
                 string path = Path.Combine(root, f.LocalFileName);
                 return File.Exists(path) && new FileInfo(path).Length > 0;
             });
-            if (allPresent)
+            if (allPresentAtRoot)
                 return true;
+
+            if (model.Files.Count == 0)
+                continue;
+
+            try
+            {
+                string firstFile = model.Files[0].LocalFileName;
+                foreach (var matched in Directory.EnumerateFiles(root, firstFile, enumOpts))
+                {
+                    string? subDir = Path.GetDirectoryName(matched);
+                    if (string.IsNullOrEmpty(subDir))
+                        continue;
+
+                    bool allCoLocated = model.Files.All(f =>
+                    {
+                        string path = Path.Combine(subDir, f.LocalFileName);
+                        return File.Exists(path) && new FileInfo(path).Length > 0;
+                    });
+                    if (allCoLocated)
+                        return true;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
         }
         return false;
     }

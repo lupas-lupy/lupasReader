@@ -14,11 +14,16 @@ public sealed class EpubHyphenator
 
     private static readonly ConcurrentDictionary<string, EpubHyphenator> Cache = new(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly HashSet<string> InseparableClusters = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> CommonInseparableClusters = new(StringComparer.Ordinal)
     {
         "bl", "br", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "pl", "pr", "tr",
-        "ch", "ll", "rr", "qu", "gu", "nh", "lh", "gn", "ph", "th", "sh", "kl", "kr"
+        "ch", "qu", "gu", "ph", "th", "sh", "kl", "kr"
     };
+
+    private static readonly HashSet<string> EsInseparableClusters = new(CommonInseparableClusters, StringComparer.Ordinal) { "ll", "rr" };
+    private static readonly HashSet<string> CaInseparableClusters = new(CommonInseparableClusters, StringComparer.Ordinal) { "ll" };
+    private static readonly HashSet<string> FrItInseparableClusters = new(CommonInseparableClusters, StringComparer.Ordinal) { "gn" };
+    private static readonly HashSet<string> PtInseparableClusters = new(CommonInseparableClusters, StringComparer.Ordinal) { "nh", "lh" };
 
     private static readonly string[] EnglishPrefixes =
     [
@@ -65,12 +70,21 @@ public sealed class EpubHyphenator
 
     private readonly bool _isEnglish;
     private readonly Dictionary<string, int[]> _patternMap;
+    private readonly HashSet<string> _inseparableClusters;
 
     private EpubHyphenator(string language)
     {
         Language = language;
         _isEnglish = language == "en";
         _patternMap = _isEnglish ? BuildPatternMap(EnglishPatterns) : new Dictionary<string, int[]>(StringComparer.Ordinal);
+        _inseparableClusters = language switch
+        {
+            "es" => EsInseparableClusters,
+            "ca" => CaInseparableClusters,
+            "fr" or "it" => FrItInseparableClusters,
+            "pt" => PtInseparableClusters,
+            _ => CommonInseparableClusters
+        };
     }
 
     public static EpubHyphenator GetForLanguage(string? languageCode)
@@ -133,12 +147,12 @@ public sealed class EpubHyphenator
         while (i < len)
         {
             // Find start of vowel nucleus
-            while (i < len && !IsVowel(w[i])) i++;
+            while (i < len && !IsVowelAt(w, i)) i++;
             if (i >= len) break;
 
             // Advance through current vowel nucleus (keep diphthongs together, split strong vowel hiatus)
             int nucEnd = i + 1;
-            while (nucEnd < len && IsVowel(w[nucEnd]))
+            while (nucEnd < len && IsVowelAt(w, nucEnd))
             {
                 char prev = w[nucEnd - 1];
                 char cur = w[nucEnd];
@@ -153,7 +167,7 @@ public sealed class EpubHyphenator
             // Count consonants until next vowel
             int cStart = nucEnd;
             int cEnd = cStart;
-            while (cEnd < len && !IsVowel(w[cEnd])) cEnd++;
+            while (cEnd < len && !IsVowelAt(w, cEnd)) cEnd++;
             if (cEnd >= len) break; // trailing consonants stay with last syllable
 
             int cCount = cEnd - cStart;
@@ -165,7 +179,7 @@ public sealed class EpubHyphenator
             else if (cCount == 2)
             {
                 string pair = w.Substring(cStart, 2);
-                if (InseparableClusters.Contains(pair))
+                if (_inseparableClusters.Contains(pair))
                     points.Add(cStart); // V-CCV
                 else
                     points.Add(cStart + 1); // VC-CV
@@ -173,7 +187,7 @@ public sealed class EpubHyphenator
             else if (cCount == 3)
             {
                 string lastTwo = w.Substring(cEnd - 2, 2);
-                if (InseparableClusters.Contains(lastTwo))
+                if (_inseparableClusters.Contains(lastTwo))
                     points.Add(cEnd - 2); // VC-CCV
                 else
                     points.Add(cStart + 2); // VCC-CV
@@ -182,7 +196,7 @@ public sealed class EpubHyphenator
             {
                 // 4+ consonants: split before last inseparable pair or after first 2
                 string lastTwo = w.Substring(cEnd - 2, 2);
-                points.Add(InseparableClusters.Contains(lastTwo) ? cEnd - 2 : cStart + 2);
+                points.Add(_inseparableClusters.Contains(lastTwo) ? cEnd - 2 : cStart + 2);
             }
 
             i = cEnd;
@@ -285,17 +299,34 @@ public sealed class EpubHyphenator
         return map;
     }
 
-    private static bool IsVowel(char c) => c is
-        'a' or 'e' or 'i' or 'o' or 'u' or 'y' or
+    private static bool IsVowelAt(string w, int i)
+    {
+        char c = w[i];
+        if (c == 'y')
+        {
+            bool prevVowel = i > 0 && IsBaseVowel(w[i - 1]);
+            bool nextVowel = i + 1 < w.Length && IsBaseVowel(w[i + 1]);
+            if (i == 0 && nextVowel) return false;
+            if (prevVowel && nextVowel) return false;
+            return true;
+        }
+        return IsBaseVowel(c);
+    }
+
+    private static bool IsBaseVowel(char c) => c is
+        'a' or 'e' or 'i' or 'o' or 'u' or
         'á' or 'é' or 'í' or 'ó' or 'ú' or 'ü' or
         'à' or 'è' or 'ì' or 'ò' or 'ù' or
         'â' or 'ê' or 'î' or 'ô' or 'û' or
-        'ã' or 'õ' or 'ä' or 'ë' or 'ï' or 'ö';
+        'ã' or 'õ' or 'ä' or 'ë' or 'ï' or 'ö' or
+        'œ' or 'æ';
+
+    private static bool IsVowel(char c) => c == 'y' || IsBaseVowel(c);
 
     private static bool IsStrongVowel(char c) => c is
         'a' or 'e' or 'o' or
         'á' or 'é' or 'ó' or
         'à' or 'è' or 'ò' or
         'â' or 'ê' or 'ô' or
-        'ã' or 'õ';
+        'ã' or 'õ' or 'œ' or 'æ';
 }

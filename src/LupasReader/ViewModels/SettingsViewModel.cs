@@ -945,7 +945,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         string fmt = value switch { 1 => "png", 2 => "jpg", _ => "webp" };
         _settings.ExportFormat = fmt;
         _settingsRepo.Set(nameof(AppSettings.ExportFormat), fmt);
-        ExportQuality = value == 1 ? 80 : 78;
+        ExportQuality = value switch { 1 => 80, 2 => 85, _ => 78 };
     }
 
     partial void OnExportQualityChanged(int value)
@@ -1095,7 +1095,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         if (!FileAssociationService.IsSupported || Volatile.Read(ref _disposed) != 0) return;
         int gen = Interlocked.Increment(ref _assocRefreshGen);
         var associated = await Task.Run(() =>
-            FileAssociationService.GetCurrentlyAssociatedExtensions(FileAssociationService.AllSupportedExtensions));
+            FileAssociationService.GetCurrentlyAssociatedExtensions(FileAssociationService.AllSupportedExtensions, _logService));
 
         if (Volatile.Read(ref _disposed) != 0 || gen != Volatile.Read(ref _assocRefreshGen)) return;
         PostToUiIfNeeded(() =>
@@ -1120,7 +1120,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     private void SelectEbookAssociations()
     {
         var ebookExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { ".epub", ".fb2", ".md", ".txt" };
+            { ".epub", ".fb2", ".md", ".markdown", ".txt" };
         foreach (var item in FileAssociations)
             item.IsSelected = ebookExts.Contains(item.Extension);
     }
@@ -1141,7 +1141,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     private void ApplyFileAssociations()
     {
         var selected = FileAssociations.Where(x => x.IsSelected).Select(x => x.Extension).ToList();
-        bool ok = FileAssociationService.ApplyAssociations(selected, FileAssociationService.AllSupportedExtensions);
+        bool ok = FileAssociationService.ApplyAssociations(selected, FileAssociationService.AllSupportedExtensions, _logService);
         FileAssocStatusMessage = _loc[ok ? "settings.assocApplied" : "settings.assocFailed"];
     }
 
@@ -1513,7 +1513,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         try
         {
             var progress = new Progress<string>(msg => FfmpegDownloadStatus = msg);
-            var path = await PluginDownloadService.DownloadFfmpegAsync(progress, ct);
+            var path = await PluginDownloadService.DownloadFfmpegAsync(progress, ct, downloadingLabel: _loc["epub.audioDownloadingFfmpeg"]);
             FfmpegDownloadStatus = !string.IsNullOrEmpty(path)
                 ? _loc["plugins.downloadDone"]
                 : _loc["plugins.downloadFailed"];

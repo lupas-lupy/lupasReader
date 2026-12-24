@@ -4,7 +4,6 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
-using Avalonia.Platform;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -346,90 +345,6 @@ public sealed partial class WebtoonPageViewModel : ViewModelBase, IDisposable
             }
         });
     }
-
-    internal static bool CanDirectCopyBgra8888(SKBitmap skBmp) =>
-        skBmp.ColorType == SKColorType.Bgra8888 &&
-        skBmp.AlphaType is SKAlphaType.Opaque or SKAlphaType.Premul or SKAlphaType.Unpremul &&
-        skBmp.GetPixels() != IntPtr.Zero;
-
-    internal static WriteableBitmap? CreateWriteableBitmap(SKBitmap skBmp)
-    {
-        if (skBmp.Width <= 0 || skBmp.Height <= 0) return null;
-
-        var alphaFormat = CanDirectCopyBgra8888(skBmp)
-            ? skBmp.AlphaType switch
-            {
-                SKAlphaType.Opaque => AlphaFormat.Opaque,
-                SKAlphaType.Premul => AlphaFormat.Premul,
-                _ => AlphaFormat.Unpremul
-            }
-            : AlphaFormat.Premul;
-
-        var wb = new WriteableBitmap(
-            new PixelSize(skBmp.Width, skBmp.Height),
-            new Vector(96, 96),
-            PixelFormat.Bgra8888,
-            alphaFormat);
-
-        using var fb = wb.Lock();
-        if (!CopySkBitmapToBuffer(skBmp, fb.Address, fb.RowBytes))
-        {
-            wb.Dispose();
-            return null;
-        }
-
-        return wb;
-    }
-
-    public static unsafe bool CopySkBitmapToBuffer(SKBitmap skBmp, IntPtr destAddress, int destRowBytes)
-    {
-        if (skBmp.Width <= 0 || skBmp.Height <= 0 || destAddress == IntPtr.Zero || destRowBytes <= 0)
-            return false;
-
-        if (CanDirectCopyBgra8888(skBmp))
-        {
-            CopyRawPixels(skBmp.GetPixels(), skBmp.RowBytes, destAddress, destRowBytes, skBmp.Width * 4, skBmp.Height);
-            return true;
-        }
-
-        var info = new SKImageInfo(skBmp.Width, skBmp.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var surface = SKSurface.Create(info, destAddress, destRowBytes);
-        if (surface is not null)
-        {
-            surface.Canvas.Clear(SKColors.Transparent);
-            surface.Canvas.DrawBitmap(skBmp, 0, 0);
-            return true;
-        }
-
-        using var converted = skBmp.Copy(SKColorType.Bgra8888);
-        if (converted is null || converted.GetPixels() == IntPtr.Zero)
-            return false;
-
-        CopyRawPixels(converted.GetPixels(), converted.RowBytes, destAddress, destRowBytes, converted.Width * 4, converted.Height);
-        return true;
-    }
-
-    private static unsafe void CopyRawPixels(
-        IntPtr srcAddress,
-        int srcRowBytes,
-        IntPtr destAddress,
-        int destRowBytes,
-        int pixelRowBytes,
-        int height)
-    {
-        if (srcRowBytes == destRowBytes)
-        {
-            long totalBytes = (long)destRowBytes * height;
-            Buffer.MemoryCopy((void*)srcAddress, (void*)destAddress, totalBytes, totalBytes);
-            return;
-        }
-
-        int copyBytes = Math.Min(pixelRowBytes, Math.Min(srcRowBytes, destRowBytes));
-        byte* src = (byte*)srcAddress;
-        byte* dst = (byte*)destAddress;
-        for (int y = 0; y < height; y++)
-            Buffer.MemoryCopy(src + (long)y * srcRowBytes, dst + (long)y * destRowBytes, destRowBytes, copyBytes);
-    }
 }
 
 public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
@@ -539,30 +454,12 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private int _brightness = 100;
     [ObservableProperty] private int _contrast = 100;
     [ObservableProperty] private int _sharp = 0;
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(GammaLabel))]
-    private int _gamma = 100;
-    public string GammaLabel => $"{Gamma / 100.0:0.00}";
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(BlackLevelLabel))]
-    private int _blackLevel;
-    public string BlackLevelLabel => $"{BlackLevel / 100.0:0.00}";
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ExposureLabel))]
-    private int _exposure;
-    public string ExposureLabel => $"{Exposure / 10.0:+0.0;-0.0;0.0} EV";
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TempOriginalLabel))]
-    private int _tempOriginal = 6500;
-    public string TempOriginalLabel => $"{TempOriginal} K";
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TempIntendedLabel))]
-    private int _tempIntended = 6500;
-    public string TempIntendedLabel => $"{TempIntended} K";
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(SaturationLabel))]
-    private int _saturation = 100;
-    public string SaturationLabel => $"{Saturation}%";
+    [ObservableProperty] private int _gamma = 100;
+    [ObservableProperty] private int _blackLevel;
+    [ObservableProperty] private int _exposure;
+    [ObservableProperty] private int _tempOriginal = 6500;
+    [ObservableProperty] private int _tempIntended = 6500;
+    [ObservableProperty] private int _saturation = 100;
     [ObservableProperty] private bool _clickToTurnPage = true;
     [ObservableProperty] private bool _isBookmarkDialogOpen;
     [ObservableProperty] private string _bookmarkDialogText = "";
@@ -578,11 +475,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowAddToLibraryButton))]
     private bool _isNotInLibrary;
-    [ObservableProperty] private int _comicReaderBgIndex;
-    [ObservableProperty] private Color _comicReaderBgColor = Color.Parse("#0d0d16");
     private bool _suppressEffectsSync;
 
-    public bool IsComicReaderBgCustom => ComicReaderBgIndex == 5;
     public ComicMetadata? Metadata => _source.Metadata;
     public bool HasMetadata => _source.Metadata is not null;
 
@@ -626,7 +520,6 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public bool CanSwitchToDoubleOrWebtoon => !IsGuidedViewActive;
     public bool CanChangeFitOrZoom => !IsWebtoonMode && !IsGuidedViewActive;
     public bool CanZoomManually => !IsGuidedViewActive;
-    public bool CanUseAutoCrop => !IsWebtoonMode;
 
     public ObservableCollection<ThumbnailItemViewModel> Thumbnails { get; } = [];
     public ObservableCollection<ChapterItemViewModel> Chapters { get; } = [];
@@ -777,13 +670,13 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _settingsRepo = settingsRepo;
         _isNotInLibrary = isNotInLibrary;
         IsFromClipboard = isFromClipboard;
-        _ocr = ocrService ?? OcrServiceFactory.Create();
+        _ocr = ocrService ?? OcrServiceFactory.Create(logService);
         _ownsOcrService = ocrService is null;
-        _ocrTts = ttsService ?? TtsServiceFactory.Create();
+        _ocrTts = ttsService ?? TtsServiceFactory.Create(logService);
         _translationService = translationService;
         _ocrTts.SpeakCompleted += OnOcrTtsSpeakCompleted;
 
-        Effects = new ComicEffectsViewModel(presetRepo, settings, loc, showReaderBg: true);
+        Effects = new ComicEffectsViewModel(presetRepo, settings, loc, showReaderBg: true, logService: logService);
         Effects.SettingsChanged += (s, reRender) =>
         {
             SaveImageSettingsToLibrary(s);
@@ -844,7 +737,6 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         Rotation = ComicImage.PageRotations is not null && ComicImage.PageRotations.TryGetValue(CurrentIndex, out int pageRot)
             ? pageRot
             : ComicImage.Rotation;
-        SyncEffectsBackgroundFields();
         _suppressEffectsSync = false;
 
         _savedWebtoonZoom = Math.Clamp(ComicImage.WebtoonZoom ?? 1.0, 0.25, 4.0);
@@ -1125,6 +1017,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
     public void ShowHud(string message, bool force = false)
     {
+        if (_disposed) return;
         if (!force && !IsFullscreen && !BarsHidden) return;
         HudMessage = message;
         IsHudVisible = true;
@@ -1138,7 +1031,11 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             try
             {
                 await Task.Delay(1400, ct).ConfigureAwait(false);
-                Dispatcher.UIThread.Post(() => IsHudVisible = false);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!ct.IsCancellationRequested && !_disposed)
+                        IsHudVisible = false;
+                });
             }
             catch (OperationCanceledException) { }
         }, ct);
@@ -1160,7 +1057,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             BuildWebtoonList();
             EnsureWebtoonRangeLoaded(CurrentIndex);
             _ = UpdateImageInfoAsync(CurrentIndex, -1);
-            _cache.StartPrecache(CurrentIndex, _settings.PrecachePages, AutoLevels, AutoCrop);
+            _cache.StartPrecache(CurrentIndex, _settings.PrecachePages, AutoLevels && !IsPreviewOriginal, AutoCrop && !IsPreviewOriginal);
             return;
         }
 
@@ -1289,7 +1186,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             }
 
             _ = UpdateImageInfoAsync(leftIdx, rightIdx);
-            _cache.StartPrecache(idx, _settings.PrecachePages, AutoLevels, AutoCrop);
+            _cache.StartPrecache(idx, _settings.PrecachePages, AutoLevels && !IsPreviewOriginal, AutoCrop && !IsPreviewOriginal);
 
             if (idx == 0 && bmpL is not null)
                 TrySaveCover(bmpL);
@@ -1568,13 +1465,6 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             GoToPage(pageNum - 1);
     }
 
-    public void SetProgressRatio(double ratio)
-    {
-        if (TotalPages <= 1) return;
-        int idx = (int)Math.Round(Math.Clamp(ratio, 0, 1) * (TotalPages - 1));
-        GoToPage(idx);
-    }
-
     public string? GetChapterNameForPage(int pageIndex)
     {
         if (!HasMultipleChapters || Chapters.Count <= 1) return null;
@@ -1680,7 +1570,6 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(IsDoubleMode));
         OnPropertyChanged(nameof(IsWebtoonMode));
         OnPropertyChanged(nameof(CanChangeFitOrZoom));
-        OnPropertyChanged(nameof(CanUseAutoCrop));
     }
 
     partial void OnZoomFactorChanged(double value)
@@ -1890,23 +1779,6 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private void ResetEffectSlider(string key)
-    {
-        switch (key)
-        {
-            case nameof(Brightness): Brightness = 100; break;
-            case nameof(Contrast): Contrast = 100; break;
-            case nameof(Sharp): Sharp = 0; break;
-            case nameof(Gamma): Gamma = 100; break;
-            case nameof(BlackLevel): BlackLevel = 0; break;
-            case nameof(Exposure): Exposure = 0; break;
-            case nameof(TempOriginal): TempOriginal = 6500; break;
-            case nameof(TempIntended): TempIntended = 6500; break;
-            case nameof(Saturation): Saturation = 100; break;
-        }
-    }
-
-    [RelayCommand]
     private void ResetComicEffects()
     {
         var preservedViewMode = ComicImage.ViewMode;
@@ -2030,73 +1902,6 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _cache.InvalidateProcessedCache();
         InvalidateWebtoonPagesForReRender();
         _ = RenderCurrentPageAsync();
-    }
-
-    partial void OnComicReaderBgIndexChanged(int value)
-    {
-        OnPropertyChanged(nameof(IsComicReaderBgCustom));
-        if (_suppressEffectsSync) return;
-        if (value == 5)
-        {
-            string hex = $"#{ComicReaderBgColor.R:X2}{ComicReaderBgColor.G:X2}{ComicReaderBgColor.B:X2}";
-            ComicImage.ReaderBg = hex;
-            SaveImageSettingsToLibrary(ComicImage);
-            ApplyReaderBackground();
-            return;
-        }
-        string key = value switch
-        {
-            1 => "black",
-            2 => "gray",
-            3 => "white",
-            4 => "cream",
-            _ => "default"
-        };
-        ComicImage.ReaderBg = key;
-        SaveImageSettingsToLibrary(ComicImage);
-        ApplyReaderBackground();
-        _suppressEffectsSync = true;
-        SyncEffectsBackgroundFields();
-        _suppressEffectsSync = false;
-    }
-
-    partial void OnComicReaderBgColorChanged(Color value)
-    {
-        if (_suppressEffectsSync) return;
-        string hex = $"#{value.R:X2}{value.G:X2}{value.B:X2}";
-        _suppressEffectsSync = true;
-        ComicReaderBgIndex = 5;
-        _suppressEffectsSync = false;
-        OnPropertyChanged(nameof(IsComicReaderBgCustom));
-        ComicImage.ReaderBg = hex;
-        SaveImageSettingsToLibrary(ComicImage);
-        ApplyReaderBackground();
-    }
-
-    private void SyncEffectsBackgroundFields()
-    {
-        string bg = string.IsNullOrWhiteSpace(ComicImage.ReaderBg) ? _settings.ReaderBg : ComicImage.ReaderBg;
-        ComicReaderBgIndex = bg switch
-        {
-            "default" or null or "" => 0,
-            "black" => 1,
-            "gray" => 2,
-            "white" => 3,
-            "cream" => 4,
-            _ => 5
-        };
-        string hex = bg switch
-        {
-            "black" => "#000000",
-            "gray" => "#404040",
-            "white" => "#FFFFFF",
-            "cream" => "#F5F0E1",
-            "default" or null or "" => _settings.Theme == "light" ? "#e8e8ee" : "#0d0d16",
-            _ when bg.StartsWith('#') => bg,
-            _ => "#0d0d16"
-        };
-        ComicReaderBgColor = Color.TryParse(hex, out var c) ? c : Color.Parse("#0d0d16");
-        OnPropertyChanged(nameof(IsComicReaderBgCustom));
     }
 
     [RelayCommand]
@@ -2229,7 +2034,6 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         Rotation = updated.PageRotations is not null && updated.PageRotations.TryGetValue(CurrentIndex, out int pageRot)
             ? pageRot
             : updated.Rotation;
-        SyncEffectsBackgroundFields();
         _suppressEffectsSync = false;
         Effects.LoadFrom(updated);
         ApplyReaderBackground();
@@ -2692,7 +2496,6 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(IsSingleMode));
                 OnPropertyChanged(nameof(IsDoubleMode));
                 OnPropertyChanged(nameof(IsWebtoonMode));
-                OnPropertyChanged(nameof(CanUseAutoCrop));
                 _ = RenderCurrentPageAsync();
             }
             else if (LeftBitmap is not null)
@@ -2724,7 +2527,6 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(IsSingleMode));
                 OnPropertyChanged(nameof(IsDoubleMode));
                 OnPropertyChanged(nameof(IsWebtoonMode));
-                OnPropertyChanged(nameof(CanUseAutoCrop));
                 OnPropertyChanged(nameof(CanChangeFitOrZoom));
             }
             if (_savedPreGuidedFitMode.HasValue)

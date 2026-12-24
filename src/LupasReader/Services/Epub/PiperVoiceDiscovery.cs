@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -38,7 +39,11 @@ internal static class PiperVoiceDiscovery
     {
         if (Directory.Exists(ExecutableVoicesRoot))
             return ExecutableVoicesRoot;
-        Directory.CreateDirectory(UserDataVoicesRoot);
+        try { Directory.CreateDirectory(UserDataVoicesRoot); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning($"[PiperVoiceDiscovery] No se pudo crear '{UserDataVoicesRoot}': {ex.Message}");
+        }
         return UserDataVoicesRoot;
     }
 
@@ -69,14 +74,15 @@ internal static class PiperVoiceDiscovery
         {
             if (!Directory.Exists(root)) continue;
 
-            IEnumerable<string> onnxFiles;
+            List<string> onnxFiles;
             try
             {
                 var enumOpts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
-                onnxFiles = Directory.EnumerateFiles(root, "*.onnx", enumOpts);
+                onnxFiles = Directory.EnumerateFiles(root, "*.onnx", enumOpts).ToList();
             }
-            catch
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                Trace.TraceWarning($"[PiperVoiceDiscovery] No se pudieron enumerar voces en '{root}': {ex.Message}");
                 continue;
             }
 
@@ -336,7 +342,10 @@ internal static class PiperVoiceDiscovery
                          ?? TryGetNestedString(doc.RootElement, "espeak", "voice")
                          ?? "";
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Trace.TraceWarning($"[PiperVoiceDiscovery] Metadatos JSON inválidos en '{jsonPath}': {ex.Message}");
+            }
         }
 
         string langCode = rawLocale.Replace('_', '-');

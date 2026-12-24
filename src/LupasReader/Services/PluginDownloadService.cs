@@ -97,10 +97,11 @@ public static class PluginDownloadService
         }
     }
 
-    public static async Task<string?> DownloadFfmpegAsync(IProgress<string>? status, CancellationToken ct)
+    public static async Task<string?> DownloadFfmpegAsync(IProgress<string>? status, CancellationToken ct, string? downloadingLabel = null)
     {
-        status?.Report("Descargando FFmpeg...");
-        var progress = new Progress<double>(pct => status?.Report($"Descargando FFmpeg... {pct:0}%"));
+        string label = string.IsNullOrWhiteSpace(downloadingLabel) ? "Downloading FFmpeg..." : downloadingLabel.Trim();
+        status?.Report(label);
+        var progress = new Progress<double>(pct => status?.Report($"{label} {pct:0}%"));
         return await FfmpegHelper.DownloadWindowsFfmpegAsync(progress, ct).ConfigureAwait(false);
     }
 

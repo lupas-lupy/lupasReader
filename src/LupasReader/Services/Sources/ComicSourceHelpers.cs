@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using LupasReader.Models;
 using SkiaSharp;
 
@@ -50,8 +51,9 @@ public static class ComicSourceHelpers
             using var codec = SKCodec.Create(ms);
             return codec is not null && codec.Info.Width > 0 && codec.Info.Height > 0;
         }
-        catch
+        catch (Exception ex)
         {
+            Trace.TraceWarning($"[ComicSourceHelpers] Error validando bytes de imagen: {ex.Message}");
             return false;
         }
     }
@@ -91,8 +93,9 @@ public static class ComicSourceHelpers
             int nextIdx = idx + (delta > 0 ? 1 : -1);
             return nextIdx >= 0 && nextIdx < siblings.Count ? siblings[nextIdx] : null;
         }
-        catch
+        catch (Exception ex)
         {
+            Trace.TraceWarning($"[ComicSourceHelpers] Error buscando cómic hermano para '{currentPath}': {ex.Message}");
             return null;
         }
     }
@@ -153,8 +156,9 @@ public static class ComicSourceHelpers
                 info.BytesPerPixel * 8,
                 codec.EncodedFormat.ToString().ToUpperInvariant());
         }
-        catch
+        catch (Exception ex)
         {
+            Trace.TraceWarning($"[ComicSourceHelpers] Error identificando imagen: {ex.Message}");
             return null;
         }
     }

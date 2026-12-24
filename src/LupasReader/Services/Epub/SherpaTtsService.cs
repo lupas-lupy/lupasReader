@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Channels;
@@ -173,8 +174,9 @@ public sealed class SherpaTtsService : ITtsService
     private readonly object _sync = new();
     private readonly object _genSync = new();
     private readonly SemaphoreSlim _pipelineGate = new(1, 1);
-    private readonly OpenAlAudioPlayer _player = new();
+    private readonly OpenAlAudioPlayer _player;
     private readonly SherpaModelLeasePool<OfflineTts> _modelPool = new();
+    private readonly LogService? _log;
     private IReadOnlyList<DiscoveredPiperVoice> _discovered = Array.Empty<DiscoveredPiperVoice>();
     private string? _espeakDataDir;
 
@@ -185,8 +187,10 @@ public sealed class SherpaTtsService : ITtsService
     private volatile bool _disposed;
     private volatile string? _lastError;
 
-    public SherpaTtsService()
+    public SherpaTtsService(LogService? log = null)
     {
+        _log = log;
+        _player = new OpenAlAudioPlayer(log);
         RefreshVoices();
     }
 
@@ -238,7 +242,7 @@ public sealed class SherpaTtsService : ITtsService
     }
 
     public IReadOnlyList<TtsAudioOutputChoice> GetAudioOutputs()
-        => OpenAlAudioPlayer.GetOutputDevices();
+        => OpenAlAudioPlayer.GetOutputDevices(_log);
 
     /// <summary>
     /// Synthesizes paragraphs directly to a WAV stream without audio playback, reporting progress [0..1].
@@ -358,6 +362,7 @@ public sealed class SherpaTtsService : ITtsService
             ct = _playCts.Token;
         }
 
+        _player.Stop();
         _player.SetVolume(volume);
         float speed = MapRateToSpeed(rate);
         var sentences = SplitSentencesWithOffsets(text);
@@ -408,6 +413,7 @@ public sealed class SherpaTtsService : ITtsService
             shouldFinalize = _activePipelines == 0;
         }
 
+        _player.Stop();
         _modelPool.Dispose();
         if (shouldFinalize)
             TryFinalizeResources();
@@ -500,9 +506,14 @@ public sealed class SherpaTtsService : ITtsService
                         }
                     }
                 }
-                catch
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception ex)
                 {
                     // Stop cleanly on synthesis error.
+                    LastError = ex.Message;
+                    LogWarn("Error en síntesis Sherpa TTS", ex);
                 }
                 finally
                 {
@@ -535,6 +546,7 @@ public sealed class SherpaTtsService : ITtsService
         catch (Exception ex)
         {
             LastError = ex.Message;
+            LogWarn("Error en pipeline de audio Sherpa TTS", ex);
         }
         finally
         {
@@ -601,9 +613,10 @@ public sealed class SherpaTtsService : ITtsService
                     }
                 }
             }
-            catch
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 // Never let progress reporting break playback.
+                LogWarn("Error actualizando progreso Sherpa TTS", ex);
             }
 
             try { Task.Delay(45, ct).GetAwaiter().GetResult(); }
@@ -723,6 +736,7 @@ public sealed class SherpaTtsService : ITtsService
         catch (Exception ex)
         {
             LastError = ex.Message;
+            LogWarn($"No se pudo cargar el modelo Sherpa '{voice.Id}'", ex);
             return null;
         }
         finally
@@ -747,11 +761,20 @@ public sealed class SherpaTtsService : ITtsService
 
     private void CancelPlaybackLocked()
     {
-        if (_playCts is null) return;
-        try { _playCts.Cancel(); } catch { }
-        try { _playCts.Dispose(); } catch { }
-        _playCts = null;
-        _player.Stop();
+        if (_playCts is not null)
+        {
+            try { _playCts.Cancel(); } catch { }
+            try { _playCts.Dispose(); } catch { }
+            _playCts = null;
+        }
+    }
+
+    private void LogWarn(string message, Exception? ex = null)
+    {
+        if (_log is not null)
+            _log.Warn("SherpaTts", message, ex);
+        else
+            Trace.TraceWarning(ex is null ? $"[SherpaTts] {message}" : $"[SherpaTts] {message}: {ex.Message}");
     }
 
     private static float MapRateToSpeed(int rate)

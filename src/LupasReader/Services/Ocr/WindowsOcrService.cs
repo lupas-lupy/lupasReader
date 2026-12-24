@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using SkiaSharp;
@@ -8,6 +9,12 @@ namespace LupasReader.Services.Ocr;
 public sealed class WindowsOcrService : IOcrService
 {
     public const string SystemLanguageTag = OcrLanguageOption.SystemLanguageTag;
+    private readonly LogService? _log;
+
+    public WindowsOcrService(LogService? logService = null)
+    {
+        _log = logService;
+    }
 
     // WinRT IIDs
     private static readonly Guid IID_IAsyncInfo = new("00000036-0000-0000-C000-000000000046");
@@ -94,9 +101,13 @@ public sealed class WindowsOcrService : IOcrService
                 Marshal.Release(statics);
             }
         }
-        catch
+        catch (Exception ex)
         {
             // Fallback to system language option only
+            if (_log is not null)
+                _log.Warn("WindowsOcr", "No se pudieron enumerar los idiomas OCR de Windows", ex);
+            else
+                Trace.TraceWarning($"[WindowsOcr] Error enumerando idiomas OCR: {ex.Message}");
         }
 
         return list;

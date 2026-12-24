@@ -1,5 +1,4 @@
 using Avalonia;
-using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Styling;
@@ -51,7 +50,7 @@ public partial class App : Application
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            string? initialFile = isReset ? null : ResolveInitialFileArg(desktop.Args);
+            string? initialFile = isReset ? null : ResolveInitialFileArg(desktop.Args, logService);
             var vm = Services.GetRequiredService<MainWindowViewModel>();
             vm.ThemeApplyRequested += ApplyTheme;
 
@@ -115,19 +114,29 @@ public partial class App : Application
     }
 
     private static bool IsResetArg(string[]? args)
-        => args is { Length: 1 } && string.Equals(args[0], "--reset", StringComparison.OrdinalIgnoreCase);
+        => args is not null && args.Any(a => string.Equals(a, "--reset", StringComparison.OrdinalIgnoreCase));
 
-    internal static string? ResolveInitialFileArg(string[]? args)
+    internal static string? ResolveInitialFileArg(string[]? args, LogService? log = null)
     {
-        if (args is null || args.Length != 1) return null;
-        if (IsResetArg(args)) return null;
-        try
+        if (args is null || args.Length == 0 || IsResetArg(args)) return null;
+        foreach (var raw in args)
         {
-            var full = Path.GetFullPath(args[0]);
-            if ((File.Exists(full) && ComicSourceHelpers.IsSupportedComicFile(full)) || Directory.Exists(full))
-                return full;
+            if (string.IsNullOrWhiteSpace(raw) || raw.StartsWith("--", StringComparison.Ordinal))
+                continue;
+            try
+            {
+                var full = Path.GetFullPath(raw);
+                if ((File.Exists(full) && ComicSourceHelpers.IsSupportedComicFile(full)) || Directory.Exists(full))
+                    return full;
+            }
+            catch (Exception ex)
+            {
+                if (log is not null)
+                    log.Warn("Startup", $"Invalid initial CLI path argument '{raw}'", ex);
+                else
+                    System.Diagnostics.Trace.TraceWarning($"[Startup] Invalid initial CLI path argument '{raw}': {ex}");
+            }
         }
-        catch { }
         return null;
     }
 
@@ -145,8 +154,8 @@ public partial class App : Application
         services.AddSingleton(sp => sp.GetRequiredService<SettingsRepository>().Load());
 
         services.AddSingleton<LogService>();
-        services.AddSingleton(_ => LupasReader.Services.Epub.TtsServiceFactory.Create());
-        services.AddSingleton(_ => new LupasReader.Services.Ocr.HybridOcrService());
+        services.AddSingleton(sp => LupasReader.Services.Epub.TtsServiceFactory.Create(sp.GetRequiredService<LogService>()));
+        services.AddSingleton(sp => new LupasReader.Services.Ocr.HybridOcrService(logService: sp.GetRequiredService<LogService>()));
         services.AddSingleton<LupasReader.Services.Ocr.IOcrService>(sp => sp.GetRequiredService<LupasReader.Services.Ocr.HybridOcrService>());
         services.AddSingleton<LupasReader.Services.Translation.ITranslationService, LupasReader.Services.Translation.OnnxTranslationService>();
         services.AddSingleton<LupasReader.Services.Epub.DictionaryService>();

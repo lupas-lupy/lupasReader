@@ -144,7 +144,7 @@
                         </Classes.selected-folder>
 
                         <Border.ContextMenu>
-                          <ContextMenu>
+                          <ContextMenu Opening="SidebarFolderContextMenu_Opening">
                             <MenuItem Header="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).Loc[explorer.ctxBookmarkFolder]}"
                                       Command="{Binding $parent[UserControl].((vm:ExplorerViewModel)DataContext).BookmarkFolderCommand}"
                                       CommandParameter="{Binding}" />

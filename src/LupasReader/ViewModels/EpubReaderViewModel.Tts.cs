@@ -168,14 +168,6 @@ public sealed partial class EpubReaderViewModel
         }
     }
 
-    public void PauseTtsIfSpeaking()
-    {
-        if (_tts is not { IsSupported: true } || !IsTtsPlaying || IsTtsPaused) return;
-        CancelTtsPauseDelay();
-        _tts.Pause();
-        IsTtsPaused = true;
-    }
-
     public (string? VoiceId, string VoiceDisplayName, int Rate, int Volume, int Pitch, int ParagraphPauseMs) GetCurrentTtsVoiceSnapshot()
     {
         var selected = TtsVoiceIndex >= 0 && TtsVoiceIndex < TtsVoices.Count ? TtsVoices[TtsVoiceIndex] : null;
@@ -297,7 +289,7 @@ public sealed partial class EpubReaderViewModel
 
     partial void OnTtsSleepTimerIndexChanged(int value)
     {
-        ConfigureSleepTimer(restartIfPlaying: true);
+        ConfigureSleepTimer();
     }
 
     private void RebuildTtsLanguages()
@@ -417,13 +409,11 @@ public sealed partial class EpubReaderViewModel
             : 0;
     }
 
-    private void ConfigureSleepTimer(bool restartIfPlaying)
+    private void ConfigureSleepTimer()
     {
         _ttsSleepTimer?.Stop();
         int mins = GetSelectedSleepMinutes();
-        if (mins <= 0 || (!IsTtsPlaying && !restartIfPlaying))
-            return;
-        if (!IsTtsPlaying)
+        if (mins <= 0 || !IsTtsPlaying)
             return;
 
         _ttsSleepTimer ??= new DispatcherTimer();
@@ -663,7 +653,7 @@ public sealed partial class EpubReaderViewModel
         IsTtsPlaying = true;
         IsTtsPaused = false;
         if (!wasPlaying)
-            ConfigureSleepTimer(restartIfPlaying: true);
+            ConfigureSleepTimer();
         ContentUpdated?.Invoke();
 
         _ttsAdvancePending = true;

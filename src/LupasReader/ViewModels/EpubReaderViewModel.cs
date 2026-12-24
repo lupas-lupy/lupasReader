@@ -525,8 +525,6 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         TocWidth = Math.Clamp(_ebookSettings.TocWidth, 160, 1600);
         IsTocVisible = _ebookSettings.TocVisible;
         SidePanelTabIndex = Math.Clamp(_ebookSettings.SidePanelTabIndex, 0, 1);
-        OnPropertyChanged(nameof(IsSideTocTab));
-        OnPropertyChanged(nameof(IsSideAnnotationsTab));
         ClickToTurnPage = _ebookSettings.ClickToTurnPage;
         ShowHighlights = _ebookSettings.ShowHighlights;
         _suppressOptionSave = false;

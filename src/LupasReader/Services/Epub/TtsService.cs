@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
@@ -66,16 +67,28 @@ public interface ITtsService : IDisposable
 
 public static class TtsServiceFactory
 {
-    public static ITtsService Create()
+    public static ITtsService Create(LogService? log = null)
     {
         ITtsService? system = null;
         if (OperatingSystem.IsWindows())
         {
-            try { system = new WindowsTtsService(); } catch { system = null; }
+            try { system = new WindowsTtsService(log); }
+            catch (Exception ex)
+            {
+                if (log is not null) log.Warn("Tts", "No se pudo inicializar WindowsTtsService", ex);
+                else Trace.TraceWarning($"[Tts] No se pudo inicializar WindowsTtsService: {ex.Message}");
+                system = null;
+            }
         }
 
         SherpaTtsService? sherpa = null;
-        try { sherpa = new SherpaTtsService(); } catch { sherpa = null; }
+        try { sherpa = new SherpaTtsService(log); }
+        catch (Exception ex)
+        {
+            if (log is not null) log.Warn("Tts", "No se pudo inicializar SherpaTtsService", ex);
+            else Trace.TraceWarning($"[Tts] No se pudo inicializar SherpaTtsService: {ex.Message}");
+            sherpa = null;
+        }
 
         if (system is null && sherpa is null)
             return new NullTtsService();
@@ -309,8 +322,11 @@ public sealed class WindowsTtsService : ITtsService
 
     public event Action<int, int>? SpeechProgress;
 
-    public WindowsTtsService()
+    private readonly LogService? _log;
+
+    public WindowsTtsService(LogService? log = null)
     {
+        _log = log;
         var spVoiceType = Type.GetTypeFromProgID("SAPI.SpVoice")
             ?? throw new PlatformNotSupportedException("SAPI.SpVoice COM class is not available.");
         _spTokenType = Type.GetTypeFromProgID("SAPI.SpObjectToken")
@@ -409,6 +425,12 @@ public sealed class WindowsTtsService : ITtsService
         return fallback;
     }
 
+    private void LogWarn(string message, Exception? ex = null)
+    {
+        if (_log is not null) _log.Warn("WindowsTts", message, ex);
+        else Trace.TraceWarning(ex is null ? $"[WindowsTts] {message}" : $"[WindowsTts] {message}: {ex.Message}");
+    }
+
     private void WorkerLoop()
     {
         try
@@ -417,7 +439,11 @@ public sealed class WindowsTtsService : ITtsService
             {
                 while (!_shutdownRequested && _commands.TryDequeue(out var cmd))
                 {
-                    try { cmd(); } catch { }
+                    try { cmd(); }
+                    catch (Exception ex)
+                    {
+                        LogWarn("Error ejecutando comando en worker Windows TTS", ex);
+                    }
                 }
 
                 if (_shutdownRequested)
@@ -547,7 +573,10 @@ public sealed class WindowsTtsService : ITtsService
                     if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(desc))
                         result.Add(new TtsAudioOutputChoice(id, desc));
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    LogWarn("Error enumerando salida de audio SAPI", ex);
+                }
                 finally
                 {
                     if (itemObj is not null && Marshal.IsComObject(itemObj))
@@ -557,7 +586,10 @@ public sealed class WindowsTtsService : ITtsService
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            LogWarn("Error al obtener salidas de audio SAPI", ex);
+        }
         finally
         {
             if (outputsObj is not null && Marshal.IsComObject(outputsObj))
@@ -848,8 +880,9 @@ public sealed class WindowsTtsService : ITtsService
 
             return System.IO.File.Exists(outputWavPath) && new System.IO.FileInfo(outputWavPath).Length > 44;
         }
-        catch
+        catch (Exception ex)
         {
+            LogWarn("Error sintetizando párrafos a WAV con SAPI", ex);
             return false;
         }
         finally

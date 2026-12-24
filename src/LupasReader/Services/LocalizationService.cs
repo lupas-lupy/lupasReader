@@ -8,7 +8,7 @@ namespace LupasReader.Services;
 
 public sealed record LanguageOption(string Code, string Name);
 
-public sealed class LocalizationService : INotifyPropertyChanged
+public sealed partial class LocalizationService : INotifyPropertyChanged
 {
     public const string FallbackLang = "en";
     public const string BaseLang = "es";
@@ -24,14 +24,16 @@ public sealed class LocalizationService : INotifyPropertyChanged
     ];
 
     private readonly Dictionary<string, Dictionary<string, string>> _dicts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LogService? _log;
 
     public string CurrentSetting { get; private set; } = "auto";
     public string CurrentLanguage { get; private set; } = BaseLang;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public LocalizationService()
+    public LocalizationService(LogService? log = null)
     {
+        _log = log;
         LoadAllLocales();
     }
 
@@ -71,9 +73,10 @@ public sealed class LocalizationService : INotifyPropertyChanged
                         _dicts[lang.Code] = dict;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignorar locale dañado
+                if (_log is not null) _log.Warn("Localization", $"Failed loading locale '{lang.Code}'", ex);
+                else System.Diagnostics.Trace.TraceWarning($"[Localization] Failed loading locale '{lang.Code}': {ex}");
             }
         }
     }
@@ -84,9 +87,7 @@ public sealed class LocalizationService : INotifyPropertyChanged
     {
         CurrentSetting = string.IsNullOrWhiteSpace(setting) ? "auto" : setting;
         CurrentLanguage = ResolveLanguage(CurrentSetting, CultureInfo.CurrentUICulture.Name);
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs("Item"));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs("Item[]"));
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CurrentLanguage)));
     }
 
@@ -125,9 +126,12 @@ public sealed class LocalizationService : INotifyPropertyChanged
         return key;
     }
 
+    [GeneratedRegex("</?(small|strong|b|i)>", RegexOptions.IgnoreCase)]
+    private static partial Regex SmallHtmlTagRegex();
+
     private static string StripSmallHtml(string text)
     {
         if (!text.Contains('<')) return text;
-        return Regex.Replace(text, "</?(small|strong|b|i)>", "", RegexOptions.IgnoreCase);
+        return SmallHtmlTagRegex().Replace(text, "");
     }
 }

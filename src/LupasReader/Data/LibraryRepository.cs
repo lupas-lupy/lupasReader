@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using LupasReader.Models;
+using LupasReader.Services;
 using Microsoft.Data.Sqlite;
 
 namespace LupasReader.Data;
@@ -8,10 +10,12 @@ namespace LupasReader.Data;
 public sealed class LibraryRepository
 {
     private readonly AppDatabase _db;
+    private readonly LogService? _log;
 
-    public LibraryRepository(AppDatabase db)
+    public LibraryRepository(AppDatabase db, LogService? log = null)
     {
         _db = db;
+        _log = log;
     }
 
     private const string LibraryBaseSelectColumns =
@@ -102,7 +106,7 @@ public sealed class LibraryRepository
         }
     }
 
-    private static LibraryEntry ReadLibraryEntry(SqliteDataReader reader, List<string> tags, bool includeCover)
+    private LibraryEntry ReadLibraryEntry(SqliteDataReader reader, List<string> tags, bool includeCover)
     {
         var fp = reader.GetString(0);
         int currentPage = reader.GetInt32(1);
@@ -128,9 +132,9 @@ public sealed class LibraryRepository
             CurrentPage = currentPage,
             TotalPages = totalPages,
             CoverBytes = cover,
-            ImageSettings = DeserializeJson<ComicImageSettings>(imgJson),
-            EbookSettings = DeserializeJson<EbookReaderSettings>(ebookJson),
-            Metadata = DeserializeJson<ComicMetadata>(metaJson),
+            ImageSettings = DeserializeJson<ComicImageSettings>(imgJson, fp),
+            EbookSettings = DeserializeJson<EbookReaderSettings>(ebookJson, fp),
+            Metadata = DeserializeJson<ComicMetadata>(metaJson, fp),
             IsFavorite = isFavorite,
             ReadingState = ResolveReadingState(rawState, currentPage, totalPages),
             CollectionId = collectionId,
@@ -139,11 +143,18 @@ public sealed class LibraryRepository
         };
     }
 
-    private static T? DeserializeJson<T>(string? json) where T : class
+    private T? DeserializeJson<T>(string? json, string filePath) where T : class
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
         try { return JsonSerializer.Deserialize<T>(json); }
-        catch { return null; }
+        catch (JsonException ex)
+        {
+            if (_log is not null)
+                _log.Warn("LibraryRepository", $"JSON inválido ({typeof(T).Name}) para '{filePath}'", ex);
+            else
+                Trace.TraceWarning($"[LibraryRepository] JSON inválido ({typeof(T).Name}) para '{filePath}': {ex.Message}");
+            return null;
+        }
     }
 
     public void TouchOpened(string filePath, int totalPages, ComicImageSettings defaultImageSettings, ComicMetadata? metadata = null)
@@ -424,8 +435,6 @@ public sealed class LibraryRepository
         }
     }
 
-    public void SetReadingState(string filePath, LibraryReadingState state) => SetReadingStates([filePath], state);
-
     public void SetReadingStates(IEnumerable<string> filePaths, LibraryReadingState state)
     {
         var paths = filePaths.Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
@@ -441,7 +450,7 @@ public sealed class LibraryRepository
                 cmd.Transaction = tx;
                 cmd.CommandText = state switch
                 {
-                    LibraryReadingState.Read => $"UPDATE Library SET ReadingState = 2, CurrentPage = CASE WHEN TotalPages > 0 THEN TotalPages ELSE CurrentPage END {PathWhereClause};",
+                    LibraryReadingState.Read => $"UPDATE Library SET ReadingState = 2, CurrentPage = CASE WHEN TotalPages > 0 THEN TotalPages - 1 ELSE CurrentPage END {PathWhereClause};",
                     LibraryReadingState.Unread => $"UPDATE Library SET ReadingState = 0, CurrentPage = 0 {PathWhereClause};",
                     _ => $"UPDATE Library SET ReadingState = 1 {PathWhereClause};"
                 };
@@ -737,28 +746,6 @@ public sealed class LibraryRepository
             cmd.CommandText = "SELECT COUNT(*) FROM Library WHERE CollectionId = $id;";
             cmd.Parameters.AddWithValue("$id", collectionId);
             return Convert.ToInt32(cmd.ExecuteScalar() ?? 0L);
-        }
-    }
-
-    /// <summary>
-    /// Cuenta cuántas colecciones internas (recursivas, sin contar la propia)
-    /// y cuántos elementos tiene el subárbol de una colección.
-    /// </summary>
-    public (int Collections, int Items) GetCollectionSubtreeCounts(long collectionId)
-    {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            var ids = GetSubtreeIds(conn, collectionId);
-            int items = 0;
-            foreach (var id in ids)
-            {
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = "SELECT COUNT(*) FROM Library WHERE CollectionId = $id;";
-                cmd.Parameters.AddWithValue("$id", id);
-                items += Convert.ToInt32(cmd.ExecuteScalar() ?? 0L);
-            }
-            return (ids.Count - 1, items);
         }
     }
 

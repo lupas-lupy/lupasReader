@@ -36,8 +36,6 @@ public partial class ReaderView : UserControl
     private bool _isShiftDown;
     private TopLevel? _shiftTrackingWindow;
 
-    public event Action? NightToggleRequested;
-
     public ReaderView()
     {
         InitializeComponent();
@@ -616,8 +614,6 @@ public partial class ReaderView : UserControl
         var mainWin = this.FindAncestorOfType<MainWindow>();
         if (mainWin?.DataContext is MainWindowViewModel mvm)
             mvm.ToggleNightFilterCommand.Execute(null);
-        else
-            NightToggleRequested?.Invoke();
     }
 
     private void ChapterBtn_Click(object? sender, RoutedEventArgs e)

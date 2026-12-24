@@ -16,7 +16,7 @@
     <TextBlock Text="{Binding Loc[epub.ttsSettings]}" FontWeight="Bold" FontSize="15"
                Foreground="{DynamicResource AccentLightBrush}" />
 
-    <views:TtsSettingsContent />
+    <views:TtsSettingsContent ShowPlaybackOptions="False" />
 
     <Button Classes="primary-btn"
             HorizontalAlignment="Right"

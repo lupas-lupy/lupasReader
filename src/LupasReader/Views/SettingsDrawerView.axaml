@@ -1151,7 +1151,7 @@
                   <Button Classes="secondary-btn" Command="{Binding OpenOcrRapidUrlCommand}"
                           Content="RapidOCR (HF)" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
                   <Button Classes="secondary-btn" Command="{Binding OpenOcrSpanishUrlCommand}"
-                          Content="Español (HF)" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                          Content="{Binding Loc[plugins.ocrSpanishHf]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
                 </WrapPanel>
                 <TextBlock Grid.Row="5" Text="{Binding OcrDownloadStatus}" FontSize="11.5" TextWrapping="Wrap"
                            Foreground="{DynamicResource AccentLightBrush}"

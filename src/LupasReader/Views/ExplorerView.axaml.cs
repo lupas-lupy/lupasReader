@@ -498,6 +498,12 @@ public partial class ExplorerView : UserControl
         return new ContextMenu { ItemsSource = items };
     }
 
+    private void SidebarFolderContextMenu_Opening(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (sender is ContextMenu { DataContext: ExplorerFolderItemViewModel { IsParentEntry: true } })
+            e.Cancel = true;
+    }
+
     private void FileItem_ContextRequested(object? sender, ContextRequestedEventArgs e)
     {
         if (_vm is null) return;
@@ -904,10 +910,13 @@ public partial class ExplorerView : UserControl
             return Math.Max(1, (int)Math.Floor(detailViewportH / rowHeight));
         }
 
-        double cardHeight = _vm.CoverHeight + (_vm.ShowFileSize ? 68.0 : 52.0);
+        double cardHeight = GetEstimatedCardHeight();
         double viewportH = FilesScroll.Viewport.Height > 0 ? FilesScroll.Viewport.Height : FilesScroll.Bounds.Height;
         return Math.Max(1, (int)Math.Floor(viewportH / cardHeight));
     }
+
+    private double GetEstimatedCardHeight()
+        => _vm is null ? 240.0 : _vm.CoverHeight + (_vm.ShowFileSize ? 68.0 : 52.0);
 
     private void ScrollDisplayCardIntoView(int index)
     {
@@ -946,13 +955,19 @@ public partial class ExplorerView : UserControl
         {
             int cols = GetWrapColumns();
             int row = index / Math.Max(1, cols);
-            double cardH = _vm.CoverHeight + (_vm.ShowFileSize ? 68.0 : 52.0);
+            double cardH = GetEstimatedCardHeight();
             targetY = 24.0 + row * (cardH + 16.0);
         }
 
         double maxOffset = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
         double centeredY = Math.Clamp(targetY - scroll.Viewport.Height * 0.25, 0, maxOffset);
         scroll.Offset = new Vector(scroll.Offset.X, centeredY);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            var retry = container.TryGetElement(index);
+            retry?.BringIntoView();
+        }, DispatcherPriority.Loaded);
     }
 
     private void OpenContextMenuForSelectedDisplayItem()

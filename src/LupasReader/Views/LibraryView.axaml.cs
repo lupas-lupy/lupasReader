@@ -157,7 +157,7 @@ public partial class LibraryView : UserControl
                 AllowMultiple = false,
                 FileTypeFilter =
                 [
-                    new FilePickerFileType("Images")
+                    new FilePickerFileType(libVm.Loc["dialog.filterImages"])
                     {
                         Patterns = ["*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp", "*.gif"]
                     }

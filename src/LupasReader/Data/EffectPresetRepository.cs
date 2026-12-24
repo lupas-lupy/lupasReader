@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using LupasReader.Models;
+using LupasReader.Services;
 using Microsoft.Data.Sqlite;
 
 namespace LupasReader.Data;
@@ -15,10 +17,12 @@ public sealed class EffectPresetRepository
 {
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = false };
     private readonly AppDatabase _db;
+    private readonly LogService? _log;
 
-    public EffectPresetRepository(AppDatabase db)
+    public EffectPresetRepository(AppDatabase db, LogService? log = null)
     {
         _db = db;
+        _log = log;
     }
 
     public List<EffectPresetEntry> GetAll()
@@ -106,14 +110,18 @@ public sealed class EffectPresetRepository
         InvertColorsFilter = s.InvertColorsFilter
     };
 
-    private static ComicImageSettings DeserializeSettings(string json)
+    private ComicImageSettings DeserializeSettings(string json)
     {
         try
         {
             return JsonSerializer.Deserialize<ComicImageSettings>(json, JsonOpts) ?? new ComicImageSettings();
         }
-        catch
+        catch (JsonException ex)
         {
+            if (_log is not null)
+                _log.Warn("EffectPresetRepository", "JSON de preset de efectos inválido; usando valores por defecto", ex);
+            else
+                Trace.TraceWarning($"[EffectPresetRepository] JSON de preset inválido: {ex.Message}");
             return new ComicImageSettings();
         }
     }

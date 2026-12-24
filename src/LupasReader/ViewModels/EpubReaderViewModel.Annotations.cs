@@ -42,19 +42,13 @@ public sealed partial class EpubReaderViewModel
     private void SelectSidePanelTab(string tabIdx)
     {
         if (int.TryParse(tabIdx, out int idx))
-        {
             SidePanelTabIndex = Math.Clamp(idx, 0, 1);
-            OnPropertyChanged(nameof(IsSideTocTab));
-            OnPropertyChanged(nameof(IsSideAnnotationsTab));
-        }
     }
 
     [RelayCommand]
     public void OpenAnnotationsPanel()
     {
         SidePanelTabIndex = 1;
-        OnPropertyChanged(nameof(IsSideTocTab));
-        OnPropertyChanged(nameof(IsSideAnnotationsTab));
         IsTocVisible = true;
     }
 

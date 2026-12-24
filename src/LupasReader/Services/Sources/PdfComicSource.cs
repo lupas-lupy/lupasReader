@@ -112,8 +112,9 @@ public sealed class PdfComicSource : IComicSource
         if (bmp is null) return null;
 
         using var image = SKImage.FromBitmap(bmp);
+        if (image is null) return null;
         using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-        return data.ToArray();
+        return data?.ToArray();
     }
 
     private int ComputeRenderDpi(int index)

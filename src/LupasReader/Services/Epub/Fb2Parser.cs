@@ -59,7 +59,7 @@ public static partial class Fb2Parser
             foreach (var child in mainBody.Elements())
             {
                 if (child.Name.LocalName == "section") continue;
-                ParseElementBlocks(child, introBlocks, headingLevel: 1, subToc: null, chapterIndex: 0);
+                ParseElementBlocks(child, introBlocks, headingLevel: 1);
             }
 
             if (introBlocks.Count > 0)
@@ -112,7 +112,7 @@ public static partial class Fb2Parser
                     }
                     else
                     {
-                        ParseElementBlocks(child, blocks, headingLevel: 1, subToc: tocItem, chapterIndex: chIdx, pendingAnchors: bodyAnchors);
+                        ParseElementBlocks(child, blocks, headingLevel: 1, pendingAnchors: bodyAnchors);
                     }
                 }
 
@@ -335,7 +335,7 @@ public static partial class Fb2Parser
             }
             else
             {
-                ParseElementBlocks(child, blocks, headingLevel, parentToc, chapterIndex, pendingAnchors);
+                ParseElementBlocks(child, blocks, headingLevel, pendingAnchors);
             }
         }
     }
@@ -344,8 +344,6 @@ public static partial class Fb2Parser
         XElement el,
         List<EpubContentBlock> blocks,
         int headingLevel,
-        EpubTocItem? subToc,
-        int chapterIndex,
         List<string>? pendingAnchors = null)
     {
         pendingAnchors ??= [];

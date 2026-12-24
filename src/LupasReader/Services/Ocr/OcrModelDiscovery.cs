@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 
@@ -43,7 +44,11 @@ public static class OcrModelDiscovery
     {
         if (Directory.Exists(ExecutableOcrRoot))
             return ExecutableOcrRoot;
-        Directory.CreateDirectory(UserDataOcrRoot);
+        try { Directory.CreateDirectory(UserDataOcrRoot); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning($"[OcrModelDiscovery] No se pudo crear '{UserDataOcrRoot}': {ex.Message}");
+        }
         return UserDataOcrRoot;
     }
 
@@ -70,14 +75,21 @@ public static class OcrModelDiscovery
 
             activeFolder ??= root;
 
-            IEnumerable<string> onnxFiles;
+            List<string> onnxFiles;
             try
             {
-                onnxFiles = Directory.EnumerateFiles(root, "*.onnx", SearchOption.AllDirectories)
-                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase);
+                var enumOpts = new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true
+                };
+                onnxFiles = Directory.EnumerateFiles(root, "*.onnx", enumOpts)
+                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
             }
-            catch
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                Trace.TraceWarning($"[OcrModelDiscovery] No se pudo enumerar modelos en '{root}': {ex.Message}");
                 continue;
             }
 

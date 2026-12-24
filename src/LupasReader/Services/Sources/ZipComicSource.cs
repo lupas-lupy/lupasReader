@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using LupasReader.Models;
 using SkiaSharp;
@@ -11,6 +12,7 @@ public sealed class ZipComicSource : IComicSource
 {
     private readonly FileStream _stream;
     private readonly ZipArchive _archive;
+    private readonly ZipArchiveEntry[] _pageEntries;
     private readonly SemaphoreSlim _ioLock = new(1, 1);
     private volatile bool _disposed;
     private int _resourcesDisposed;
@@ -49,7 +51,10 @@ public sealed class ZipComicSource : IComicSource
                     _comicInfoRelPath = ComicSourceHelpers.NormalizeRelativePath(xmlEntry.FullName);
                     Metadata = ComicInfoParser.Parse(_comicInfoBytes);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    Trace.TraceWarning($"[ZipComicSource] Error leyendo ComicInfo.xml en '{filePath}': {ex.Message}");
+                }
             }
 
             var rawEntries = _archive.Entries
@@ -60,9 +65,11 @@ public sealed class ZipComicSource : IComicSource
                 .ToList();
 
             var pages = new List<ComicPage>(rawEntries.Count);
+            _pageEntries = new ZipArchiveEntry[rawEntries.Count];
             for (int i = 0; i < rawEntries.Count; i++)
             {
                 var (entry, rel) = rawEntries[i];
+                _pageEntries[i] = entry;
                 pages.Add(new ComicPage(
                     i,
                     ComicSourceHelpers.GetFileName(rel),
@@ -86,7 +93,6 @@ public sealed class ZipComicSource : IComicSource
     public async Task<byte[]?> GetPageBytesAsync(int index, CancellationToken ct = default)
     {
         if (_disposed || index < 0 || index >= Pages.Count) return null;
-        var entryKey = Pages[index].EntryKey;
 
         try
         {
@@ -101,8 +107,7 @@ public sealed class ZipComicSource : IComicSource
         try
         {
             if (_disposed) return null;
-            var entry = _archive.GetEntry(entryKey);
-            if (entry is null) return null;
+            var entry = _pageEntries[index];
 
             await using var entryStream = entry.Open();
             using var ms = new MemoryStream(entry.Length > 0 && entry.Length < int.MaxValue ? (int)entry.Length : 65536);
@@ -169,7 +174,10 @@ public sealed class ZipComicSource : IComicSource
         {
             _archive.Dispose();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning($"[ZipComicSource] Error al cerrar '{FilePath}': {ex.Message}");
+        }
         finally
         {
             try { _ioLock.Release(); } catch (ObjectDisposedException) { }

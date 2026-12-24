@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace LupasReader.Services.Sources;
 
 public static class ComicSourceFactory
@@ -48,7 +50,7 @@ public static class ComicSourceFactory
         {
             Span<byte> header = stackalloc byte[264];
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            int read = fs.Read(header);
+            int read = fs.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
             if (read < 4) return null;
 
             // ZIP: PK\x03\x04, PK\x05\x06, PK\x07\x08
@@ -84,8 +86,9 @@ public static class ComicSourceFactory
 
             return null;
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
+            Trace.TraceWarning($"[ComicSourceFactory] No se pudo detectar la cabecera de '{filePath}': {ex.Message}");
             return null;
         }
     }

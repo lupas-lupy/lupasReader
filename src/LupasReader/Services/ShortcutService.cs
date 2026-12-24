@@ -355,15 +355,6 @@ public sealed class ShortcutService
             _repo.SaveOverride(action, slot, norm);
     }
 
-    public void ResetSlot(ShortcutAction action, int slot)
-    {
-        var def = _definitionsByAction[action];
-        if (slot < 0 || slot >= def.Defaults.Length) return;
-        _activeBindings[(action, slot)] = def.Defaults[slot].Normalized();
-        _repo.DeleteOverride(action, slot);
-        ShortcutsChanged?.Invoke();
-    }
-
     public void ResetAction(ShortcutAction action)
     {
         var def = _definitionsByAction[action];

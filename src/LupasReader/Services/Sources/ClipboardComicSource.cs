@@ -22,6 +22,7 @@ public sealed class ClipboardComicSource : IComicSource
 
     public ClipboardComicSource(byte[] imageBytes)
     {
+        ArgumentNullException.ThrowIfNull(imageBytes);
         _imageBytes = imageBytes;
         string name = "clipboard.png";
         FilePath = PathPrefix + Guid.NewGuid().ToString("N");
@@ -41,24 +42,11 @@ public sealed class ClipboardComicSource : IComicSource
     public Task<ImageMetadataInfo?> GetPageInfoAsync(int index, CancellationToken ct = default)
     {
         if (index != 0) return Task.FromResult<ImageMetadataInfo?>(null);
-        using var bmp = SKBitmap.Decode(_imageBytes);
-        if (bmp is null) return Task.FromResult<ImageMetadataInfo?>(null);
-        var info = bmp.Info;
-        string fmt = IdentifyFormat(_imageBytes);
-        return Task.FromResult<ImageMetadataInfo?>(new ImageMetadataInfo(
-            info.Width, info.Height, info.BytesPerPixel * 8, fmt));
+        return Task.FromResult(ComicSourceHelpers.IdentifyImage(_imageBytes));
     }
 
     public void Dispose()
     {
         // Nada que liberar: los bytes son inmutables y el bitmap se decodifica por petición.
-    }
-
-    private static string IdentifyFormat(byte[] bytes)
-    {
-        if (bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == (byte)'P') return "PNG";
-        if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8) return "JPEG";
-        if (bytes.Length >= 2 && bytes[0] == (byte)'B' && bytes[1] == (byte)'M') return "BMP";
-        return "Image";
     }
 }

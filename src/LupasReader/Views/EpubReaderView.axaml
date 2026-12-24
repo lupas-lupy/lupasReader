@@ -788,19 +788,19 @@
               </WrapPanel>
 
               <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" Margin="0,4,0,0">
-                <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding Loc[comic.metaWriter]}" FontSize="12.5" FontWeight="SemiBold"
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding Loc[epub.metaAuthor]}" FontSize="12.5" FontWeight="SemiBold"
                            Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,10,4"
                            IsVisible="{Binding Metadata.Writer, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                 <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Metadata.Writer}" FontSize="12.5" TextWrapping="Wrap" Margin="0,0,0,4"
                            IsVisible="{Binding Metadata.Writer, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
 
-                <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding Loc[comic.metaPenciller]}" FontSize="12.5" FontWeight="SemiBold"
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding Loc[epub.metaIllustrator]}" FontSize="12.5" FontWeight="SemiBold"
                            Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,10,4"
                            IsVisible="{Binding Metadata.Penciller, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                 <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Metadata.Penciller}" FontSize="12.5" TextWrapping="Wrap" Margin="0,0,0,4"
                            IsVisible="{Binding Metadata.Penciller, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
 
-                <TextBlock Grid.Row="2" Grid.Column="0" Text="{Binding Loc[comic.metaPublisher]}" FontSize="12.5" FontWeight="SemiBold"
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="{Binding Loc[epub.metaPublisher]}" FontSize="12.5" FontWeight="SemiBold"
                            Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,10,4"
                            IsVisible="{Binding Metadata.Publisher, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                 <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Metadata.Publisher}" FontSize="12.5" TextWrapping="Wrap" Margin="0,0,0,4"
