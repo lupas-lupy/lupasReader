@@ -28,10 +28,14 @@ public partial class ExplorerView : UserControl
             if (w >= 260)
                 _vm.SidebarWidth = w;
         };
+        SidebarSplitGrid.SizeChanged += (_, _) => UpdateBookmarksRowMaxHeight();
         BookmarksSplitter.DragCompleted += (_, _) =>
         {
             if (_vm is null || !_vm.IsBookmarksPanelOpen) return;
-            double h = SidebarSplitGrid.RowDefinitions[0].ActualHeight;
+            var row0 = SidebarSplitGrid.RowDefinitions[0];
+            double h = row0.ActualHeight;
+            if (double.IsFinite(row0.MaxHeight))
+                h = Math.Min(h, row0.MaxHeight);
             if (h >= 110)
                 _vm.BookmarksHeight = h;
         };
@@ -253,18 +257,47 @@ public partial class ExplorerView : UserControl
         }
     }
 
-    private void ApplyBookmarksRowLayout()
+    private void UpdateBookmarksRowMaxHeight()
     {
-        var row = SidebarSplitGrid.RowDefinitions[0];
+        var row0 = SidebarSplitGrid.RowDefinitions[0];
+        var row2 = SidebarSplitGrid.RowDefinitions[2];
+        row2.MinHeight = 110;
+
         if (_vm is { IsBookmarksPanelOpen: true })
         {
-            row.MinHeight = 110;
-            row.Height = new GridLength(Math.Max(110, _vm.BookmarksHeight), GridUnitType.Pixel);
+            double maxH = SidebarSplitGrid.Bounds.Height > 0
+                ? Math.Max(110, SidebarSplitGrid.Bounds.Height - 6 - 110)
+                : double.PositiveInfinity;
+            row0.MaxHeight = maxH;
+            if (double.IsFinite(maxH) && row0.Height.IsAbsolute && row0.Height.Value > maxH)
+                row0.Height = new GridLength(maxH, GridUnitType.Pixel);
         }
         else
         {
-            row.MinHeight = 0;
-            row.Height = new GridLength(0, GridUnitType.Pixel);
+            row0.MaxHeight = double.PositiveInfinity;
+        }
+    }
+
+    private void ApplyBookmarksRowLayout()
+    {
+        var row0 = SidebarSplitGrid.RowDefinitions[0];
+        var row2 = SidebarSplitGrid.RowDefinitions[2];
+        row2.MinHeight = 110;
+
+        if (_vm is { IsBookmarksPanelOpen: true })
+        {
+            row0.MinHeight = 110;
+            UpdateBookmarksRowMaxHeight();
+            double clamped = Math.Max(110, _vm.BookmarksHeight);
+            if (double.IsFinite(row0.MaxHeight))
+                clamped = Math.Min(clamped, row0.MaxHeight);
+            row0.Height = new GridLength(clamped, GridUnitType.Pixel);
+        }
+        else
+        {
+            row0.MinHeight = 0;
+            row0.MaxHeight = double.PositiveInfinity;
+            row0.Height = new GridLength(0, GridUnitType.Pixel);
         }
     }
 
@@ -596,9 +629,21 @@ public partial class ExplorerView : UserControl
         }
     }
 
+    private void PropertiesBody_KeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && _vm is { IsPropertiesDialogOpen: true })
+        {
+            _vm.ClosePropertiesDialogCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
     public bool HandleExplorerKeyDown(KeyEventArgs e, ShortcutService? shortcuts = null)
     {
         if (_vm is null) return false;
+        bool isTextBoxTarget = e.Source is TextBox ||
+                               TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox;
+
         if (_vm.IsNewCollectionDialogOpen)
         {
             if (e.Key == Key.Escape)
@@ -607,18 +652,47 @@ public partial class ExplorerView : UserControl
                 e.Handled = true;
                 return true;
             }
-            return false;
+            if (isTextBoxTarget) return false;
+            e.Handled = true;
+            return true;
         }
-        if (_vm.IsBookmarkDialogOpen || _vm.IsMissingBookmarkDialogOpen || _vm.IsPropertiesDialogOpen) return false;
-        if (_vm.IsCollectionExistsDialogOpen)
+        if (_vm.IsBookmarkDialogOpen)
         {
             if (e.Key == Key.Escape)
             {
-                _vm.CancelCollectionExistsDialogCommand.Execute(null);
+                _vm.CancelBookmarkDialogCommand.Execute(null);
                 e.Handled = true;
                 return true;
             }
-            return false;
+            if (isTextBoxTarget) return false;
+            e.Handled = true;
+            return true;
+        }
+        if (_vm.IsMissingBookmarkDialogOpen)
+        {
+            if (e.Key == Key.Escape)
+                _vm.CancelDeleteMissingBookmarkCommand.Execute(null);
+            e.Handled = true;
+            return true;
+        }
+        if (_vm.IsPropertiesDialogOpen)
+        {
+            if (e.Key == Key.Escape)
+            {
+                _vm.ClosePropertiesDialogCommand.Execute(null);
+                e.Handled = true;
+                return true;
+            }
+            if (isTextBoxTarget) return false;
+            e.Handled = true;
+            return true;
+        }
+        if (_vm.IsCollectionExistsDialogOpen)
+        {
+            if (e.Key == Key.Escape)
+                _vm.CancelCollectionExistsDialogCommand.Execute(null);
+            e.Handled = true;
+            return true;
         }
         if (_vm.IsEditingPath || e.Source is TextBox) return false;
         if (e.KeyModifiers.HasFlag(KeyModifiers.Alt)) return false;

@@ -68,6 +68,12 @@ public static class PiperVoiceCatalog
         int us = voiceId.IndexOf('_');
         string fam = us > 0 ? voiceId[..us] : voiceId;
 
+        var enumOpts = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true
+        };
+
         foreach (var root in roots)
         {
             if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
@@ -76,8 +82,36 @@ public static class PiperVoiceCatalog
             string onnxPath = Path.Combine(root, fam, voiceId, $"{voiceId}.onnx");
             if (File.Exists(onnxPath) && new FileInfo(onnxPath).Length > 0)
                 return true;
+
+            try
+            {
+                foreach (var match in Directory.EnumerateFiles(root, $"{voiceId}.onnx", enumOpts))
+                {
+                    if (IsInsidePreparedFolder(match, root)) continue;
+                    if (new FileInfo(match).Length > 0)
+                        return true;
+                }
+            }
+            catch
+            {
+                // Ignore inaccessible roots.
+            }
         }
 
         return false;
+    }
+
+    internal static bool IsInsidePreparedFolder(string filePath, string rootPath)
+    {
+        try
+        {
+            string rel = Path.GetRelativePath(rootPath, filePath);
+            var parts = rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return parts.Any(p => string.Equals(p, ".prepared", StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

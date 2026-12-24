@@ -48,7 +48,7 @@ public static class TranslationModelCatalog
         new("encoder_model_quantized.onnx", "onnx/encoder_model_quantized.onnx"),
         new("decoder_model_merged_quantized.onnx", "onnx/decoder_model_merged_quantized.onnx"),
         new("source.spm", "source.spm"),
-        new("target.spm", "target.spm"),
+        new("target.spm", "target.spm", Optional: true),
         new("vocab.json", "vocab.json"),
         new("config.json", "config.json"),
         new("generation_config.json", "generation_config.json", Optional: true)
@@ -59,7 +59,7 @@ public static class TranslationModelCatalog
         new("encoder_model.onnx", "onnx/encoder_model.onnx"),
         new("decoder_model_merged.onnx", "onnx/decoder_model_merged.onnx"),
         new("source.spm", "source.spm"),
-        new("target.spm", "target.spm"),
+        new("target.spm", "target.spm", Optional: true),
         new("vocab.json", "vocab.json"),
         new("config.json", "config.json"),
         new("generation_config.json", "generation_config.json", Optional: true)

@@ -6,6 +6,7 @@ namespace LupasReader.ViewModels;
 public sealed partial class TabViewModel : ViewModelBase, IDisposable
 {
     private readonly LocalizationService _loc;
+    private bool _ownsExplorer;
 
     public string Id { get; } = Guid.NewGuid().ToString("N")[..8];
 
@@ -32,20 +33,26 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         _loc = loc;
         _title = loc["tabs.library"];
         _toolTipText = loc["tabs.library"];
-        _loc.PropertyChanged += (_, _) =>
+        _loc.PropertyChanged += OnLocalizationPropertyChanged;
+    }
+
+    private void OnLocalizationPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (IsExplorerMode || IsPendingExplorer)
         {
-            if (IsExplorerMode || IsPendingExplorer)
+            Title = _loc["tabs.explorer"];
+            if (IsExplorerMode)
             {
-                Title = _loc["tabs.explorer"];
-                if (IsExplorerMode)
-                    ToolTipText = _loc["tabs.explorer"];
+                ToolTipText = Explorer is not null && !string.IsNullOrWhiteSpace(Explorer.CurrentPath)
+                    ? Explorer.CurrentPath
+                    : _loc["tabs.explorer"];
             }
-            else if (!IsReaderMode && !IsEpubMode && !IsPending)
-            {
-                Title = _loc["tabs.library"];
-                ToolTipText = _loc["tabs.library"];
-            }
-        };
+        }
+        else if (!IsReaderMode && !IsEpubMode && !IsPending)
+        {
+            Title = _loc["tabs.library"];
+            ToolTipText = _loc["tabs.library"];
+        }
     }
 
     public void SetPending(string path, int page = 0, bool addToLibrary = true)
@@ -80,13 +87,16 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
     public void SetReader(ReaderViewModel reader)
     {
         ClearPending();
-        Reader?.Dispose();
+        if (!ReferenceEquals(Reader, reader))
+        {
+            Reader?.SaveProgressNow();
+            Reader?.Dispose();
+        }
         EpubReader?.SaveProgressNow();
         EpubReader?.Dispose();
         EpubReader = null;
         IsEpubMode = false;
-        Explorer = null;
-        IsExplorerMode = false;
+        ReleaseExplorer();
         Reader = reader;
         IsReaderMode = true;
         Title = reader.ComicTitle;
@@ -101,9 +111,12 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         Reader?.Dispose();
         Reader = null;
         IsReaderMode = false;
-        Explorer = null;
-        IsExplorerMode = false;
-        EpubReader?.Dispose();
+        ReleaseExplorer();
+        if (!ReferenceEquals(EpubReader, epubReader))
+        {
+            EpubReader?.SaveProgressNow();
+            EpubReader?.Dispose();
+        }
         EpubReader = epubReader;
         IsEpubMode = true;
         Title = epubReader.BookTitle;
@@ -111,7 +124,7 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(IsAnyReaderMode));
     }
 
-    public void SetExplorer(ExplorerViewModel explorer)
+    public void SetExplorer(ExplorerViewModel explorer, bool ownsInstance = false)
     {
         ClearPending();
         Reader?.SaveProgressNow();
@@ -122,11 +135,25 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         EpubReader?.Dispose();
         EpubReader = null;
         IsEpubMode = false;
+        if (!ReferenceEquals(Explorer, explorer))
+            ReleaseExplorer();
         Explorer = explorer;
+        _ownsExplorer = ownsInstance;
         IsExplorerMode = true;
         Title = _loc["tabs.explorer"];
-        ToolTipText = _loc["tabs.explorer"];
+        ToolTipText = string.IsNullOrWhiteSpace(explorer.CurrentPath) ? _loc["tabs.explorer"] : explorer.CurrentPath;
         OnPropertyChanged(nameof(IsAnyReaderMode));
+    }
+
+    private void ReleaseExplorer()
+    {
+        var exp = Explorer;
+        bool shouldDispose = _ownsExplorer;
+        Explorer = null;
+        _ownsExplorer = false;
+        IsExplorerMode = false;
+        if (shouldDispose && exp is not null)
+            exp.Dispose();
     }
 
     public void ResetToLibrary()
@@ -140,8 +167,7 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
         EpubReader?.Dispose();
         EpubReader = null;
         IsEpubMode = false;
-        Explorer = null;
-        IsExplorerMode = false;
+        ReleaseExplorer();
         Title = _loc["tabs.library"];
         ToolTipText = _loc["tabs.library"];
         OnPropertyChanged(nameof(IsAnyReaderMode));
@@ -149,11 +175,16 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
 
     public void Dispose()
     {
+        _loc.PropertyChanged -= OnLocalizationPropertyChanged;
         Reader?.SaveProgressNow();
         Reader?.Dispose();
         Reader = null;
+        IsReaderMode = false;
         EpubReader?.SaveProgressNow();
         EpubReader?.Dispose();
         EpubReader = null;
+        IsEpubMode = false;
+        // Dispose only non-singleton Explorer instances owned by this tab.
+        ReleaseExplorer();
     }
 }

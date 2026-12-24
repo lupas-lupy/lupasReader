@@ -7,7 +7,6 @@ namespace LupasReader.Data;
 public sealed class ShortcutRepository
 {
     private readonly AppDatabase _db;
-    private readonly object _lock = new();
 
     public ShortcutRepository(AppDatabase db)
     {
@@ -17,7 +16,7 @@ public sealed class ShortcutRepository
     public Dictionary<(string ActionId, int Slot), ShortcutBinding> LoadOverrides()
     {
         var result = new Dictionary<(string ActionId, int Slot), ShortcutBinding>();
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -43,7 +42,7 @@ public sealed class ShortcutRepository
     public void SaveOverride(ShortcutAction action, int slot, ShortcutBinding binding)
     {
         var norm = binding.Normalized();
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -64,7 +63,7 @@ public sealed class ShortcutRepository
 
     public void DeleteOverride(ShortcutAction action, int slot)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -77,7 +76,7 @@ public sealed class ShortcutRepository
 
     public void DeleteOverridesForAction(ShortcutAction action)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -87,9 +86,50 @@ public sealed class ShortcutRepository
         }
     }
 
+    public void ApplyChanges(IReadOnlyList<(ShortcutAction Action, int Slot, ShortcutBinding? BindingOrDelete)> changes)
+    {
+        if (changes.Count == 0) return;
+        lock (_db.SyncRoot)
+        {
+            using var conn = _db.CreateConnection();
+            using var tx = conn.BeginTransaction();
+            foreach (var (action, slot, bindingOrDelete) in changes)
+            {
+                if (bindingOrDelete is null)
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "DELETE FROM Shortcuts WHERE ActionId = $actionId AND Slot = $slot;";
+                    cmd.Parameters.AddWithValue("$actionId", action.ToString());
+                    cmd.Parameters.AddWithValue("$slot", slot);
+                    cmd.ExecuteNonQuery();
+                }
+                else
+                {
+                    var norm = bindingOrDelete.Value.Normalized();
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = """
+                        INSERT INTO Shortcuts (ActionId, Slot, Key, Modifiers)
+                        VALUES ($actionId, $slot, $key, $modifiers)
+                        ON CONFLICT(ActionId, Slot) DO UPDATE SET
+                            Key = excluded.Key,
+                            Modifiers = excluded.Modifiers;
+                        """;
+                    cmd.Parameters.AddWithValue("$actionId", action.ToString());
+                    cmd.Parameters.AddWithValue("$slot", slot);
+                    cmd.Parameters.AddWithValue("$key", norm.Key.ToString());
+                    cmd.Parameters.AddWithValue("$modifiers", (int)norm.Modifiers);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+            tx.Commit();
+        }
+    }
+
     public void ResetAll()
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();

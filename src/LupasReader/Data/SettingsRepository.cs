@@ -9,7 +9,6 @@ public sealed class SettingsRepository
     public const string DefaultViewModeKey = "DefaultViewMode";
 
     private readonly AppDatabase _db;
-    private readonly object _lock = new();
 
     public SettingsRepository(AppDatabase db)
     {
@@ -19,7 +18,7 @@ public sealed class SettingsRepository
     public AppSettings Load()
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -118,6 +117,8 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.TtsDimReadText), out v) && bool.TryParse(v, out b)) s.TtsDimReadText = b;
 
         if (map.TryGetValue(nameof(AppSettings.ExplorerRememberDriveFolder), out v) && bool.TryParse(v, out b)) s.ExplorerRememberDriveFolder = b;
+        if (map.TryGetValue(nameof(AppSettings.ExplorerClearFilterOnNavigate), out v) && bool.TryParse(v, out b)) s.ExplorerClearFilterOnNavigate = b;
+        if (map.TryGetValue(nameof(AppSettings.ExplorerAllowMultipleTabs), out v) && bool.TryParse(v, out b)) s.ExplorerAllowMultipleTabs = b;
         if (map.TryGetValue(nameof(AppSettings.AddToLibraryFromExplorer), out v) && bool.TryParse(v, out b)) s.AddToLibraryFromExplorer = b;
         if (map.TryGetValue(nameof(AppSettings.AddToLibraryFromExternal), out v) && bool.TryParse(v, out b)) s.AddToLibraryFromExternal = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerLastFolder), out v)) s.ExplorerLastFolder = v;
@@ -185,7 +186,7 @@ public sealed class SettingsRepository
             _ => value.ToString() ?? ""
         };
 
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -282,6 +283,8 @@ public sealed class SettingsRepository
             (nameof(AppSettings.TtsTrackingMode), s.TtsTrackingMode),
             (nameof(AppSettings.TtsDimReadText), s.TtsDimReadText),
             (nameof(AppSettings.ExplorerRememberDriveFolder), s.ExplorerRememberDriveFolder),
+            (nameof(AppSettings.ExplorerClearFilterOnNavigate), s.ExplorerClearFilterOnNavigate),
+            (nameof(AppSettings.ExplorerAllowMultipleTabs), s.ExplorerAllowMultipleTabs),
             (nameof(AppSettings.AddToLibraryFromExplorer), s.AddToLibraryFromExplorer),
             (nameof(AppSettings.AddToLibraryFromExternal), s.AddToLibraryFromExternal),
             (nameof(AppSettings.ExplorerLastFolder), s.ExplorerLastFolder),
@@ -335,7 +338,7 @@ public sealed class SettingsRepository
             (nameof(AppSettings.GuidedViewHighlightFillOpacity), s.GuidedViewHighlightFillOpacity),
         };
 
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var tx = conn.BeginTransaction();

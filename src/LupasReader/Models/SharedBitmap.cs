@@ -10,19 +10,23 @@ namespace LupasReader.Models;
 public sealed class SharedBitmap
 {
     private SKBitmap? _bitmap;
-    private int _refCount = 1;
+    private int _refCount;
 
     public int Width { get; }
     public int Height { get; }
 
-    public SharedBitmap(SKBitmap bitmap)
+    public SharedBitmap(SKBitmap bitmap, int initialRefCount = 1)
     {
+        ArgumentNullException.ThrowIfNull(bitmap);
+        ArgumentOutOfRangeException.ThrowIfLessThan(initialRefCount, 1);
+
         _bitmap = bitmap;
+        _refCount = initialRefCount;
         Width = bitmap.Width;
         Height = bitmap.Height;
     }
 
-    public SKBitmap? Bitmap => Volatile.Read(ref _refCount) > 0 ? _bitmap : null;
+    public SKBitmap? Bitmap => Volatile.Read(ref _refCount) > 0 ? Volatile.Read(ref _bitmap) : null;
 
     public bool TryAddRef()
     {
@@ -37,11 +41,21 @@ public sealed class SharedBitmap
 
     public void Release()
     {
-        int next = Interlocked.Decrement(ref _refCount);
-        if (next == 0)
+        while (true)
         {
-            var bmp = Interlocked.Exchange(ref _bitmap, null);
-            bmp?.Dispose();
+            int current = Volatile.Read(ref _refCount);
+            if (current <= 0) return;
+
+            int next = current - 1;
+            if (Interlocked.CompareExchange(ref _refCount, next, current) == current)
+            {
+                if (next == 0)
+                {
+                    var bmp = Interlocked.Exchange(ref _bitmap, null);
+                    bmp?.Dispose();
+                }
+                return;
+            }
         }
     }
 }

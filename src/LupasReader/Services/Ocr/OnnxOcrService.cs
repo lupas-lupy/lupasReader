@@ -13,18 +13,202 @@ using SkiaSharp;
 namespace LupasReader.Services.Ocr;
 
 /// <summary>
+/// Thread-safe reference-counted wrapper keeping a native ONNX session alive until all in-flight leases finish.
+/// </summary>
+internal sealed class RefCountedSession<TSession> where TSession : class, IDisposable
+{
+    private TSession? _value;
+    private int _refCount = 1;
+
+    public RefCountedSession(TSession value)
+    {
+        _value = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    public TSession? Value => Volatile.Read(ref _value);
+
+    public bool TryAddRef()
+    {
+        while (true)
+        {
+            int current = Volatile.Read(ref _refCount);
+            if (current <= 0)
+                return false;
+            if (Interlocked.CompareExchange(ref _refCount, current + 1, current) == current)
+                return true;
+        }
+    }
+
+    public void Release()
+    {
+        int remaining = Interlocked.Decrement(ref _refCount);
+        if (remaining == 0)
+        {
+            Interlocked.Exchange(ref _value, null)?.Dispose();
+        }
+        else if (remaining < 0)
+        {
+            Interlocked.Increment(ref _refCount);
+        }
+    }
+}
+
+internal readonly struct SessionLease<TSession> : IDisposable where TSession : class, IDisposable
+{
+    private readonly RefCountedSession<TSession>? _holder;
+    private readonly TSession? _value;
+
+    public SessionLease(RefCountedSession<TSession> holder, TSession value)
+    {
+        _holder = holder;
+        _value = value;
+    }
+
+    public TSession Value => _value ?? throw new ObjectDisposedException(nameof(SessionLease<TSession>));
+
+    public void Dispose()
+    {
+        _holder?.Release();
+    }
+}
+
+/// <summary>
+/// Coordinates lifetime of cached detector and recognizer sessions so Refresh/Dispose never
+/// frees a native session while an inference call holds a lease.
+/// </summary>
+internal sealed class OnnxSessionPool<TSession> : IDisposable where TSession : class, IDisposable
+{
+    private readonly object _sync = new();
+    private bool _disposed;
+    private RefCountedSession<TSession>? _detSession;
+    private string? _loadedDetPath;
+    private readonly Dictionary<string, (RefCountedSession<TSession> Session, IReadOnlyList<string> Charset)> _recSessions =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    public bool IsDisposed
+    {
+        get
+        {
+            lock (_sync)
+                return _disposed;
+        }
+    }
+
+    public (SessionLease<TSession> Det, SessionLease<TSession> Rec, IReadOnlyList<string> Charset) Acquire(
+        string detPath,
+        string recPath,
+        Func<string, TSession> detFactory,
+        Func<string, (TSession Session, IReadOnlyList<string> Charset)> recFactory)
+    {
+        RefCountedSession<TSession>? oldDetToRelease = null;
+        RefCountedSession<TSession> detHolder;
+        TSession detValue;
+        RefCountedSession<TSession> recHolder;
+        TSession? recValue;
+        IReadOnlyList<string> charset;
+
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            if (_detSession is null || !string.Equals(_loadedDetPath, detPath, StringComparison.OrdinalIgnoreCase))
+            {
+                var createdDet = detFactory(detPath);
+                oldDetToRelease = _detSession;
+                _detSession = new RefCountedSession<TSession>(createdDet);
+                _loadedDetPath = detPath;
+            }
+
+            if (!_recSessions.TryGetValue(recPath, out var recEntry))
+            {
+                var (createdRec, loadedCharset) = recFactory(recPath);
+                recEntry = (new RefCountedSession<TSession>(createdRec), loadedCharset);
+                _recSessions[recPath] = recEntry;
+            }
+
+            detHolder = _detSession;
+            recHolder = recEntry.Session;
+            charset = recEntry.Charset;
+
+            if (!detHolder.TryAddRef())
+                throw new ObjectDisposedException(nameof(OnnxSessionPool<TSession>));
+
+            detValue = detHolder.Value ?? throw new ObjectDisposedException(nameof(OnnxSessionPool<TSession>));
+
+            if (!recHolder.TryAddRef())
+            {
+                detHolder.Release();
+                throw new ObjectDisposedException(nameof(OnnxSessionPool<TSession>));
+            }
+
+            recValue = recHolder.Value;
+            if (recValue is null)
+            {
+                recHolder.Release();
+                detHolder.Release();
+                throw new ObjectDisposedException(nameof(OnnxSessionPool<TSession>));
+            }
+        }
+
+        oldDetToRelease?.Release();
+
+        return (new SessionLease<TSession>(detHolder, detValue), new SessionLease<TSession>(recHolder, recValue), charset);
+    }
+
+    public void Refresh()
+    {
+        List<RefCountedSession<TSession>> toRelease;
+        lock (_sync)
+        {
+            toRelease = DetachAllLocked();
+        }
+
+        foreach (var holder in toRelease)
+            holder.Release();
+    }
+
+    public void Dispose()
+    {
+        List<RefCountedSession<TSession>> toRelease;
+        lock (_sync)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            toRelease = DetachAllLocked();
+        }
+
+        foreach (var holder in toRelease)
+            holder.Release();
+    }
+
+    private List<RefCountedSession<TSession>> DetachAllLocked()
+    {
+        var list = new List<RefCountedSession<TSession>>(_recSessions.Count + 1);
+        if (_detSession is not null)
+        {
+            list.Add(_detSession);
+            _detSession = null;
+            _loadedDetPath = null;
+        }
+
+        foreach (var entry in _recSessions.Values)
+            list.Add(entry.Session);
+        _recSessions.Clear();
+        return list;
+    }
+}
+
+/// <summary>
 /// Cross-platform neural OCR engine powered by ONNX Runtime and PaddleOCR / RapidOCR models.
 /// </summary>
 public sealed class OnnxOcrService : IOcrService, IDisposable
 {
     private readonly object _sync = new();
     private readonly Func<OcrModelInventory> _inventoryProvider;
+    private readonly OnnxSessionPool<InferenceSession> _sessionPool = new();
 
     private OcrModelInventory? _cachedInventory;
-    private InferenceSession? _detSession;
-    private string? _loadedDetPath;
-    private readonly Dictionary<string, (InferenceSession Session, IReadOnlyList<string> Charset)> _recSessions =
-        new(StringComparer.OrdinalIgnoreCase);
 
     public OnnxOcrService(Func<OcrModelInventory>? inventoryProvider = null)
     {
@@ -35,6 +219,9 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
 
     public OcrModelInventory GetInventory()
     {
+        if (_sessionPool.IsDisposed)
+            return new OcrModelInventory(null, null, Array.Empty<DiscoveredOcrRecModel>(), 0);
+
         lock (_sync)
         {
             _cachedInventory ??= _inventoryProvider();
@@ -47,13 +234,9 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         lock (_sync)
         {
             _cachedInventory = null;
-            _detSession?.Dispose();
-            _detSession = null;
-            _loadedDetPath = null;
-            foreach (var entry in _recSessions.Values)
-                entry.Session.Dispose();
-            _recSessions.Clear();
         }
+
+        _sessionPool.Refresh();
     }
 
     public IReadOnlyList<OcrLanguageOption> GetAvailableLanguages(string systemLanguageLabel)
@@ -75,6 +258,9 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         if (bitmap.Width <= 0 || bitmap.Height <= 0)
             return new OcrRecognitionResult(false, "");
 
+        if (_sessionPool.IsDisposed)
+            return new OcrRecognitionResult(false, "", "OCR service is disposed.");
+
         var inv = GetInventory();
         if (!inv.IsReady || string.IsNullOrEmpty(inv.DetModelPath))
             return new OcrRecognitionResult(false, "", "No ONNX OCR models found.");
@@ -87,7 +273,14 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         if (snapshot is null)
             return new OcrRecognitionResult(false, "");
 
-        return await Task.Run(() => RecognizeInternal(snapshot, inv.DetModelPath!, recModel, ct), ct).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() => RecognizeInternal(snapshot, inv.DetModelPath!, recModel, ct), ct).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return new OcrRecognitionResult(false, "", "OCR service is disposed.");
+        }
     }
 
     private OcrRecognitionResult RecognizeInternal(
@@ -98,71 +291,70 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
     {
         ct.ThrowIfCancellationRequested();
 
-        var (detSession, recSession, charset) = EnsureSessions(detPath, recModel);
-        var boxes = DetectTextBoxes(detSession, bitmap, ct);
-        if (boxes.Count == 0 && Math.Max(bitmap.Width, bitmap.Height) < 280)
-            boxes.Add(new SKRectI(0, 0, bitmap.Width, bitmap.Height));
+        var (detLease, recLease, charset) = _sessionPool.Acquire(
+            detPath,
+            recModel.ModelPath,
+            CreateSession,
+            path => LoadRecSession(path, recModel.DictPath));
 
-        if (boxes.Count == 0)
-            return new OcrRecognitionResult(false, "");
-
-        var lines = new List<(string Text, OcrTextRegion? Rect)>();
-        var regions = new List<OcrTextRegion>();
-        var textLines = new List<OcrTextLine>();
-
-        foreach (var box in boxes)
+        using (detLease)
+        using (recLease)
         {
-            ct.ThrowIfCancellationRequested();
-            if (box.Width < 3 || box.Height < 3)
-                continue;
+            var boxes = DetectTextBoxes(detLease.Value, bitmap, ct);
+            if (boxes.Count == 0 && Math.Max(bitmap.Width, bitmap.Height) < 280)
+                boxes.Add(new SKRectI(0, 0, bitmap.Width, bitmap.Height));
 
-            string text = RecognizeBox(recSession, charset, bitmap, box);
-            text = OcrTextPostProcessor.CleanLine(text);
-            if (string.IsNullOrWhiteSpace(text))
-                continue;
+            if (boxes.Count == 0)
+                return new OcrRecognitionResult(false, "");
 
-            var region = new OcrTextRegion(box.Left, box.Top, box.Width, box.Height);
-            lines.Add((text, region));
-            regions.Add(region);
-            textLines.Add(new OcrTextLine(text, region));
+            var lines = new List<(string Text, OcrTextRegion? Rect)>();
+            var regions = new List<OcrTextRegion>();
+            var textLines = new List<OcrTextLine>();
+
+            foreach (var box in boxes)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (box.Width < 3 || box.Height < 3)
+                    continue;
+
+                string text = RecognizeBox(recLease.Value, charset, bitmap, box);
+                text = OcrTextPostProcessor.CleanLine(text);
+                if (string.IsNullOrWhiteSpace(text))
+                    continue;
+
+                var region = new OcrTextRegion(box.Left, box.Top, box.Width, box.Height);
+                lines.Add((text, region));
+                regions.Add(region);
+                textLines.Add(new OcrTextLine(text, region));
+            }
+
+            string joined = OcrTextPostProcessor.JoinLinesWithParagraphBreaks(lines);
+            return new OcrRecognitionResult(
+                !string.IsNullOrWhiteSpace(joined),
+                joined,
+                Regions: regions,
+                Lines: textLines);
         }
-
-        string joined = OcrTextPostProcessor.JoinLinesWithParagraphBreaks(lines);
-        return new OcrRecognitionResult(
-            !string.IsNullOrWhiteSpace(joined),
-            joined,
-            Regions: regions,
-            Lines: textLines);
     }
 
-    private (InferenceSession Det, InferenceSession Rec, IReadOnlyList<string> Charset) EnsureSessions(
-        string detPath,
-        DiscoveredOcrRecModel recModel)
+    private static (InferenceSession Session, IReadOnlyList<string> Charset) LoadRecSession(string modelPath, string? dictPath)
     {
-        lock (_sync)
+        var session = CreateSession(modelPath);
+        try
         {
-            if (_detSession is null || !string.Equals(_loadedDetPath, detPath, StringComparison.OrdinalIgnoreCase))
-            {
-                _detSession?.Dispose();
-                _detSession = CreateSession(detPath);
-                _loadedDetPath = detPath;
-            }
-
-            if (!_recSessions.TryGetValue(recModel.ModelPath, out var recEntry))
-            {
-                var session = CreateSession(recModel.ModelPath);
-                var charset = LoadCharset(session, recModel.DictPath);
-                recEntry = (session, charset);
-                _recSessions[recModel.ModelPath] = recEntry;
-            }
-
-            return (_detSession, recEntry.Session, recEntry.Charset);
+            var charset = LoadCharset(session, dictPath);
+            return (session, charset);
+        }
+        catch
+        {
+            session.Dispose();
+            throw;
         }
     }
 
     private static InferenceSession CreateSession(string modelPath)
     {
-        var opts = new SessionOptions
+        using var opts = new SessionOptions
         {
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
             IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount / 2, 1, 4)
@@ -364,19 +556,71 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
             }
         }
 
-        // Sort in reading order: top-to-bottom bands, left-to-right within band
-        boxes.Sort((a, b) =>
+        return SortBoxesReadingOrder(boxes);
+    }
+
+    internal static List<SKRectI> SortBoxesReadingOrder(List<SKRectI> boxes)
+    {
+        if (boxes.Count <= 1)
+            return boxes;
+
+        // First sort by strict total order so band grouping is deterministic and never throws ArgumentException.
+        var byCenterY = new List<SKRectI>(boxes);
+        byCenterY.Sort((a, b) =>
         {
-            int minH = Math.Min(a.Height, b.Height);
-            int overlap = Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top);
-            if (overlap > minH * 0.45f)
-                return a.Left.CompareTo(b.Left);
             int cyA = a.Top + a.Height / 2;
             int cyB = b.Top + b.Height / 2;
-            return cyA.CompareTo(cyB);
+            int cmp = cyA.CompareTo(cyB);
+            if (cmp != 0) return cmp;
+            cmp = a.Top.CompareTo(b.Top);
+            return cmp != 0 ? cmp : a.Left.CompareTo(b.Left);
         });
 
-        return boxes;
+        var bands = new List<(double SumTop, double SumBottom, double SumCy, List<SKRectI> Items)>();
+        foreach (var box in byCenterY)
+        {
+            double boxCy = box.Top + box.Height / 2.0;
+            if (bands.Count > 0)
+            {
+                var last = bands[^1];
+                int count = last.Items.Count;
+                double avgTop = last.SumTop / count;
+                double avgBottom = last.SumBottom / count;
+                double bandH = Math.Max(1.0, avgBottom - avgTop);
+                double minH = Math.Min(bandH, box.Height);
+                double overlap = Math.Min(avgBottom, box.Bottom) - Math.Max(avgTop, box.Top);
+
+                if (overlap > minH * 0.45)
+                {
+                    last.Items.Add(box);
+                    bands[^1] = (last.SumTop + box.Top, last.SumBottom + box.Bottom, last.SumCy + boxCy, last.Items);
+                    continue;
+                }
+            }
+
+            bands.Add((box.Top, box.Bottom, boxCy, [box]));
+        }
+
+        bands.Sort((a, b) =>
+        {
+            int cmp = (a.SumCy / a.Items.Count).CompareTo(b.SumCy / b.Items.Count);
+            if (cmp != 0) return cmp;
+            cmp = a.Items[0].Top.CompareTo(b.Items[0].Top);
+            return cmp != 0 ? cmp : a.Items[0].Left.CompareTo(b.Items[0].Left);
+        });
+
+        var sorted = new List<SKRectI>(boxes.Count);
+        foreach (var band in bands)
+        {
+            band.Items.Sort((a, b) =>
+            {
+                int cmp = a.Left.CompareTo(b.Left);
+                return cmp != 0 ? cmp : a.Top.CompareTo(b.Top);
+            });
+            sorted.AddRange(band.Items);
+        }
+
+        return sorted;
     }
 
     private static unsafe string RecognizeBox(
@@ -491,5 +735,13 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         return sb.ToString();
     }
 
-    public void Dispose() => RefreshModels();
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            _cachedInventory = null;
+        }
+
+        _sessionPool.Dispose();
+    }
 }

@@ -14,9 +14,13 @@ namespace LupasReader.Controls;
 /// sangría de primera línea, separación silábica visual (sin alterar el texto copiable),
 /// estilos CSS en línea y selección/resaltado de texto.
 /// </summary>
-public sealed class JustifiedParagraphControl : Control
+public sealed class JustifiedParagraphControl : Control, IDisposable
 {
     private static readonly IBrush SelectionBrush = new SolidColorBrush(Color.FromArgb(115, 124, 92, 191));
+    private static Cursor? s_ibeamCursor;
+    private static Cursor? s_handCursor;
+    private static Cursor IbeamCursor => s_ibeamCursor ??= new Cursor(StandardCursorType.Ibeam);
+    private static Cursor HandCursor => s_handCursor ??= new Cursor(StandardCursorType.Hand);
 
     private sealed class ComposedFragment : IDisposable
     {
@@ -292,7 +296,7 @@ public sealed class JustifiedParagraphControl : Control
         Width = _targetWidth;
         Margin = margin;
         HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left;
-        Cursor = new Cursor(StandardCursorType.Ibeam);
+        Cursor = IbeamCursor;
         Focusable = true;
     }
 
@@ -805,6 +809,7 @@ public sealed class JustifiedParagraphControl : Control
         _selAnchor = HitTestCharIndex(_pressPoint);
         SetSelection(_selAnchor, _selAnchor);
         _isSelecting = true;
+        e.Pointer.Capture(this);
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)
@@ -820,7 +825,8 @@ public sealed class JustifiedParagraphControl : Control
                 var link = FindLinkAt(idx);
                 if (link.HasValue)
                 {
-                    Cursor = new Cursor(StandardCursorType.Hand);
+                    if (!ReferenceEquals(Cursor, HandCursor))
+                        Cursor = HandCursor;
                     string? tip = EpubHtmlParser.IsExternalUrl(link.Value.Href) ? link.Value.Href : null;
                     if (_lastHoverUrl != tip)
                     {
@@ -830,7 +836,8 @@ public sealed class JustifiedParagraphControl : Control
                 }
                 else
                 {
-                    Cursor = new Cursor(StandardCursorType.Ibeam);
+                    if (!ReferenceEquals(Cursor, IbeamCursor))
+                        Cursor = IbeamCursor;
                     if (_lastHoverUrl is not null)
                     {
                         ToolTip.SetTip(this, null);
@@ -844,6 +851,8 @@ public sealed class JustifiedParagraphControl : Control
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
             _isSelecting = false;
+            if (ReferenceEquals(e.Pointer.Captured, this))
+                e.Pointer.Capture(null);
             return;
         }
 
@@ -860,6 +869,8 @@ public sealed class JustifiedParagraphControl : Control
             int current = HitTestCharIndex(pos);
             SetSelection(_selAnchor, current);
             _isSelecting = false;
+            if (ReferenceEquals(e.Pointer.Captured, this))
+                e.Pointer.Capture(null);
 
             if (!HasSelection && _linkSpans.Count > 0)
             {
@@ -876,6 +887,16 @@ public sealed class JustifiedParagraphControl : Control
                     }
                 }
             }
+            SelectionCompleted?.Invoke();
+        }
+    }
+
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+    {
+        base.OnPointerCaptureLost(e);
+        if (_isSelecting)
+        {
+            _isSelecting = false;
             SelectionCompleted?.Invoke();
         }
     }
@@ -1006,6 +1027,8 @@ public sealed class JustifiedParagraphControl : Control
                 context.FillRectangle(brush, new Rect(rectLeft.Value, line.Y, rectRight - rectLeft.Value, line.Height));
         }
     }
+
+    public void Dispose() => DisposeCachedLayouts();
 
     private void DisposeCachedLayouts()
     {

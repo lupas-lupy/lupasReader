@@ -4,6 +4,80 @@ Registro cronológico de funcionalidades, mejoras y correcciones realizadas en e
 
 ---
 
+## 2026-12-24 — Auditoría técnica, resolución masiva de fixes, múltiples pestañas del Explorador y conversión por lotes EPUB/PDF/CBZ
+
+- **Auditoría técnica y documentación**:
+  - Añadidos `docs/TECHNICAL_DESIGN.MD` (diseño técnico completo de la aplicación) y `docs/FIX.MD` (informe de auditoría por capas y seguimiento de correcciones).
+- **Resolución de fixes de estabilidad, concurrencia, memoria y seguridad (`docs/FIX.MD`)**:
+  - Completados **todos** los ítems **Críticos (16/16)** y **Altos (65/65)** en todas las capas (`CORE`, `DATA`, `SRC`, `AI`, `EPUB`, `SHELL`, `LIB`, `EXPL`, `COMIC`, `BOOK` y `TEST`).
+  - Completados los bloques **Medios** de **`SHELL`** (`SHELL-16`–`32`), **`EPUB`** (`EPUB-14`–`28`), **`CORE`** (`CORE-05`–`11`), **`DATA`** (`DATA-05`–`07`) y **`LIB`** (`LIB-07`–`09`):
+    - `LogService` asíncrono (`Channel<LogWorkItem>`) con rotación a `.log.1` al superar 5 MB y `Flush()`; `SingleInstanceService` con `Dispose()` del `Mutex`, `onError` y backoff exponencial; callback IPC de `App.axaml.cs` protegido con `try/catch`.
+    - `PlatformService`: detección de `CF_HDROP` en `ClipboardHasImage()`, validación de `size <= int.MaxValue`, `SKAlphaType.Unpremul` y decodificación de máscaras `BI_BITFIELDS` en `DibToSKBitmap`, `ArgumentList` en Linux/macOS y `Dispose()` de `Process`.
+    - `PluginDownloadService`: `HttpClient` estático con `PooledConnectionLifetime`, validación de segmentos `IsSafePathSegment`, preservación de subdirectorios (`res/`) al aplanar diccionarios y exclusión de `OperationCanceledException` en descargas opcionales.
+    - `ShortcutService` / `ShortcutRepository`: detección de múltiples conflictos (`FindConflicts`), validación bidireccional de intercambio (`CanSwapConflict` / `TrySwapConflict`) y persistencia transaccional (`ApplyChanges`).
+    - Base de datos y repositorios: 6 índices frecuentes + `IX_ExplorerCovers_UpdatedUtc`, colación de `ExplorerBookmarks.FolderPath` adaptada al SO, poda LRU en `ExplorerCovers`, detección de ciclos en `GetSubtreeIds`, `RemoveMany` atómico y snapshots transaccionales + deduplicación en `LibraryBackupService`.
+    - Biblioteca: ruta jerárquica ordenada (`GetCollectionLocationPath`), conteos directos precalculados, carga perezosa en `Task.Run` de portadas/collages de colecciones, y liberación de bitmaps/eventos en `LibraryViewModel.Dispose()` y `LibraryView`.
+  - Corregida la regresión que impedía restaurar las pestañas guardadas al reabrir la aplicación (`PersistSession` durante `Dispose`).
+- **Explorador**:
+  - Resaltado en **verde** del campo de filtro por nombre en Biblioteca y Explorador cuando hay búsqueda activa.
+  - Corregida la falta de portadas ocultas al limpiar el filtro de búsqueda en el Explorador.
+  - Nuevo ajuste global `ExplorerClearFilterOnNavigate` para elegir si mantener o limpiar el filtro al entrar en una carpeta.
+  - Corregido el solapamiento del divisor horizontal entre *Marcadores y accesos* y *Carpetas* (`ClipToBounds`, `ScrollViewer` unificado y `MinHeight`/`MaxHeight` dinámicos).
+  - Nuevo ajuste global `ExplorerAllowMultipleTabs` para permitir abrir múltiples pestañas independientes del Explorador, con aviso de confirmación al pasar de modo múltiple a pestaña única, sincronización de marcadores y restauración de rutas por pestaña al reabrir la aplicación.
+- **Exportación y conversión por lotes**:
+  - Eliminado el botón *Cancelar* del pie en *Exportar cómic…* y *Conversión por lotes...* (se mantienen `✕` y `Escape`).
+  - *Conversión por lotes...* ampliada para exportar a **EPUB**, **PDF** y **CBZ** (botones *Convertir a EPUB*, *Convertir a PDF* y *Convertir a CBZ*), registro con la **ruta completa** del archivo final y menú contextual actualizado a `(CBZ, PDF, EPUB)` en los 6 idiomas.
+- **Tests**:
+  - Separado el proyecto `LupasReader.HeadlessTests` (`Avalonia.Headless.XUnit`) de `LupasReader.Tests` (`TEST-01`), alcanzando **370/370** tests unitarios y **37/37** tests headless en verde (`LupasReader.csproj` con 0 advertencias y 0 errores).
+
+---
+
+## 2026-12-23 — Modo de apertura por defecto, efectos GPU en Webtoon, negrita en libros, drag & drop en Biblioteca y mejoras de fiabilidad
+
+- **Lector de cómics y fuentes**:
+  - Nuevo ajuste global para el modo de apertura por defecto (*Página simple* / *Doble página* / *Webtoon*, con *Página simple* por defecto) y persistencia del modo de vista por cómic.
+  - Nuevo control GPU `WebtoonPageControl` para aplicar en Webtoon los mismos efectos de imagen y color de fondo que en página simple/doble, con recarga automática ante `AutoLevels`/`AutoCrop` y vista previa original.
+  - Debounce (400 ms) con flush al guardar/cerrar para ajustes de efectos, `UpdateHighlights` O(1), `TrySaveCover` en segundo plano, detección de viñetas asíncrona con caché LRU acotada (32) y unificación de `CancelAndDispose`.
+  - `Dispose()` no bloqueante en fuentes ZIP, PDF y SharpCompress; limpieza de `FileStream` en ZIP corrupto; lookup O(1) por clave y caché sólido acotado (256 MB) con corrección de carrera en waiters en `SharpCompressComicSource`.
+  - Protección contra use-after-free en OCR (`_lastOcrCrop`), manejo de errores en flujos async/fire-and-forget y `OcrOverlay_PointerReleased`, estado de página corrupta en Webtoon y prevención de falsos positivos `IsCorrupt` al cerrar pestaña.
+  - `PersistSession()` marshalled al hilo UI, mínimo de `PrecachePages` bajado a `0` en caché/ajustes/UI y limpieza de código muerto.
+- **Lector de libros (EPUB/Markdown)**:
+  - Corregido el recorte vertical en celdas de tablas Markdown y el recorte del último elemento al hacer scroll en los paneles de notas y TOC.
+  - Añadida opción de texto en negrita (`SemiBold`) en configuración global y por libro.
+- **Biblioteca y explorador**:
+  - Drag & drop interno para mover elementos seleccionados a colecciones/raíz/breadcrumbs y borrado múltiple de colecciones con sus avisos.
+  - Miniaturas virtualizadas y decodificación reducida en el selector de portadas, precomputación de índices/conteos de colecciones, medidas de `BringItemIntoView` derivadas del layout real e importación/regeneración de backups asíncrona.
+  - Límite de tamaño XML (1 MiB) en `ComicInfoParser` y deduplicación de lectura SQLite en `LibraryRepository`.
+  - Explorador: protección frente a `database is locked` (`busy_timeout` + lock), comparación `NOCASE` en Windows, escape de comodines en `LIKE`, notificación de fallos parciales, `FileSystemWatcher` incremental, debounce de búsqueda, caché de snapshot de biblioteca, desuscripción en `Dispose()` y previsualización de carpetas en paralelo priorizando visibles.
+- **Foco y UI general**:
+  - Añadido `HiddenControlFocusGuard` y restauración de foco en todas las vistas y paneles flotantes para evitar que controles ocultos (como sliders) retengan el foco al cerrarse.
+
+---
+
+## 2026-12-22 — Carga asíncrona del Explorador, portadas bajo demanda en Biblioteca y notificaciones toast
+
+- **Biblioteca**: eliminada la carga de blobs de portada en `GetAll()` para cargarlos bajo demanda, escrituras atómicas en copias de seguridad y notificaciones toast (con traducciones en los 6 idiomas) al mover colecciones o actualizar portadas.
+- **Explorador**: movidos `GetAll()`, la enumeración y la creación de ítems a `Task.Run` para evitar congelaciones en carpetas grandes.
+
+---
+
+## 2026-12-21 — Retrasos en Lectura guiada, rotación inversa (`Shift+clic`) y actualización de README
+
+- **Lectura guiada**: añadidos retrasos configurables entre bloques TTS y al avanzar de viñeta.
+- **Lector de cómics**: añadida rotación inversa de 90° (`270°`, `Rotate90Reverse`) manteniendo `Shift` al pulsar el botón de rotar.
+- **Documentación**: actualizado `README.md` para .NET 10 y atajos personalizables.
+
+---
+
+## 2026-12-18 / 2026-12-19 — Cómic desde portapapeles, exportación de audiolibros M4B, paneo con botón central y mejoras de lectura
+
+- **Cómic desde portapapeles**: nuevo `ClipboardComicSource` para abrir imágenes del portapapeles como cómic efímero.
+- **Exportación de audiolibros**: soporte para exportación en formato **M4B** y mejoras de TTS/controles en `EpubReaderView` y `Pdf`, con nuevas traducciones.
+- **Lector de cómics**: paneo vertical y paso de página en `ComicCanvasControl`, paneo con botón central del ratón (incluyendo superposición OCR), zoom con `Ctrl + Rueda` en `ReaderView` y atajo/acción para alternar la visibilidad de barras en cómic y libro.
+- **Biblioteca y Explorador**: diálogo de aviso cuando ya existe una colección al añadir una carpeta, manejo seguro de cancelación/nulos en los diálogos de guardar/cargar biblioteca, y corrección de visibilidad de la nota seleccionada y del contenido en celdas de tablas Markdown.
+
+---
+
 ## 2026-12-17 — Exportación a EPUB/PDF, progreso de portadas en el Explorador y mejoras varias
 
 - **Exportación de cómics a EPUB y PDF**:

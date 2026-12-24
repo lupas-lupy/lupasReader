@@ -104,9 +104,25 @@ public sealed class WindowsOcrService : IOcrService
 
     public async Task<OcrRecognitionResult> RecognizeAsync(SKBitmap bitmap, string? languageTag, CancellationToken ct = default)
     {
-        if (bitmap.Width <= 0 || bitmap.Height <= 0)
+        if (bitmap is null || bitmap.Width <= 0 || bitmap.Height <= 0)
             return new OcrRecognitionResult(false, "");
 
+        ct.ThrowIfCancellationRequested();
+
+        // Snapshot off the caller (UI STA) thread so preprocessing and WinRT COM run solely on an MTA worker.
+        var snapshot = bitmap.Copy();
+        if (snapshot is null)
+            return new OcrRecognitionResult(false, "");
+
+        return await Task.Run(async () =>
+        {
+            using (snapshot)
+                return await RecognizeOnWorkerAsync(snapshot, languageTag, ct).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async Task<OcrRecognitionResult> RecognizeOnWorkerAsync(SKBitmap bitmap, string? languageTag, CancellationToken ct)
+    {
         var firstPass = await RecognizeSinglePassAsync(bitmap, languageTag, invert: false, ct).ConfigureAwait(false);
         if (firstPass.Success && !string.IsNullOrWhiteSpace(firstPass.Text))
             return firstPass;

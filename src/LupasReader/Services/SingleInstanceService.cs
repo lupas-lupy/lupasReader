@@ -42,6 +42,11 @@ public sealed class SingleInstanceService : IDisposable
             {
                 createdNew = true;
             }
+            catch
+            {
+                mutex.Dispose();
+                throw;
+            }
         }
 
         return new SingleInstanceService(mutex, createdNew, pipeName);
@@ -53,10 +58,10 @@ public sealed class SingleInstanceService : IDisposable
         return new SingleInstanceService(mutex, isPrimary: true, pipeName);
     }
 
-    public void StartListening(Action<string?> onMessageReceived)
+    public void StartListening(Action<string?> onMessageReceived, Action<Exception>? onError = null)
     {
         if (!IsPrimaryInstance || _listenTask is not null) return;
-        _listenTask = Task.Run(() => ListenLoopAsync(onMessageReceived, _cts.Token));
+        _listenTask = Task.Run(() => ListenLoopAsync(onMessageReceived, onError, _cts.Token));
     }
 
     public bool SendToPrimary(string? filePath, int timeoutMs = 1500)
@@ -84,8 +89,9 @@ public sealed class SingleInstanceService : IDisposable
         return false;
     }
 
-    private async Task ListenLoopAsync(Action<string?> onMessageReceived, CancellationToken ct)
+    private async Task ListenLoopAsync(Action<string?> onMessageReceived, Action<Exception>? onError, CancellationToken ct)
     {
+        int consecutiveErrors = 0;
         while (!ct.IsCancellationRequested)
         {
             NamedPipeServerStream? server = null;
@@ -99,6 +105,7 @@ public sealed class SingleInstanceService : IDisposable
                     PipeOptions.Asynchronous);
 
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
+                consecutiveErrors = 0;
                 using var reader = new StreamReader(server, Encoding.UTF8);
                 var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(line))
@@ -111,9 +118,13 @@ public sealed class SingleInstanceService : IDisposable
             {
                 break;
             }
-            catch
+            catch (Exception ex)
             {
-                // Continuar escuchando ante errores transitorios de conexión
+                consecutiveErrors++;
+                try { onError?.Invoke(ex); } catch { }
+                int delayMs = Math.Min(250 * (1 << Math.Min(consecutiveErrors - 1, 4)), 4000);
+                try { await Task.Delay(delayMs, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
             }
             finally
             {

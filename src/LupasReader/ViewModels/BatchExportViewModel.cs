@@ -27,15 +27,22 @@ public sealed partial class BatchExportItemViewModel : ViewModelBase
     }
 }
 
-public sealed partial class BatchExportViewModel : ViewModelBase
+public enum BatchOutputFormat { Cbz, Epub, Pdf }
+
+public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
 {
     private readonly CbzExportService _exportService;
+    private readonly EpubExportService _epubExportService;
+    private readonly PdfExportService _pdfExportService;
     private readonly AppSettings _settings;
     private readonly LocalizationService _loc;
     private readonly EffectPresetRepository _presetRepo;
+    private readonly LogService? _logService;
 
     private CancellationTokenSource? _cts;
     private List<string> _pendingFolders = [];
+    private BatchOutputFormat _targetOutputFormat = BatchOutputFormat.Cbz;
+    private bool _disposed;
 
     public LocalizationService Loc => _loc;
     public ComicEffectsViewModel Effects { get; }
@@ -95,12 +102,18 @@ public sealed partial class BatchExportViewModel : ViewModelBase
         CbzExportService exportService,
         AppSettings settings,
         LocalizationService loc,
-        EffectPresetRepository presetRepo)
+        EffectPresetRepository presetRepo,
+        LogService? logService = null,
+        EpubExportService? epubExportService = null,
+        PdfExportService? pdfExportService = null)
     {
         _exportService = exportService;
+        _epubExportService = epubExportService ?? new EpubExportService(new ImageProcessingService());
+        _pdfExportService = pdfExportService ?? new PdfExportService(new ImageProcessingService());
         _settings = settings;
         _loc = loc;
         _presetRepo = presetRepo;
+        _logService = logService;
 
         Effects = new ComicEffectsViewModel(presetRepo, settings, loc, showReaderBg: false);
         Effects.SettingsChanged += (_, _) => UpdateFiltersSummary();
@@ -176,7 +189,7 @@ public sealed partial class BatchExportViewModel : ViewModelBase
         if (RequestPickFolderAsync is null || IsConverting) return;
         var folder = await RequestPickFolderAsync();
         if (!string.IsNullOrWhiteSpace(folder))
-            ProcessDroppedPaths([folder]);
+            await ProcessDroppedPathsAsync([folder]);
     }
 
     [RelayCommand]
@@ -222,31 +235,46 @@ public sealed partial class BatchExportViewModel : ViewModelBase
     }
 
     public void ProcessDroppedPaths(IReadOnlyList<string> paths)
+        => _ = ProcessDroppedPathsAsync(paths);
+
+    public async Task ProcessDroppedPathsAsync(IReadOnlyList<string> paths)
     {
-        if (IsConverting || paths.Count == 0) return;
+        if (_disposed || IsConverting || paths.Count == 0) return;
 
-        var files = new List<string>();
-        var folders = new List<string>();
-
-        foreach (var p in paths)
+        var (files, folders, hasSubdirs) = await Task.Run(() =>
         {
-            if (Directory.Exists(p))
-                folders.Add(p);
-            else if (File.Exists(p) && ComicSourceHelpers.IsSupportedComicFile(p))
-                files.Add(p);
-        }
+            var foundFiles = new List<string>();
+            var foundFolders = new List<string>();
+            foreach (var p in paths)
+            {
+                try
+                {
+                    if (Directory.Exists(p))
+                        foundFolders.Add(p);
+                    else if (File.Exists(p) && ComicSourceHelpers.IsSupportedComicFile(p))
+                        foundFiles.Add(p);
+                }
+                catch (Exception ex)
+                {
+                    _logService?.Warn("BatchExport", $"Error inspecting dropped path '{p}'", ex);
+                }
+            }
+
+            bool anySubdirs = foundFolders.Any(f =>
+            {
+                try { return Directory.GetDirectories(f).Length > 0; }
+                catch { return false; }
+            });
+            return (foundFiles, foundFolders, anySubdirs);
+        });
+
+        if (_disposed || IsConverting) return;
 
         if (files.Count > 0)
             AddFiles(files);
 
         if (folders.Count > 0)
         {
-            bool hasSubdirs = folders.Any(f =>
-            {
-                try { return Directory.GetDirectories(f).Length > 0; }
-                catch { return false; }
-            });
-
             if (hasSubdirs)
             {
                 _pendingFolders = folders;
@@ -254,20 +282,20 @@ public sealed partial class BatchExportViewModel : ViewModelBase
             }
             else
             {
-                AddFolders(folders, recursive: false);
+                await AddFoldersAsync(folders, recursive: false);
             }
         }
     }
 
     [RelayCommand]
-    private void ConfirmRecursiveFolders(string includeSubdirs)
+    private async Task ConfirmRecursiveFoldersAsync(string includeSubdirs)
     {
         bool recursive = string.Equals(includeSubdirs, "true", StringComparison.OrdinalIgnoreCase);
         IsRecursivePromptOpen = false;
         var folders = _pendingFolders;
         _pendingFolders = [];
         if (folders.Count > 0)
-            AddFolders(folders, recursive);
+            await AddFoldersAsync(folders, recursive);
     }
 
     [RelayCommand]
@@ -289,59 +317,114 @@ public sealed partial class BatchExportViewModel : ViewModelBase
     }
 
     public void AddFolders(IEnumerable<string> folderPaths, bool recursive)
+        => _ = AddFoldersAsync(folderPaths, recursive);
+
+    public async Task AddFoldersAsync(IEnumerable<string> folderPaths, bool recursive)
     {
-        var existing = new HashSet<string>(Items.Select(i => i.SourcePath), StringComparer.OrdinalIgnoreCase);
-        foreach (var rootDir in folderPaths)
+        if (_disposed) return;
+        var roots = folderPaths.ToList();
+        if (roots.Count == 0) return;
+
+        var discovered = await Task.Run(() =>
         {
-            if (!Directory.Exists(rootDir)) continue;
-            string trimmedRoot = rootDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            string rootName = Path.GetFileName(trimmedRoot);
-            if (string.IsNullOrEmpty(rootName)) rootName = trimmedRoot;
+            var results = new List<(string File, string Display, string FolderPart)>();
+            var enumOpts = new EnumerationOptions
+            {
+                RecurseSubdirectories = recursive,
+                IgnoreInaccessible = true
+            };
 
-            var searchOpt = recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
-            IEnumerable<string> files;
-            try
+            foreach (var rootDir in roots)
             {
-                files = Directory.EnumerateFiles(trimmedRoot, "*.*", searchOpt)
-                    .Where(ComicSourceHelpers.IsSupportedComicFile)
-                    .OrderBy(p => p, NaturalSortComparer.Instance);
-            }
-            catch
-            {
-                continue;
-            }
+                try
+                {
+                    if (!Directory.Exists(rootDir)) continue;
+                    string trimmedRoot = rootDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    string rootName = Path.GetFileName(trimmedRoot);
+                    if (string.IsNullOrEmpty(rootName)) rootName = trimmedRoot;
 
-            foreach (var file in files)
-            {
-                if (!existing.Add(file)) continue;
-                string relDir = Path.GetRelativePath(trimmedRoot, Path.GetDirectoryName(file) ?? trimmedRoot);
-                string folderPart = relDir == "." ? rootName : Path.Combine(rootName, relDir);
-                string display = Path.Combine(folderPart, Path.GetFileName(file));
+                    var files = Directory.EnumerateFiles(trimmedRoot, "*.*", enumOpts)
+                        .Where(ComicSourceHelpers.IsSupportedComicFile)
+                        .OrderBy(p => p, NaturalSortComparer.Instance)
+                        .ToList();
+
+                    foreach (var file in files)
+                    {
+                        string relDir = Path.GetRelativePath(trimmedRoot, Path.GetDirectoryName(file) ?? trimmedRoot);
+                        string folderPart = relDir == "." ? rootName : Path.Combine(rootName, relDir);
+                        string display = Path.Combine(folderPart, Path.GetFileName(file));
+                        results.Add((file, display, folderPart));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logService?.Warn("BatchExport", $"Error enumerating folder '{rootDir}'", ex);
+                }
+            }
+            return results;
+        });
+
+        if (_disposed) return;
+        var existing = new HashSet<string>(Items.Select(i => i.SourcePath), StringComparer.OrdinalIgnoreCase);
+        foreach (var (file, display, folderPart) in discovered)
+        {
+            if (existing.Add(file))
                 Items.Add(new BatchExportItemViewModel(file, display, folderPart, _loc["batch.pending"]));
-            }
         }
     }
 
+    internal static bool IsValidFileSuffix(string? suffix)
+    {
+        if (string.IsNullOrEmpty(suffix))
+            return true;
+
+        if (suffix.Contains("..", StringComparison.Ordinal) ||
+            suffix.Contains('/', StringComparison.Ordinal) ||
+            suffix.Contains('\\', StringComparison.Ordinal))
+            return false;
+
+        char[] invalid = Path.GetInvalidFileNameChars();
+        return suffix.IndexOfAny(invalid) < 0;
+    }
+
     [RelayCommand]
-    private void StartConversion()
+    private Task StartConversionAsync() => StartConversionForFormatAsync(BatchOutputFormat.Cbz);
+
+    [RelayCommand]
+    private Task StartConversionEpubAsync() => StartConversionForFormatAsync(BatchOutputFormat.Epub);
+
+    [RelayCommand]
+    private Task StartConversionPdfAsync() => StartConversionForFormatAsync(BatchOutputFormat.Pdf);
+
+    private async Task StartConversionForFormatAsync(BatchOutputFormat format)
     {
         if (IsConverting || Items.Count == 0) return;
 
         OutputFolderError = "";
         string targetDir = (OutputFolder ?? "").Trim();
-        if (string.IsNullOrWhiteSpace(targetDir) || !EnsureOutputFolderExists(targetDir))
+        string suffix = FileSuffix ?? "";
+        if (!IsValidFileSuffix(suffix))
+        {
+            OutputFolderError = _loc["batch.invalidFileSuffix"];
+            return;
+        }
+
+        bool folderOk = !string.IsNullOrWhiteSpace(targetDir) &&
+                        await Task.Run(() => EnsureOutputFolderExists(targetDir));
+        if (!folderOk)
         {
             OutputFolderError = _loc["batch.invalidOutputFolder"];
             return;
         }
         OutputFolder = targetDir;
+        _targetOutputFormat = format;
 
         if (DeleteOriginal)
         {
             IsDeleteConfirmOpen = true;
             return;
         }
-        _ = RunConversionAsync();
+        await RunConversionAsync(format);
     }
 
     private static bool EnsureOutputFolderExists(string path)
@@ -362,14 +445,24 @@ public sealed partial class BatchExportViewModel : ViewModelBase
     private void ConfirmDeleteAndStart()
     {
         IsDeleteConfirmOpen = false;
-        _ = RunConversionAsync();
+        _ = RunConversionAsync(_targetOutputFormat);
     }
 
     [RelayCommand]
     private void CancelDeleteConfirm() => IsDeleteConfirmOpen = false;
 
     [RelayCommand]
-    private void CancelConversion() => _cts?.Cancel();
+    private void CancelConversion()
+    {
+        try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+    }
 
     [RelayCommand]
     private void CloseProgressModal()
@@ -378,7 +471,18 @@ public sealed partial class BatchExportViewModel : ViewModelBase
         IsProgressModalOpen = false;
     }
 
-    private async Task RunConversionAsync()
+    internal Task RunConversionForTestAsync(BatchOutputFormat format = BatchOutputFormat.Cbz)
+        => RunConversionAsync(format);
+
+    internal static void CommitConvertedFile(string tempPath, string destPath, string sourcePath, bool samePath, bool deleteOriginal)
+    {
+        // Replace atomically without pre-deleting sourcePath so a failed move never loses the original.
+        File.Move(tempPath, destPath, overwrite: true);
+        if (!samePath && deleteOriginal && File.Exists(sourcePath))
+            File.Delete(sourcePath);
+    }
+
+    private async Task RunConversionAsync(BatchOutputFormat outputFormat = BatchOutputFormat.Cbz)
     {
         IsOpen = false;
         IsConverting = true;
@@ -388,9 +492,16 @@ public sealed partial class BatchExportViewModel : ViewModelBase
         GlobalProgressPercent = 0;
         CurrentProgressPercent = 0;
 
-        _cts?.Dispose();
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
+        var localCts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _cts, localCts)?.Cancel();
+        var ct = localCts.Token;
+
+        string outputExt = outputFormat switch
+        {
+            BatchOutputFormat.Epub => ".epub",
+            BatchOutputFormat.Pdf => ".pdf",
+            _ => ".cbz"
+        };
 
         var filters = Effects.ToSettings();
         string format = FormatIndex switch { 1 => "png", 2 => "jpg", _ => "webp" };
@@ -403,6 +514,9 @@ public sealed partial class BatchExportViewModel : ViewModelBase
         };
         bool overwriteExisting = ExistingFileModeIndex == 1;
         string suffix = FileSuffix ?? "";
+        string outputRoot = OutputFolder;
+        bool keepStructure = KeepFolderStructure;
+        bool deleteOriginal = DeleteOriginal;
 
         int total = Items.Count;
         int okCount = 0;
@@ -411,6 +525,13 @@ public sealed partial class BatchExportViewModel : ViewModelBase
 
         try
         {
+            if (!IsValidFileSuffix(suffix))
+            {
+                OutputFolderError = _loc["batch.invalidFileSuffix"];
+                SummaryStatusText = OutputFolderError;
+                return;
+            }
+
             for (int i = 0; i < total; i++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -423,83 +544,111 @@ public sealed partial class BatchExportViewModel : ViewModelBase
                 item.HasError = false;
                 item.IsCompleted = false;
 
-                string destDir = KeepFolderStructure && !string.IsNullOrWhiteSpace(item.RelativeFolder)
-                    ? Path.Combine(OutputFolder, item.RelativeFolder)
-                    : OutputFolder;
-                Directory.CreateDirectory(destDir);
-
-                string baseName = Path.GetFileNameWithoutExtension(item.SourcePath);
-                string destPath = Path.Combine(destDir, baseName + suffix + ".cbz");
-                bool samePath = string.Equals(
-                    Path.GetFullPath(item.SourcePath),
-                    Path.GetFullPath(destPath),
-                    StringComparison.OrdinalIgnoreCase);
-
-                if (!samePath && File.Exists(destPath) && !overwriteExisting)
-                {
-                    item.StatusText = _loc["batch.skipped"];
-                    item.IsCompleted = true;
-                    skipCount++;
-                    AppendProgressLog($"[{_loc["batch.skipped"]}] {item.DisplayName}");
-                    continue;
-                }
-
-                string tempPath = Path.Combine(destDir, $"{baseName}.tmp_{Guid.NewGuid():N}.cbz");
+                string? tempPath = null;
+                string? resolvedDestPath = null;
                 try
                 {
-                    using (var source = ComicSourceFactory.Open(item.SourcePath))
+                    var progress = new Progress<(int Done, int Total)>(p =>
                     {
-                        var opts = new ExportOptions
+                        CurrentProgressText = $"{p.Done} / {p.Total}";
+                        CurrentProgressPercent = p.Total > 0 ? p.Done * 100.0 / p.Total : 0;
+                    });
+
+                    var outcome = await Task.Run(async () =>
+                    {
+                        string destDir = keepStructure && !string.IsNullOrWhiteSpace(item.RelativeFolder)
+                            ? Path.Combine(outputRoot, item.RelativeFolder)
+                            : outputRoot;
+                        Directory.CreateDirectory(destDir);
+
+                        string baseName = Path.GetFileNameWithoutExtension(item.SourcePath);
+                        string destPath = Path.Combine(destDir, baseName + suffix + outputExt);
+
+                        string fullDestDir = Path.GetFullPath(destDir);
+                        string destDirWithSep = fullDestDir.EndsWith(Path.DirectorySeparatorChar)
+                            ? fullDestDir
+                            : fullDestDir + Path.DirectorySeparatorChar;
+                        string fullDestPath = Path.GetFullPath(destPath);
+                        var pathCmp = OperatingSystem.IsWindows()
+                            ? StringComparison.OrdinalIgnoreCase
+                            : StringComparison.Ordinal;
+                        if (!fullDestPath.StartsWith(destDirWithSep, pathCmp))
+                            throw new InvalidOperationException(_loc["batch.invalidFileSuffix"]);
+
+                        resolvedDestPath = fullDestPath;
+
+                        bool samePath = string.Equals(
+                            Path.GetFullPath(item.SourcePath),
+                            fullDestPath,
+                            StringComparison.OrdinalIgnoreCase);
+
+                        if (File.Exists(fullDestPath) && !overwriteExisting)
+                            return false;
+
+                        tempPath = Path.Combine(fullDestDir, $"{baseName}.tmp_{Guid.NewGuid():N}{outputExt}");
+                        using (var source = ComicSourceFactory.Open(item.SourcePath))
                         {
-                            OutputPath = tempPath,
-                            Format = format,
-                            Quality = Quality,
-                            ScaleMode = scaleMode,
-                            ScaleValue = ScaleValue,
-                            Threads = Threads,
-                            Filters = filters.Clone()
-                        };
+                            var opts = new ExportOptions
+                            {
+                                OutputPath = tempPath,
+                                Format = format,
+                                Quality = Quality,
+                                ScaleMode = scaleMode,
+                                ScaleValue = ScaleValue,
+                                Threads = Threads,
+                                Filters = filters.Clone()
+                            };
 
-                        var progress = new Progress<(int Done, int Total)>(p =>
-                        {
-                            CurrentProgressText = $"{p.Done} / {p.Total}";
-                            CurrentProgressPercent = p.Total > 0 ? p.Done * 100.0 / p.Total : 0;
-                        });
+                            switch (outputFormat)
+                            {
+                                case BatchOutputFormat.Epub:
+                                    await _epubExportService.ExportAsync(source, opts, progress, ct).ConfigureAwait(false);
+                                    break;
+                                case BatchOutputFormat.Pdf:
+                                    await _pdfExportService.ExportAsync(source, opts, progress, ct).ConfigureAwait(false);
+                                    break;
+                                default:
+                                    await _exportService.ExportAsync(source, opts, progress, ct).ConfigureAwait(false);
+                                    break;
+                            }
+                        }
 
-                        await _exportService.ExportAsync(source, opts, progress, ct);
-                    }
+                        CommitConvertedFile(tempPath, fullDestPath, item.SourcePath, samePath, deleteOriginal);
+                        return true;
+                    }, ct);
 
-                    if (samePath)
+                    string logPath = resolvedDestPath ?? item.SourcePath;
+                    if (!outcome)
                     {
-                        File.Delete(item.SourcePath);
-                        File.Move(tempPath, destPath, overwrite: true);
-                    }
-                    else
-                    {
-                        File.Move(tempPath, destPath, overwrite: true);
-                        if (DeleteOriginal && File.Exists(item.SourcePath))
-                            File.Delete(item.SourcePath);
+                        item.StatusText = _loc["batch.skipped"];
+                        item.IsCompleted = true;
+                        skipCount++;
+                        AppendProgressLog($"[{_loc["batch.skipped"]}] {logPath}");
+                        continue;
                     }
 
                     item.StatusText = _loc["batch.done"];
                     item.IsCompleted = true;
                     okCount++;
-                    AppendProgressLog($"[{_loc["batch.done"]}] {item.DisplayName}");
+                    AppendProgressLog($"[{_loc["batch.done"]}] {logPath}");
                 }
                 catch (OperationCanceledException)
                 {
-                    TryDeleteQuiet(tempPath);
+                    if (tempPath is not null)
+                        await Task.Run(() => TryDeleteQuiet(tempPath));
                     item.StatusText = _loc["export.cancelled"];
-                    AppendProgressLog($"[{_loc["export.cancelled"]}] {item.DisplayName}");
+                    AppendProgressLog($"[{_loc["export.cancelled"]}] {resolvedDestPath ?? item.SourcePath}");
                     throw;
                 }
                 catch (Exception ex)
                 {
-                    TryDeleteQuiet(tempPath);
+                    if (tempPath is not null)
+                        await Task.Run(() => TryDeleteQuiet(tempPath));
+                    _logService?.Error("BatchExport", $"Error converting '{item.SourcePath}'", ex);
                     item.StatusText = $"{_loc["batch.error"]}: {ex.Message}";
                     item.HasError = true;
                     errCount++;
-                    AppendProgressLog($"[{_loc["batch.error"]}] {item.DisplayName}: {ex.Message}");
+                    AppendProgressLog($"[{_loc["batch.error"]}] {resolvedDestPath ?? item.SourcePath}: {ex.Message}");
                 }
             }
 
@@ -513,8 +662,16 @@ public sealed partial class BatchExportViewModel : ViewModelBase
         {
             SummaryStatusText = _loc["export.cancelled"];
         }
+        catch (Exception ex)
+        {
+            _logService?.Error("BatchExport", "Unexpected batch export failure", ex);
+            SummaryStatusText = $"{_loc["batch.error"]}: {ex.Message}";
+            AppendProgressLog($"[{_loc["batch.error"]}] {ex.Message}");
+        }
         finally
         {
+            Interlocked.CompareExchange(ref _cts, null, localCts);
+            localCts.Dispose();
             IsConverting = false;
         }
     }

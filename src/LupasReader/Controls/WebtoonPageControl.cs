@@ -30,9 +30,15 @@ public sealed class WebtoonPageControl : Control
     public static readonly StyledProperty<int> EffectsRevisionProperty =
         AvaloniaProperty.Register<WebtoonPageControl, int>(nameof(EffectsRevision), 0);
 
+    public static readonly StyledProperty<int> KnownWidthProperty =
+        AvaloniaProperty.Register<WebtoonPageControl, int>(nameof(KnownWidth), 0);
+
+    public static readonly StyledProperty<int> KnownHeightProperty =
+        AvaloniaProperty.Register<WebtoonPageControl, int>(nameof(KnownHeight), 0);
+
     static WebtoonPageControl()
     {
-        AffectsMeasure<WebtoonPageControl>(SourceProperty);
+        AffectsMeasure<WebtoonPageControl>(SourceProperty, KnownWidthProperty, KnownHeightProperty);
         AffectsRender<WebtoonPageControl>(
             SourceProperty,
             EffectsProperty,
@@ -64,12 +70,27 @@ public sealed class WebtoonPageControl : Control
         set => SetValue(EffectsRevisionProperty, value);
     }
 
+    public int KnownWidth
+    {
+        get => GetValue(KnownWidthProperty);
+        set => SetValue(KnownWidthProperty, value);
+    }
+
+    public int KnownHeight
+    {
+        get => GetValue(KnownHeightProperty);
+        set => SetValue(KnownHeightProperty, value);
+    }
+
     protected override Size MeasureOverride(Size availableSize)
     {
-        if (Source is not { Width: > 0, Height: > 0 } bmp)
-            return default;
+        if (Source is { Width: > 0, Height: > 0 } bmp)
+            return Stretch.Uniform.CalculateSize(availableSize, new Size(bmp.Width, bmp.Height));
 
-        return Stretch.Uniform.CalculateSize(availableSize, new Size(bmp.Width, bmp.Height));
+        if (KnownWidth > 0 && KnownHeight > 0)
+            return Stretch.Uniform.CalculateSize(availableSize, new Size(KnownWidth, KnownHeight));
+
+        return default;
     }
 
     public override void Render(DrawingContext context)
@@ -146,8 +167,7 @@ public sealed class WebtoonPageControl : Control
             using var lease = leaseFeature.Lease();
             var canvas = lease.SkCanvas;
 
-            var ownedFilters = new List<SKColorFilter>();
-            using var paint = ComicCanvasControl.CreateFilteredPaintStatic(
+            using var paintScope = ComicCanvasControl.CreateFilteredPaintScope(
                 _previewOriginal,
                 _brightness,
                 _contrast,
@@ -160,22 +180,9 @@ public sealed class WebtoonPageControl : Control
                 _saturation,
                 _grayscaleClean,
                 _warmPaper,
-                _invertColors,
-                ownedFilters);
-            try
-            {
-                using var skImg = SKImage.FromBitmap(bmp);
-                if (skImg is null) return;
-
-                var dstRect = new SKRect(0, 0, (float)Bounds.Width, (float)Bounds.Height);
-                var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear);
-                canvas.DrawImage(skImg, dstRect, sampling, paint);
-            }
-            finally
-            {
-                foreach (var f in ownedFilters)
-                    f.Dispose();
-            }
+                _invertColors);
+            var dstRect = new SKRect(0, 0, (float)Bounds.Width, (float)Bounds.Height);
+            ComicCanvasControl.DrawBitmapWithSampling(canvas, bmp, dstRect, paintScope.Paint);
         }
     }
 }

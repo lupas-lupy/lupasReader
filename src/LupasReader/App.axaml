@@ -16,6 +16,9 @@
           <SolidColorBrush x:Key="BgActiveBrush" Color="#3a3a5c" />
           <SolidColorBrush x:Key="BgCardBrush" Color="#1e1e30" />
           <SolidColorBrush x:Key="BgInputBrush" Color="#252540" />
+          <SolidColorBrush x:Key="FilterActiveBgBrush" Color="#1E4D2B" />
+          <SolidColorBrush x:Key="FilterActiveHoverBgBrush" Color="#255E35" />
+          <SolidColorBrush x:Key="FilterActiveBorderBrush" Color="#4ADE80" />
 
           <SolidColorBrush x:Key="AccentBrush" Color="#7c5cbf" />
           <SolidColorBrush x:Key="AccentLightBrush" Color="#9d7dd9" />
@@ -42,6 +45,9 @@
           <SolidColorBrush x:Key="BgActiveBrush" Color="#c8c8e0" />
           <SolidColorBrush x:Key="BgCardBrush" Color="#ffffff" />
           <SolidColorBrush x:Key="BgInputBrush" Color="#ffffff" />
+          <SolidColorBrush x:Key="FilterActiveBgBrush" Color="#C8F0D2" />
+          <SolidColorBrush x:Key="FilterActiveHoverBgBrush" Color="#B5E8C2" />
+          <SolidColorBrush x:Key="FilterActiveBorderBrush" Color="#2E9E52" />
 
           <SolidColorBrush x:Key="AccentBrush" Color="#6b48b8" />
           <SolidColorBrush x:Key="AccentLightBrush" Color="#8060d0" />

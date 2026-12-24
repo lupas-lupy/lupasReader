@@ -67,6 +67,7 @@
                       Command="{Binding ConfirmReplaceConflictCommand}"
                       Content="{Binding Loc[help.conflictReplace]}" />
               <Button Classes="tb-icon"
+                      IsVisible="{Binding CanSwapConflict}"
                       Command="{Binding ConfirmSwapConflictCommand}"
                       Content="{Binding Loc[help.conflictSwap]}" />
               <Button Classes="tb-icon"

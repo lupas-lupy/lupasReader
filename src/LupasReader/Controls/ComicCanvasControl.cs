@@ -796,35 +796,59 @@ public sealed class ComicCanvasControl : Control
         canvas.Clear(SKColors.White);
         canvas.Translate(-(float)(screenRect.X / scale), -(float)(screenRect.Y / scale));
 
-        var ownedFilters = new List<SKColorFilter>();
-        using var paint = ComicDrawOperation.CreateFilteredPaint(
+        using var paintScope = ComicDrawOperation.CreateFilteredPaint(
             PreviewOriginal, Brightness, Contrast, Sharp, Gamma,
             BlackLevel, Exposure, TempOriginal, TempIntended, Saturation,
-            GrayscaleClean, WarmPaper, InvertColors, ownedFilters);
-        try
-        {
-            ComicDrawOperation.DrawPages(
-                canvas,
-                paint,
-                leftBmp,
-                rightBmp,
-                new Rect(0, 0, Bounds.Width / scale, Bounds.Height / scale),
-                panX / scale,
-                panY / scale,
-                Rotation,
-                1.0);
-        }
-        finally
-        {
-            foreach (var f in ownedFilters)
-                f.Dispose();
-        }
+            GrayscaleClean, WarmPaper, InvertColors);
+        ComicDrawOperation.DrawPages(
+            canvas,
+            paintScope.Paint,
+            leftBmp,
+            rightBmp,
+            new Rect(0, 0, Bounds.Width / scale, Bounds.Height / scale),
+            panX / scale,
+            panY / scale,
+            Rotation,
+            1.0);
 
         canvas.Flush();
         return result;
     }
 
-    public static SKPaint CreateFilteredPaintStatic(
+    public sealed class FilteredPaintScope : IDisposable
+    {
+        private readonly List<SKColorFilter> _colorFilters;
+        private SKImageFilter? _imageFilter;
+        private bool _disposed;
+
+        internal FilteredPaintScope(SKPaint paint, List<SKColorFilter> colorFilters, SKImageFilter? imageFilter)
+        {
+            Paint = paint;
+            _colorFilters = colorFilters;
+            _imageFilter = imageFilter;
+        }
+
+        public SKPaint Paint { get; }
+        internal SKImageFilter? OwnedImageFilter => _imageFilter;
+        internal IReadOnlyList<SKColorFilter> OwnedColorFilters => _colorFilters;
+        internal bool IsDisposed => _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            Paint.ColorFilter = null;
+            Paint.ImageFilter = null;
+            Paint.Dispose();
+            _imageFilter?.Dispose();
+            _imageFilter = null;
+            foreach (var f in _colorFilters)
+                f.Dispose();
+            _colorFilters.Clear();
+        }
+    }
+
+    public static FilteredPaintScope CreateFilteredPaintScope(
         bool previewOriginal,
         int brightness,
         int contrast,
@@ -837,12 +861,14 @@ public sealed class ComicCanvasControl : Control
         int saturation,
         bool grayscaleClean,
         bool warmPaper,
-        bool invertColors,
-        List<SKColorFilter> ownedFilters) =>
+        bool invertColors) =>
         ComicDrawOperation.CreateFilteredPaint(
             previewOriginal, brightness, contrast, sharp, gamma,
             blackLevel, exposure, tempOriginal, tempIntended, saturation,
-            grayscaleClean, warmPaper, invertColors, ownedFilters);
+            grayscaleClean, warmPaper, invertColors);
+
+    internal static void DrawBitmapWithSampling(SKCanvas canvas, SKBitmap bmp, SKRect destRect, SKPaint paint)
+        => ComicDrawOperation.DrawBitmapWithSamplingCore(canvas, bmp, destRect, paint);
 
     private sealed class ComicDrawOperation : ICustomDrawOperation
     {
@@ -972,32 +998,23 @@ public sealed class ComicCanvasControl : Control
                 return;
             }
 
-            var ownedFilters = new List<SKColorFilter>();
-            using var paint = CreateFilteredPaint(ownedFilters);
-            try
-            {
-                DrawPages(canvas, paint, leftBmp, rightBmp);
+            using var paintScope = CreateFilteredPaint();
+            DrawPages(canvas, paintScope.Paint, leftBmp, rightBmp);
 
-                if (_guidedTextRects is { Count: > 0 } && rightBmp is null)
-                    DrawGuidedTextHighlights(canvas, leftBmp, _guidedTextRects);
+            if (_guidedTextRects is { Count: > 0 } && rightBmp is null)
+                DrawGuidedTextHighlights(canvas, leftBmp, _guidedTextRects);
 
-                if (_magnifierActive &&
-                    _pointerPos.X >= 0 && _pointerPos.Y >= 0 &&
-                    _pointerPos.X <= Bounds.Width && _pointerPos.Y <= Bounds.Height)
-                {
-                    DrawMagnifier(canvas, paint, leftBmp, rightBmp);
-                }
-            }
-            finally
+            if (_magnifierActive &&
+                _pointerPos.X >= 0 && _pointerPos.Y >= 0 &&
+                _pointerPos.X <= Bounds.Width && _pointerPos.Y <= Bounds.Height)
             {
-                foreach (var f in ownedFilters)
-                    f.Dispose();
+                DrawMagnifier(canvas, paintScope.Paint, leftBmp, rightBmp);
             }
 
             canvas.Restore();
         }
 
-        internal static SKPaint CreateFilteredPaint(
+        internal static FilteredPaintScope CreateFilteredPaint(
             bool previewOriginal,
             int brightness,
             int contrast,
@@ -1010,16 +1027,16 @@ public sealed class ComicCanvasControl : Control
             int saturation,
             bool grayscaleClean,
             bool warmPaper,
-            bool invertColors,
-            List<SKColorFilter> ownedFilters)
+            bool invertColors)
         {
+            var ownedFilters = new List<SKColorFilter>();
             var paint = new SKPaint
             {
                 IsAntialias = true
             };
 
             if (previewOriginal)
-                return paint;
+                return new FilteredPaintScope(paint, ownedFilters, null);
 
             var settings = new ComicImageSettings
             {
@@ -1041,6 +1058,7 @@ public sealed class ComicCanvasControl : Control
             if (colorFilter is not null)
                 paint.ColorFilter = colorFilter;
 
+            SKImageFilter? imageFilter = null;
             if (sharp > 0)
             {
                 float k = sharp * 0.15f;
@@ -1051,7 +1069,7 @@ public sealed class ComicCanvasControl : Control
                     -k, center, -k,
                     0, -k, 0
                 ];
-                paint.ImageFilter = SKImageFilter.CreateMatrixConvolution(
+                imageFilter = SKImageFilter.CreateMatrixConvolution(
                     new SKSizeI(3, 3),
                     kernel,
                     1f,
@@ -1059,15 +1077,19 @@ public sealed class ComicCanvasControl : Control
                     new SKPointI(1, 1),
                     SKShaderTileMode.Clamp,
                     convolveAlpha: false);
+                paint.ImageFilter = imageFilter;
             }
 
-            return paint;
+            return new FilteredPaintScope(paint, ownedFilters, imageFilter);
         }
 
-        private SKPaint CreateFilteredPaint(List<SKColorFilter> ownedFilters) => CreateFilteredPaint(
+        private FilteredPaintScope CreateFilteredPaint() => CreateFilteredPaint(
             _previewOriginal, _brightness, _contrast, _sharp, _gamma,
             _blackLevel, _exposure, _tempOriginal, _tempIntended, _saturation,
-            _grayscaleClean, _warmPaper, _invertColors, ownedFilters);
+            _grayscaleClean, _warmPaper, _invertColors);
+
+        internal static void DrawBitmapWithSamplingCore(SKCanvas canvas, SKBitmap bmp, SKRect destRect, SKPaint paint)
+            => DrawBitmapWithSampling(canvas, bmp, destRect, paint);
 
         private static void DrawBitmapWithSampling(SKCanvas canvas, SKBitmap bmp, SKRect destRect, SKPaint paint)
         {

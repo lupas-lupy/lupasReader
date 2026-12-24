@@ -27,14 +27,54 @@ public sealed class OnnxTranslationService : ITranslationService
     private readonly Queue<string> _cacheOrder = new();
 
     private LoadedTranslationModel? _loaded;
-    private bool _disposed;
+    private int _disposed;
+    private int _activeUsers;
+    private int _gateDisposed;
+
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    private bool TryEnterGateUser()
+    {
+        if (IsDisposed) return false;
+        Interlocked.Increment(ref _activeUsers);
+        if (IsDisposed)
+        {
+            ExitGateUser();
+            return false;
+        }
+        return true;
+    }
+
+    private void ExitGateUser()
+    {
+        if (Interlocked.Decrement(ref _activeUsers) == 0 && IsDisposed)
+            TryFinalizeDispose();
+    }
+
+    private void TryFinalizeDispose()
+    {
+        if (!IsDisposed || Volatile.Read(ref _activeUsers) != 0)
+            return;
+        if (Interlocked.Exchange(ref _gateDisposed, 1) != 0)
+            return;
+
+        try
+        {
+            _loaded?.Dispose();
+            _loaded = null;
+        }
+        finally
+        {
+            try { _gate.Dispose(); } catch (ObjectDisposedException) { }
+        }
+    }
 
     public async Task<string> TranslateAsync(
         TranslationRequest request,
         IProgress<TranslationProgress>? progress = null,
         CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         ArgumentNullException.ThrowIfNull(request);
 
         if (string.IsNullOrWhiteSpace(request.Text))
@@ -57,33 +97,35 @@ public sealed class OnnxTranslationService : ITranslationService
 
     public void UnloadCurrentModel()
     {
-        _gate.Wait();
+        if (!TryEnterGateUser())
+            return;
+
+        bool gateAcquired = false;
         try
         {
+            _gate.Wait();
+            gateAcquired = true;
             _loaded?.Dispose();
             _loaded = null;
         }
+        catch (ObjectDisposedException)
+        {
+        }
         finally
         {
-            _gate.Release();
+            if (gateAcquired)
+            {
+                try { _gate.Release(); } catch (ObjectDisposedException) { }
+            }
+            ExitGateUser();
         }
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _gate.Wait();
-        try
-        {
-            _loaded?.Dispose();
-            _loaded = null;
-        }
-        finally
-        {
-            _gate.Release();
-            _gate.Dispose();
-        }
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        TryFinalizeDispose();
     }
 
     private async Task<string> TranslateBridgeAsync(
@@ -121,55 +163,81 @@ public sealed class OnnxTranslationService : ITranslationService
         IProgress<TranslationProgress>? progress,
         CancellationToken ct)
     {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+
         var segments = SplitIntoSegments(text);
         if (segments.Count == 0)
             return string.Empty;
 
-        return await Task.Run(async () =>
+        if (!TryEnterGateUser())
+            throw new ObjectDisposedException(nameof(OnnxTranslationService));
+
+        try
         {
-            await _gate.WaitAsync(ct).ConfigureAwait(false);
-            try
+            return await Task.Run(async () =>
             {
-                ct.ThrowIfCancellationRequested();
-                var loaded = EnsureModelLoaded(modelInfo);
-
-                var sb = new StringBuilder();
-                int completed = 0;
-
-                foreach (var seg in segments)
+                bool gateAcquired = false;
+                try
                 {
-                    ct.ThrowIfCancellationRequested();
+                    await _gate.WaitAsync(ct).ConfigureAwait(false);
+                    gateAcquired = true;
 
-                    if (seg.IsLineBreak)
+                    ct.ThrowIfCancellationRequested();
+                    ObjectDisposedException.ThrowIf(IsDisposed, this);
+
+                    var loaded = EnsureModelLoaded(modelInfo);
+
+                    var sb = new StringBuilder();
+                    int completed = 0;
+
+                    foreach (var seg in segments)
                     {
-                        sb.AppendLine();
+                        ct.ThrowIfCancellationRequested();
+                        ObjectDisposedException.ThrowIf(IsDisposed, this);
+
+                        if (seg.IsLineBreak)
+                        {
+                            sb.AppendLine();
+                            completed++;
+                            progress?.Report(new TranslationProgress(completed, segments.Count, sb.ToString()));
+                            continue;
+                        }
+
+                        string cacheKey = $"{modelInfo.Descriptor.Id}|{nllbSrc}|{nllbTgt}|{seg.Text}";
+                        if (!TryGetFromCache(cacheKey, out string translated))
+                        {
+                            translated = TranslateSegment(loaded, seg.Text, nllbSrc, nllbTgt, ct);
+                            AddToCache(cacheKey, translated);
+                        }
+
+                        if (sb.Length > 0 && sb[^1] != '\n' && sb[^1] != '\r' && !string.IsNullOrEmpty(translated))
+                            sb.Append(' ');
+                        sb.Append(translated);
+
                         completed++;
                         progress?.Report(new TranslationProgress(completed, segments.Count, sb.ToString()));
-                        continue;
                     }
 
-                    string cacheKey = $"{modelInfo.Descriptor.Id}|{nllbSrc}|{nllbTgt}|{seg.Text}";
-                    if (!TryGetFromCache(cacheKey, out string translated))
-                    {
-                        translated = TranslateSegment(loaded, seg.Text, nllbSrc, nllbTgt, ct);
-                        AddToCache(cacheKey, translated);
-                    }
-
-                    if (sb.Length > 0 && sb[^1] != '\n' && sb[^1] != '\r' && !string.IsNullOrEmpty(translated))
-                        sb.Append(' ');
-                    sb.Append(translated);
-
-                    completed++;
-                    progress?.Report(new TranslationProgress(completed, segments.Count, sb.ToString()));
+                    return sb.ToString().Trim();
                 }
-
-                return sb.ToString().Trim();
-            }
-            finally
-            {
-                _gate.Release();
-            }
-        }, ct).ConfigureAwait(false);
+                finally
+                {
+                    if (gateAcquired)
+                    {
+                        if (IsDisposed)
+                        {
+                            _loaded?.Dispose();
+                            _loaded = null;
+                        }
+                        try { _gate.Release(); } catch (ObjectDisposedException) { }
+                    }
+                }
+            }, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            ExitGateUser();
+        }
     }
 
     private LoadedTranslationModel EnsureModelLoaded(DiscoveredTranslationModel modelInfo)

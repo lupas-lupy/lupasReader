@@ -9,6 +9,163 @@ using SherpaOnnx;
 namespace LupasReader.Services.Epub;
 
 /// <summary>
+/// Thread-safe reference-counted wrapper keeping a native Sherpa OfflineTts model alive
+/// until every in-flight playback or WAV synthesis lease finishes.
+/// </summary>
+internal sealed class SherpaRefCountedModel<TModel> where TModel : class, IDisposable
+{
+    private TModel? _value;
+    private int _refCount = 1;
+
+    public SherpaRefCountedModel(TModel value)
+    {
+        _value = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    public TModel? Value => Volatile.Read(ref _value);
+
+    public bool TryAddRef()
+    {
+        while (true)
+        {
+            int current = Volatile.Read(ref _refCount);
+            if (current <= 0)
+                return false;
+            if (Interlocked.CompareExchange(ref _refCount, current + 1, current) == current)
+                return true;
+        }
+    }
+
+    public void Release()
+    {
+        int remaining = Interlocked.Decrement(ref _refCount);
+        if (remaining == 0)
+        {
+            Interlocked.Exchange(ref _value, null)?.Dispose();
+        }
+        else if (remaining < 0)
+        {
+            Interlocked.Increment(ref _refCount);
+        }
+    }
+}
+
+internal sealed class SherpaModelLease<TModel> : IDisposable where TModel : class, IDisposable
+{
+    private SherpaRefCountedModel<TModel>? _holder;
+    private readonly TModel _value;
+
+    public SherpaModelLease(SherpaRefCountedModel<TModel> holder, TModel value)
+    {
+        _holder = holder;
+        _value = value;
+    }
+
+    public TModel Value => _value;
+
+    public void Dispose()
+    {
+        Interlocked.Exchange(ref _holder, null)?.Release();
+    }
+}
+
+internal sealed class SherpaModelLeasePool<TModel> : IDisposable where TModel : class, IDisposable
+{
+    private readonly object _sync = new();
+    private bool _disposed;
+    private string? _loadedVoiceId;
+    private SherpaRefCountedModel<TModel>? _loadedModel;
+
+    public bool IsDisposed
+    {
+        get
+        {
+            lock (_sync)
+                return _disposed;
+        }
+    }
+
+    public bool TryAcquireCached(string voiceId, out SherpaModelLease<TModel>? lease)
+    {
+        lock (_sync)
+        {
+            if (!_disposed &&
+                _loadedModel is not null &&
+                string.Equals(_loadedVoiceId, voiceId, StringComparison.OrdinalIgnoreCase) &&
+                _loadedModel.TryAddRef())
+            {
+                var value = _loadedModel.Value;
+                if (value is not null)
+                {
+                    lease = new SherpaModelLease<TModel>(_loadedModel, value);
+                    return true;
+                }
+                _loadedModel.Release();
+            }
+        }
+
+        lease = null;
+        return false;
+    }
+
+    public bool InstallAndAcquire(string voiceId, TModel newModel, CancellationToken ct, out SherpaModelLease<TModel>? lease)
+    {
+        SherpaRefCountedModel<TModel>? oldToRelease = null;
+        bool rejectNew = false;
+
+        lock (_sync)
+        {
+            if (_disposed || ct.IsCancellationRequested)
+            {
+                rejectNew = true;
+                lease = null;
+            }
+            else
+            {
+                var holder = new SherpaRefCountedModel<TModel>(newModel);
+                if (!holder.TryAddRef())
+                {
+                    rejectNew = true;
+                    lease = null;
+                }
+                else
+                {
+                    oldToRelease = _loadedModel;
+                    _loadedModel = holder;
+                    _loadedVoiceId = voiceId;
+                    lease = new SherpaModelLease<TModel>(holder, newModel);
+                }
+            }
+        }
+
+        if (rejectNew)
+        {
+            newModel.Dispose();
+            return false;
+        }
+
+        oldToRelease?.Release();
+        return true;
+    }
+
+    public void Dispose()
+    {
+        SherpaRefCountedModel<TModel>? oldToRelease;
+        lock (_sync)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            oldToRelease = _loadedModel;
+            _loadedModel = null;
+            _loadedVoiceId = null;
+        }
+
+        oldToRelease?.Release();
+    }
+}
+
+/// <summary>
 /// Cross-platform offline neural TTS service powered by sherpa-onnx (Piper/VITS) and OpenAL Soft.
 /// </summary>
 public sealed class SherpaTtsService : ITtsService
@@ -17,15 +174,16 @@ public sealed class SherpaTtsService : ITtsService
     private readonly object _genSync = new();
     private readonly SemaphoreSlim _pipelineGate = new(1, 1);
     private readonly OpenAlAudioPlayer _player = new();
+    private readonly SherpaModelLeasePool<OfflineTts> _modelPool = new();
     private IReadOnlyList<DiscoveredPiperVoice> _discovered = Array.Empty<DiscoveredPiperVoice>();
     private string? _espeakDataDir;
 
-    private string? _loadedVoiceId;
-    private OfflineTts? _loadedTts;
-
     private CancellationTokenSource? _playCts;
     private int _speakGeneration;
-    private bool _disposed;
+    private int _activePipelines;
+    private int _resourcesFinalized;
+    private volatile bool _disposed;
+    private volatile string? _lastError;
 
     public SherpaTtsService()
     {
@@ -34,7 +192,11 @@ public sealed class SherpaTtsService : ITtsService
 
     public bool IsSupported => !_disposed;
 
-    public string? LastError { get; private set; }
+    public string? LastError
+    {
+        get => _lastError;
+        private set => _lastError = value;
+    }
 
     public bool HasVoices => _discovered.Count > 0;
 
@@ -101,8 +263,9 @@ public sealed class SherpaTtsService : ITtsService
         }
         if (targetVoice is null) return false;
 
-        OfflineTts? tts = EnsureModelLoaded(targetVoice, ct);
-        if (tts is null || ct.IsCancellationRequested) return false;
+        using var ttsLease = EnsureModelLoaded(targetVoice, ct);
+        if (ttsLease is null || ct.IsCancellationRequested) return false;
+        OfflineTts tts = ttsLease.Value;
 
         float speed = MapRateToSpeed(rate);
         float volGain = Math.Clamp(volume / 100f, 0f, 1f);
@@ -190,8 +353,7 @@ public sealed class SherpaTtsService : ITtsService
             if (targetVoice is null) return;
 
             CancelPlaybackLocked();
-            _speakGeneration++;
-            generation = _speakGeneration;
+            generation = Interlocked.Increment(ref _speakGeneration);
             _playCts = new CancellationTokenSource();
             ct = _playCts.Token;
         }
@@ -200,6 +362,13 @@ public sealed class SherpaTtsService : ITtsService
         float speed = MapRateToSpeed(rate);
         var sentences = SplitSentencesWithOffsets(text);
         if (sentences.Count == 0) return;
+
+        lock (_sync)
+        {
+            if (_disposed || generation != Volatile.Read(ref _speakGeneration))
+                return;
+            _activePipelines++;
+        }
 
         _ = Task.Run(() => RunSpeakPipeline(targetVoice, text, sentences, speed, audioOutputId, generation, ct), CancellationToken.None);
     }
@@ -221,7 +390,7 @@ public sealed class SherpaTtsService : ITtsService
         lock (_sync)
         {
             if (_disposed) return;
-            _speakGeneration++;
+            Interlocked.Increment(ref _speakGeneration);
             CancelPlaybackLocked();
         }
         _player.Stop();
@@ -229,14 +398,26 @@ public sealed class SherpaTtsService : ITtsService
 
     public void Dispose()
     {
+        bool shouldFinalize;
         lock (_sync)
         {
             if (_disposed) return;
             _disposed = true;
-            _speakGeneration++;
+            Interlocked.Increment(ref _speakGeneration);
             CancelPlaybackLocked();
-            UnloadModelLocked();
+            shouldFinalize = _activePipelines == 0;
         }
+
+        _modelPool.Dispose();
+        if (shouldFinalize)
+            TryFinalizeResources();
+    }
+
+    private void TryFinalizeResources()
+    {
+        if (Interlocked.Exchange(ref _resourcesFinalized, 1) != 0)
+            return;
+
         _player.Dispose();
         _pipelineGate.Dispose();
     }
@@ -253,17 +434,22 @@ public sealed class SherpaTtsService : ITtsService
         bool gateAcquired = false;
         CancellationTokenSource? progressCts = null;
         Task? progressTask = null;
+        SherpaModelLease<OfflineTts>? ttsLease = null;
+        Channel<(short[] Samples, int SampleRate, int SentenceIndex)>? channel = null;
+        Task? producer = null;
         try
         {
             _pipelineGate.Wait(ct);
             gateAcquired = true;
 
-            if (ct.IsCancellationRequested || generation != _speakGeneration)
+            if (ct.IsCancellationRequested || _disposed || generation != Volatile.Read(ref _speakGeneration))
                 return;
 
-            OfflineTts? tts = EnsureModelLoaded(voice, ct);
-            if (tts is null || ct.IsCancellationRequested)
+            ttsLease = EnsureModelLoaded(voice, ct);
+            if (ttsLease is null || ct.IsCancellationRequested || _disposed)
                 return;
+
+            OfflineTts tts = ttsLease.Value;
 
             if (!_player.EnsureOpen(audioOutputId))
             {
@@ -271,7 +457,7 @@ public sealed class SherpaTtsService : ITtsService
                 return;
             }
 
-            var channel = Channel.CreateBounded<(short[] Samples, int SampleRate, int SentenceIndex)>(
+            channel = Channel.CreateBounded<(short[] Samples, int SampleRate, int SentenceIndex)>(
                 new BoundedChannelOptions(2)
                 {
                     SingleWriter = true,
@@ -283,7 +469,8 @@ public sealed class SherpaTtsService : ITtsService
             var progressToken = progressCts.Token;
             progressTask = Task.Run(() => RunProgressLoop(fullText, sentences, generation, progressToken), CancellationToken.None);
 
-            var producer = Task.Run(() =>
+            var localChannel = channel;
+            producer = Task.Run(() =>
             {
                 try
                 {
@@ -305,7 +492,7 @@ public sealed class SherpaTtsService : ITtsService
 
                             short[] pcm = FloatToPcm16(samples);
                             int sr = audio.SampleRate > 0 ? audio.SampleRate : tts.SampleRate;
-                            channel.Writer.WriteAsync((pcm, sr, sIdx), ct).AsTask().GetAwaiter().GetResult();
+                            localChannel.Writer.WriteAsync((pcm, sr, sIdx), ct).AsTask().GetAwaiter().GetResult();
                         }
                         finally
                         {
@@ -319,7 +506,7 @@ public sealed class SherpaTtsService : ITtsService
                 }
                 finally
                 {
-                    channel.Writer.TryComplete();
+                    localChannel.Writer.TryComplete();
                 }
             }, CancellationToken.None);
 
@@ -338,7 +525,7 @@ public sealed class SherpaTtsService : ITtsService
             if (!ct.IsCancellationRequested)
             {
                 _player.WaitUntilDrained(ct);
-                if (!ct.IsCancellationRequested && generation == _speakGeneration)
+                if (!ct.IsCancellationRequested && generation == Volatile.Read(ref _speakGeneration))
                     SpeakCompleted?.Invoke(this, EventArgs.Empty);
             }
         }
@@ -351,14 +538,36 @@ public sealed class SherpaTtsService : ITtsService
         }
         finally
         {
+            if (channel is not null)
+            {
+                channel.Writer.TryComplete();
+                while (channel.Reader.TryRead(out _)) { }
+            }
+            if (producer is not null)
+            {
+                try { producer.Wait(CancellationToken.None); } catch { }
+            }
             if (progressCts is not null)
             {
                 try { progressCts.Cancel(); } catch { }
                 try { progressTask?.Wait(500); } catch { }
                 try { progressCts.Dispose(); } catch { }
             }
+            // Only release the native OfflineTts lease after producer has exited Generate().
+            ttsLease?.Dispose();
             if (gateAcquired)
-                _pipelineGate.Release();
+            {
+                try { _pipelineGate.Release(); } catch (ObjectDisposedException) { }
+            }
+
+            bool shouldFinalize;
+            lock (_sync)
+            {
+                _activePipelines--;
+                shouldFinalize = _disposed && _activePipelines == 0;
+            }
+            if (shouldFinalize)
+                TryFinalizeResources();
         }
     }
 
@@ -378,13 +587,13 @@ public sealed class SherpaTtsService : ITtsService
         {
             try
             {
-                if (generation != _speakGeneration) return;
+                if (generation != Volatile.Read(ref _speakGeneration)) return;
                 if (_player.TryGetPlaybackPosition(out int tag, out double fraction) &&
                     tag >= 0 && tag < sentences.Count)
                 {
                     var (sText, sStart) = sentences[tag];
                     var (wStart, wLen) = EstimateWordInSentence(fullText, sStart, sText.Length, fraction);
-                    if ((wStart != lastStart || wLen != lastLen) && generation == _speakGeneration && !ct.IsCancellationRequested)
+                    if ((wStart != lastStart || wLen != lastLen) && generation == Volatile.Read(ref _speakGeneration) && !ct.IsCancellationRequested)
                     {
                         lastStart = wStart;
                         lastLen = wLen;
@@ -464,14 +673,13 @@ public sealed class SherpaTtsService : ITtsService
         };
     }
 
-    private OfflineTts? EnsureModelLoaded(DiscoveredPiperVoice voice, CancellationToken ct)
+    private SherpaModelLease<OfflineTts>? EnsureModelLoaded(DiscoveredPiperVoice voice, CancellationToken ct)
     {
-        lock (_sync)
-        {
-            if (_disposed || ct.IsCancellationRequested) return null;
-            if (_loadedTts is not null && string.Equals(_loadedVoiceId, voice.Id, StringComparison.OrdinalIgnoreCase))
-                return _loadedTts;
-        }
+        if (_disposed || ct.IsCancellationRequested)
+            return null;
+
+        if (_modelPool.TryAcquireCached(voice.Id, out var cached))
+            return cached;
 
         IsLoadingChanged?.Invoke(true);
         try
@@ -479,6 +687,7 @@ public sealed class SherpaTtsService : ITtsService
             string? espeakDir;
             lock (_sync)
             {
+                if (_disposed || ct.IsCancellationRequested) return null;
                 _espeakDataDir ??= PiperVoiceDiscovery.FindEspeakDataDir();
                 espeakDir = _espeakDataDir;
             }
@@ -489,8 +698,8 @@ public sealed class SherpaTtsService : ITtsService
                 return null;
             }
 
-            PiperVoiceDiscovery.EnsureSherpaReady(voice);
-            if (ct.IsCancellationRequested) return null;
+            voice = PiperVoiceDiscovery.EnsureSherpaReady(voice);
+            if (_disposed || ct.IsCancellationRequested) return null;
 
             var config = new OfflineTtsConfig();
             config.Model.Vits.Model = voice.ModelPath;
@@ -504,20 +713,12 @@ public sealed class SherpaTtsService : ITtsService
             config.MaxNumSentences = 1;
 
             var newTts = new OfflineTts(config);
-
-            lock (_sync)
+            if (_modelPool.InstallAndAcquire(voice.Id, newTts, ct, out var installed))
             {
-                if (_disposed || ct.IsCancellationRequested)
-                {
-                    newTts.Dispose();
-                    return null;
-                }
-                UnloadModelLocked();
-                _loadedTts = newTts;
-                _loadedVoiceId = voice.Id;
                 LastError = null;
-                return _loadedTts;
+                return installed;
             }
+            return null;
         }
         catch (Exception ex)
         {
@@ -553,13 +754,6 @@ public sealed class SherpaTtsService : ITtsService
         _player.Stop();
     }
 
-    private void UnloadModelLocked()
-    {
-        try { _loadedTts?.Dispose(); } catch { }
-        _loadedTts = null;
-        _loadedVoiceId = null;
-    }
-
     private static float MapRateToSpeed(int rate)
     {
         int r = Math.Clamp(rate, -10, 10);
@@ -592,11 +786,14 @@ public sealed class SherpaTtsService : ITtsService
 
     internal static void WriteWavHeader(Stream stream, int sampleRate, short channels, short bitsPerSample, long dataLength)
     {
+        if (dataLength < 0 || dataLength > uint.MaxValue - 36L)
+            throw new ArgumentOutOfRangeException(nameof(dataLength), "WAV data length exceeds 4 GiB RIFF limit.");
+
         using var bw = new BinaryWriter(stream, System.Text.Encoding.ASCII, leaveOpen: true);
         int byteRate = sampleRate * channels * (bitsPerSample / 8);
         short blockAlign = (short)(channels * (bitsPerSample / 8));
         bw.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));
-        bw.Write((int)(36 + dataLength));
+        bw.Write((uint)(36 + dataLength));
         bw.Write(System.Text.Encoding.ASCII.GetBytes("WAVE"));
         bw.Write(System.Text.Encoding.ASCII.GetBytes("fmt "));
         bw.Write(16);
@@ -607,7 +804,7 @@ public sealed class SherpaTtsService : ITtsService
         bw.Write(blockAlign);
         bw.Write(bitsPerSample);
         bw.Write(System.Text.Encoding.ASCII.GetBytes("data"));
-        bw.Write((int)dataLength);
+        bw.Write((uint)dataLength);
         bw.Flush();
     }
 

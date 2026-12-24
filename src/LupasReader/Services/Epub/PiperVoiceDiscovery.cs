@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -70,7 +72,8 @@ internal static class PiperVoiceDiscovery
             IEnumerable<string> onnxFiles;
             try
             {
-                onnxFiles = Directory.EnumerateFiles(root, "*.onnx", SearchOption.AllDirectories);
+                var enumOpts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+                onnxFiles = Directory.EnumerateFiles(root, "*.onnx", enumOpts);
             }
             catch
             {
@@ -79,6 +82,13 @@ internal static class PiperVoiceDiscovery
 
             foreach (var modelPath in onnxFiles)
             {
+                if (PiperVoiceCatalog.IsInsidePreparedFolder(modelPath, root)) continue;
+                try
+                {
+                    if (new FileInfo(modelPath).Length <= 0) continue;
+                }
+                catch { continue; }
+
                 var voiceFolder = Path.GetDirectoryName(modelPath);
                 if (string.IsNullOrEmpty(voiceFolder)) continue;
 
@@ -119,39 +129,103 @@ internal static class PiperVoiceDiscovery
         return result;
     }
 
+    private static readonly ConcurrentDictionary<string, object> ModelLocks = new(StringComparer.OrdinalIgnoreCase);
+
+    private enum MetadataCheckStatus
+    {
+        Present,
+        Missing,
+        Error
+    }
+
     /// <summary>
     /// Ensures tokens.txt and ONNX metadata_props (comment=piper) exist for raw Piper models.
+    /// If the model folder is read-only, prepares a writable copy under %AppData%\LupasReader\voices\.prepared\.
     /// </summary>
-    public static void EnsureSherpaReady(DiscoveredPiperVoice voice)
+    public static DiscoveredPiperVoice EnsureSherpaReady(DiscoveredPiperVoice voice)
     {
         if (!File.Exists(voice.ConfigJsonPath))
-            return;
+            return voice;
 
-        using var doc = JsonDocument.Parse(File.ReadAllText(voice.ConfigJsonPath, Encoding.UTF8));
-        var root = doc.RootElement;
+        string key = Path.GetFullPath(voice.ModelPath);
+        object gate = ModelLocks.GetOrAdd(key, _ => new object());
+        lock (gate)
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(voice.ConfigJsonPath, Encoding.UTF8));
+            var root = doc.RootElement;
 
-        if (NeedsTokensRegeneration(voice.TokensPath) &&
+            bool needsTokens = NeedsTokensRegeneration(voice.TokensPath);
+            var metaStatus = HasPiperCommentMetadata(voice.ModelPath);
+            bool needsMetadata = metaStatus == MetadataCheckStatus.Missing;
+
+            if (!needsTokens && !needsMetadata)
+                return voice;
+
+            // Attempt in-place preparation first; fall back to writable %AppData% copy if directory is read-only.
+            DiscoveredPiperVoice target = voice;
+            if (!CanWriteToFolder(voice.VoiceFolder))
+                target = MirrorToPreparedFolder(voice);
+
+            try
+            {
+                PrepareVoiceInPlace(target, root, needsTokens, needsMetadata);
+                return target;
+            }
+            catch (UnauthorizedAccessException) when (ReferenceEquals(target, voice))
+            {
+                target = MirrorToPreparedFolder(voice);
+                bool mirrorNeedsTokens = NeedsTokensRegeneration(target.TokensPath);
+                bool mirrorNeedsMeta = HasPiperCommentMetadata(target.ModelPath) == MetadataCheckStatus.Missing;
+                PrepareVoiceInPlace(target, root, mirrorNeedsTokens, mirrorNeedsMeta);
+                return target;
+            }
+        }
+    }
+
+    private static void PrepareVoiceInPlace(
+        DiscoveredPiperVoice voice,
+        JsonElement root,
+        bool needsTokens,
+        bool needsMetadata)
+    {
+        if (needsTokens &&
             root.TryGetProperty("phoneme_id_map", out var idMap) &&
             idMap.ValueKind == JsonValueKind.Object)
         {
-            using var writer = new StreamWriter(voice.TokensPath, append: false, new UTF8Encoding(false));
-            foreach (var prop in idMap.EnumerateObject())
+            string tempTokens = $"{voice.TokensPath}.{Guid.NewGuid():N}.tmp";
+            try
             {
-                if (CountRunes(prop.Name) == 1 &&
-                    prop.Value.ValueKind == JsonValueKind.Array &&
-                    prop.Value.GetArrayLength() > 0)
+                using (var writer = new StreamWriter(tempTokens, append: false, new UTF8Encoding(false)))
                 {
-                    int tokenId = prop.Value[0].GetInt32();
-                    writer.Write(prop.Name);
-                    writer.Write(' ');
-                    writer.Write(tokenId);
-                    writer.Write('\n');
+                    foreach (var prop in idMap.EnumerateObject())
+                    {
+                        if (CountRunes(prop.Name) == 1 &&
+                            prop.Value.ValueKind == JsonValueKind.Array &&
+                            prop.Value.GetArrayLength() > 0)
+                        {
+                            int tokenId = prop.Value[0].GetInt32();
+                            writer.Write(prop.Name);
+                            writer.Write(' ');
+                            writer.Write(tokenId);
+                            writer.Write('\n');
+                        }
+                    }
                 }
+
+                File.Move(tempTokens, voice.TokensPath, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(tempTokens)) File.Delete(tempTokens); } catch { }
             }
         }
 
-        if (!HasPiperCommentMetadata(voice.ModelPath))
+        if (needsMetadata)
         {
+            // Re-check status right before appending to avoid duplicate appends on concurrent/read errors.
+            if (HasPiperCommentMetadata(voice.ModelPath) != MetadataCheckStatus.Missing)
+                return;
+
             string language = TryGetNestedString(root, "language", "name_english") ?? "English";
             string espeakVoice = TryGetNestedString(root, "espeak", "voice") ?? "en-us";
             int nSpeakers = root.TryGetProperty("num_speakers", out var ns) && ns.ValueKind == JsonValueKind.Number
@@ -176,18 +250,61 @@ internal static class PiperVoiceDiscovery
         }
     }
 
-    private static bool NeedsTokensRegeneration(string tokensPath)
+    private static bool CanWriteToFolder(string folder)
+    {
+        try
+        {
+            string probe = Path.Combine(folder, $".lupas_probe_{Guid.NewGuid():N}");
+            using (File.Create(probe, 1, FileOptions.DeleteOnClose)) { }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static DiscoveredPiperVoice MirrorToPreparedFolder(DiscoveredPiperVoice voice)
+    {
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(voice.ModelPath))))[..16];
+        string preparedDir = Path.Combine(UserDataVoicesRoot, ".prepared", hash);
+        Directory.CreateDirectory(preparedDir);
+
+        string modelDst = Path.Combine(preparedDir, Path.GetFileName(voice.ModelPath));
+        string configDst = Path.Combine(preparedDir, Path.GetFileName(voice.ConfigJsonPath));
+        string tokensDst = Path.Combine(preparedDir, "tokens.txt");
+
+        if (!File.Exists(modelDst) || new FileInfo(modelDst).Length < new FileInfo(voice.ModelPath).Length)
+            File.Copy(voice.ModelPath, modelDst, overwrite: true);
+        if (!File.Exists(configDst))
+            File.Copy(voice.ConfigJsonPath, configDst, overwrite: true);
+        if (!File.Exists(tokensDst) && File.Exists(voice.TokensPath))
+            File.Copy(voice.TokensPath, tokensDst, overwrite: true);
+
+        return voice with
+        {
+            ModelPath = modelDst,
+            ConfigJsonPath = configDst,
+            TokensPath = tokensDst,
+            VoiceFolder = preparedDir
+        };
+    }
+
+    internal static bool NeedsTokensRegeneration(string tokensPath)
     {
         if (!File.Exists(tokensPath)) return true;
         try
         {
+            int count = 0;
             foreach (var line in File.ReadLines(tokensPath, Encoding.UTF8))
             {
+                if (string.IsNullOrEmpty(line)) continue;
                 int idx = line.LastIndexOf(' ');
                 if (idx <= 0 || CountRunes(line[..idx]) != 1)
                     return true;
+                count++;
             }
-            return false;
+            return count == 0;
         }
         catch
         {
@@ -260,27 +377,30 @@ internal static class PiperVoiceDiscovery
 
     /// <summary>
     /// Scans top-level protobuf fields of an ONNX ModelProto to check if metadata_props (field 14)
-    /// already contains comment=piper.
+    /// already contains comment=piper. Fails closed (Error) on I/O errors to avoid duplicate appends.
     /// </summary>
-    private static bool HasPiperCommentMetadata(string onnxPath)
+    private static MetadataCheckStatus HasPiperCommentMetadata(string onnxPath)
     {
         try
         {
             using var fs = new FileStream(onnxPath, FileMode.Open, FileAccess.Read, FileShare.Read);
             while (fs.Position < fs.Length)
             {
-                if (!TryReadVarint(fs, out ulong tag)) break;
+                if (!TryReadVarint(fs, out ulong tag)) return MetadataCheckStatus.Error;
                 int fieldNumber = (int)(tag >> 3);
                 int wireType = (int)(tag & 0x7);
 
                 if (wireType == 2) // Length-delimited
                 {
-                    if (!TryReadVarint(fs, out ulong len)) break;
+                    if (!TryReadVarint(fs, out ulong len)) return MetadataCheckStatus.Error;
+                    ulong remaining = (ulong)Math.Max(0, fs.Length - fs.Position);
+                    if (len > remaining) return MetadataCheckStatus.Error;
+
                     if (fieldNumber == 14 && len > 0 && len < 4096)
                     {
                         byte[] entry = new byte[len];
-                        if (fs.Read(entry, 0, entry.Length) != entry.Length) break;
-                        if (IsCommentPiperEntry(entry)) return true;
+                        if (!ReadExact(fs, entry)) return MetadataCheckStatus.Error;
+                        if (IsCommentPiperEntry(entry)) return MetadataCheckStatus.Present;
                     }
                     else
                     {
@@ -289,27 +409,41 @@ internal static class PiperVoiceDiscovery
                 }
                 else if (wireType == 0) // Varint
                 {
-                    if (!TryReadVarint(fs, out _)) break;
+                    if (!TryReadVarint(fs, out _)) return MetadataCheckStatus.Error;
                 }
                 else if (wireType == 1) // 64-bit
                 {
+                    if (fs.Length - fs.Position < 8) return MetadataCheckStatus.Error;
                     fs.Seek(8, SeekOrigin.Current);
                 }
                 else if (wireType == 5) // 32-bit
                 {
+                    if (fs.Length - fs.Position < 4) return MetadataCheckStatus.Error;
                     fs.Seek(4, SeekOrigin.Current);
                 }
                 else
                 {
-                    break;
+                    return MetadataCheckStatus.Error;
                 }
             }
+            return MetadataCheckStatus.Missing;
         }
         catch
         {
-            return false;
+            return MetadataCheckStatus.Error;
         }
-        return false;
+    }
+
+    private static bool ReadExact(Stream s, byte[] buffer)
+    {
+        int offset = 0;
+        while (offset < buffer.Length)
+        {
+            int r = s.Read(buffer, offset, buffer.Length - offset);
+            if (r <= 0) return false;
+            offset += r;
+        }
+        return true;
     }
 
     private static bool IsCommentPiperEntry(byte[] entry)

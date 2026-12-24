@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -35,9 +37,13 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     private readonly EbookReaderSettings _ebookSettings;
     private readonly LocalizationService _loc;
     private readonly Action _onSessionChanged;
+    private readonly LogService? _logService;
 
     private CancellationTokenSource? _hudCts;
     private CancellationTokenSource? _saveDebounceCts;
+    private CancellationTokenSource? _searchCts;
+    private Task _pendingSearchTask = Task.CompletedTask;
+    private const int MaxSearchMatches = 2000;
     private IReadOnlyList<EpubContentBlock> _chapterBlocks = [];
     private IReadOnlyList<IReadOnlyList<EpubContentBlock>> _paginatedPages = [[]];
     private double _viewportWidth = 820;
@@ -49,6 +55,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     public EpubBook Book => _book;
     public LocalizationService Loc => _loc;
+    internal LogService? Log => _logService;
+    internal Task WaitForPendingSearchAsync() => _pendingSearchTask;
     public string BookPath => _book.FilePath;
     public string BookTitle => _book.Title;
 
@@ -93,8 +101,13 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public bool IsTtsSupported => _tts?.IsSupported == true;
     [ObservableProperty] private bool _isTtsBarOpen;
     [ObservableProperty] private bool _isTtsSettingsOpen;
-    [ObservableProperty] private bool _isTtsPlaying;
-    [ObservableProperty] private bool _isTtsPaused;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsTtsActivelySpeaking))]
+    private bool _isTtsPlaying;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsTtsActivelySpeaking))]
+    private bool _isTtsPaused;
+    public bool IsTtsActivelySpeaking => IsTtsPlaying && !IsTtsPaused;
     [ObservableProperty] private bool _isTtsLoadingVoice;
     [ObservableProperty] private bool _canAdjustTtsPitch = true;
     [ObservableProperty] private bool _showEspeakMissingWarning;
@@ -218,10 +231,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     public double UsableViewportWidth => Math.Max(200, _viewportWidth - MarginLeft - MarginRight - (IsScrollMode ? 18 : 0));
     public double ActivePanelWidth => IsFullPageFirstImage ? UsableViewportWidth : EffectiveColumnWidth;
 
-    [ObservableProperty] private IBrush _pageBgBrush = new SolidColorBrush(Color.Parse("#12121a"));
-    [ObservableProperty] private IBrush _pageTextBrush = new SolidColorBrush(Color.Parse("#e6e6f0"));
-    [ObservableProperty] private IBrush _pageMutedBrush = new SolidColorBrush(Color.Parse("#9898b8"));
-    [ObservableProperty] private IBrush _pageQuoteBgBrush = new SolidColorBrush(Color.Parse("#1c1c2c"));
+    [ObservableProperty] private IBrush _pageBgBrush = new ImmutableSolidColorBrush(Color.Parse("#12121a"));
+    [ObservableProperty] private IBrush _pageTextBrush = new ImmutableSolidColorBrush(Color.Parse("#e6e6f0"));
+    [ObservableProperty] private IBrush _pageMutedBrush = new ImmutableSolidColorBrush(Color.Parse("#9898b8"));
+    [ObservableProperty] private IBrush _pageQuoteBgBrush = new ImmutableSolidColorBrush(Color.Parse("#1c1c2c"));
     [ObservableProperty] private FontFamily _readerFontFamily = new("Georgia, Times New Roman, serif");
 
     [ObservableProperty] private string _hudMessage = "";
@@ -391,6 +404,21 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
                     return p;
             }
         }
+        if (target.AnchorIds is { Count: > 0 })
+        {
+            for (int p = 0; p < _paginatedPages.Count; p++)
+            {
+                var page = _paginatedPages[p];
+                for (int b = 0; b < page.Count; b++)
+                {
+                    if (page[b].AnchorIds is { Count: > 0 } pa &&
+                        target.AnchorIds.Any(a => pa.Contains(a, StringComparer.OrdinalIgnoreCase)))
+                    {
+                        return p;
+                    }
+                }
+            }
+        }
         return 0;
     }
 
@@ -406,7 +434,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         ITtsService? ttsService = null,
         DictionaryService? dictionaryService = null,
         EbookReaderSettings? ebookSettings = null,
-        bool isNotInLibrary = false)
+        bool isNotInLibrary = false,
+        LogService? logService = null)
     {
         _book = book;
         _libraryRepo = libraryRepo;
@@ -419,6 +448,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         _loc = loc;
         _onSessionChanged = onSessionChanged;
         _isNotInLibrary = isNotInLibrary;
+        _logService = logService;
 
         foreach (var item in book.Toc)
             TocItems.Add(item);
@@ -497,17 +527,20 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         LoadAnnotations();
         LoadChapter(CurrentChapterIndex, goToLastPage: false);
 
-        _loc.PropertyChanged += (_, _) =>
+        _loc.PropertyChanged += OnLocalizationChanged;
+    }
+
+    private void OnLocalizationChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_disposed) return;
+        UpdateStatus();
+        RebuildTtsTrackingModes();
+        if (_tts is { IsSupported: true })
         {
-            UpdateStatus();
-            RebuildTtsTrackingModes();
-            if (_tts is { IsSupported: true })
-            {
-                RebuildTtsLanguages();
-                RebuildTtsAudioOutputs();
-                RebuildTtsSleepTimers();
-            }
-        };
+            RebuildTtsLanguages();
+            RebuildTtsAudioOutputs();
+            RebuildTtsSleepTimers();
+        }
     }
 
     public void SetWindowVisualState(bool isFullscreen, bool barsHidden)
@@ -591,7 +624,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
         int hashIdx = item.Href.IndexOf('#');
         string fragment = hashIdx >= 0 && hashIdx < item.Href.Length - 1
-            ? Uri.UnescapeDataString(item.Href[(hashIdx + 1)..])
+            ? EpubBook.SafeUnescapeDataString(item.Href[(hashIdx + 1)..])
             : "";
 
         bool isSubItem = IsSubTocItem(TocItems, item);
@@ -853,7 +886,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
                 UseShellExecute = true
             });
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _logService?.Warn("Dictionary", $"Error abriendo carpeta de diccionarios: {ex.Message}");
+        }
     }
 
     [RelayCommand]
@@ -888,6 +924,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
                 return;
             foreach (var r in found)
                 DictionaryResults.Add(r);
+        }
+        catch (Exception ex)
+        {
+            _logService?.Warn("Dictionary", $"Error buscando '{q}': {ex.Message}");
         }
         finally
         {
@@ -1350,28 +1390,28 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         switch ((EpubTheme)Math.Clamp(ThemeIndex, 0, 3))
         {
             case EpubTheme.Light:
-                PageBgBrush = new SolidColorBrush(Color.Parse("#FAF9F5"));
-                PageTextBrush = new SolidColorBrush(Color.Parse("#1F1F24"));
-                PageMutedBrush = new SolidColorBrush(Color.Parse("#606070"));
-                PageQuoteBgBrush = new SolidColorBrush(Color.Parse("#EFECE4"));
+                PageBgBrush = new ImmutableSolidColorBrush(Color.Parse("#FAF9F5"));
+                PageTextBrush = new ImmutableSolidColorBrush(Color.Parse("#1F1F24"));
+                PageMutedBrush = new ImmutableSolidColorBrush(Color.Parse("#606070"));
+                PageQuoteBgBrush = new ImmutableSolidColorBrush(Color.Parse("#EFECE4"));
                 break;
             case EpubTheme.Sepia:
-                PageBgBrush = new SolidColorBrush(Color.Parse("#F4ECD8"));
-                PageTextBrush = new SolidColorBrush(Color.Parse("#3B2F23"));
-                PageMutedBrush = new SolidColorBrush(Color.Parse("#7A6752"));
-                PageQuoteBgBrush = new SolidColorBrush(Color.Parse("#EADEC3"));
+                PageBgBrush = new ImmutableSolidColorBrush(Color.Parse("#F4ECD8"));
+                PageTextBrush = new ImmutableSolidColorBrush(Color.Parse("#3B2F23"));
+                PageMutedBrush = new ImmutableSolidColorBrush(Color.Parse("#7A6752"));
+                PageQuoteBgBrush = new ImmutableSolidColorBrush(Color.Parse("#EADEC3"));
                 break;
             case EpubTheme.Custom:
-                PageBgBrush = new SolidColorBrush(CustomBgColor);
-                PageTextBrush = new SolidColorBrush(CustomFgColor);
-                PageMutedBrush = new SolidColorBrush(BlendColor(CustomFgColor, CustomBgColor, 0.55));
-                PageQuoteBgBrush = new SolidColorBrush(BlendColor(CustomFgColor, CustomBgColor, 0.08));
+                PageBgBrush = new ImmutableSolidColorBrush(CustomBgColor);
+                PageTextBrush = new ImmutableSolidColorBrush(CustomFgColor);
+                PageMutedBrush = new ImmutableSolidColorBrush(BlendColor(CustomFgColor, CustomBgColor, 0.55));
+                PageQuoteBgBrush = new ImmutableSolidColorBrush(BlendColor(CustomFgColor, CustomBgColor, 0.08));
                 break;
             default:
-                PageBgBrush = new SolidColorBrush(Color.Parse("#12121A"));
-                PageTextBrush = new SolidColorBrush(Color.Parse("#E6E6F0"));
-                PageMutedBrush = new SolidColorBrush(Color.Parse("#9494B0"));
-                PageQuoteBgBrush = new SolidColorBrush(Color.Parse("#1B1B2B"));
+                PageBgBrush = new ImmutableSolidColorBrush(Color.Parse("#12121A"));
+                PageTextBrush = new ImmutableSolidColorBrush(Color.Parse("#E6E6F0"));
+                PageMutedBrush = new ImmutableSolidColorBrush(Color.Parse("#9494B0"));
+                PageQuoteBgBrush = new ImmutableSolidColorBrush(Color.Parse("#1B1B2B"));
                 break;
         }
     }
@@ -1392,22 +1432,24 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     public void ShowHud(string message, bool force = false)
     {
-        if (!force && !IsFullscreen && !BarsHidden) return;
+        if (_disposed || (!force && !IsFullscreen && !BarsHidden)) return;
         Dispatcher.UIThread.Post(() =>
         {
+            if (_disposed) return;
             HudMessage = message;
             IsHudVisible = true;
-            _ttsPauseDelayCts?.Cancel();
-        _ttsPauseDelayCts?.Dispose();
-        _ttsSleepTimer?.Stop();
-        _hudCts?.Cancel();
-            _hudCts?.Dispose();
+            try { _hudCts?.Cancel(); } catch { }
+            try { _hudCts?.Dispose(); } catch { }
             _hudCts = new CancellationTokenSource();
             var ct = _hudCts.Token;
             _ = Task.Delay(1600, ct).ContinueWith(_ =>
             {
-                if (!ct.IsCancellationRequested)
-                    Dispatcher.UIThread.Post(() => IsHudVisible = false);
+                if (!ct.IsCancellationRequested && !_disposed)
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !_disposed)
+                            IsHudVisible = false;
+                    });
             }, TaskScheduler.Default);
         });
     }
@@ -1426,6 +1468,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
                 SaveProgressNow();
             }
             catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                _logService?.Warn("EPUB", $"Error guardando progreso: {ex.Message}");
+            }
         }, ct);
     }
 
@@ -1441,6 +1487,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _loc.PropertyChanged -= OnLocalizationChanged;
         if (_tts is not null)
         {
             _tts.SpeakCompleted -= OnTtsSpeakCompleted;
@@ -1448,13 +1495,31 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             _tts.SpeechProgress -= OnTtsSpeechProgress;
             _tts.Stop();
         }
-        _ttsPauseDelayCts?.Cancel();
-        _ttsPauseDelayCts?.Dispose();
-        _ttsSleepTimer?.Stop();
-        _hudCts?.Cancel();
-        _hudCts?.Dispose();
-        _saveDebounceCts?.Cancel();
-        _saveDebounceCts?.Dispose();
+        CancelTtsPauseDelay();
+        if (_ttsSleepTimer is not null)
+        {
+            _ttsSleepTimer.Stop();
+            _ttsSleepTimer.Tick -= OnSleepTimerTick;
+            _ttsSleepTimer = null;
+        }
+        if (_searchCts is not null)
+        {
+            try { _searchCts.Cancel(); } catch { }
+            try { _searchCts.Dispose(); } catch { }
+            _searchCts = null;
+        }
+        if (_hudCts is not null)
+        {
+            try { _hudCts.Cancel(); } catch { }
+            try { _hudCts.Dispose(); } catch { }
+            _hudCts = null;
+        }
+        if (_saveDebounceCts is not null)
+        {
+            try { _saveDebounceCts.Cancel(); } catch { }
+            try { _saveDebounceCts.Dispose(); } catch { }
+            _saveDebounceCts = null;
+        }
         _book.Dispose();
     }
 
@@ -1653,54 +1718,103 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     private void RebuildSearchMatches()
     {
-        SearchMatches.Clear();
-        CurrentSearchMatchIndex = -1;
-
-        if (string.IsNullOrWhiteSpace(SearchQuery) || TotalChapters == 0)
+        if (_searchCts is not null)
         {
+            try { _searchCts.Cancel(); } catch { }
+            try { _searchCts.Dispose(); } catch { }
+            _searchCts = null;
+        }
+
+        string needle = SearchQuery;
+        bool caseSensitive = SearchCaseSensitive;
+
+        if (_disposed || string.IsNullOrWhiteSpace(needle) || TotalChapters == 0)
+        {
+            SearchMatches.Clear();
+            CurrentSearchMatchIndex = -1;
+            _pendingSearchTask = Task.CompletedTask;
             OnPropertyChanged(nameof(SearchCounterText));
             OnPropertyChanged(nameof(ActiveSearchMatch));
             ContentUpdated?.Invoke();
             return;
         }
 
-        var comparison = SearchCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-        string needle = SearchQuery;
+        var cts = new CancellationTokenSource();
+        _searchCts = cts;
+        var ct = cts.Token;
+        int totalChapters = TotalChapters;
+        var comparison = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
-        for (int ch = 0; ch < TotalChapters; ch++)
+        _pendingSearchTask = Task.Run(async () =>
         {
-            var blocks = _book.ReadChapterBlocks(ch);
-            string chTitle = _book.Chapters[ch].Title;
-            for (int b = 0; b < blocks.Count; b++)
+            try
             {
-                string plain = ExtractPlainText(blocks[b]);
-                if (string.IsNullOrEmpty(plain)) continue;
+                await Task.Delay(250, ct).ConfigureAwait(false);
+                var results = new List<EpubSearchMatch>();
 
-                int pos = 0;
-                while ((pos = plain.IndexOf(needle, pos, comparison)) >= 0)
+                for (int ch = 0; ch < totalChapters; ch++)
                 {
-                    int previewStart = Math.Max(0, pos - 24);
-                    int previewLen = Math.Min(plain.Length - previewStart, needle.Length + 48);
-                    string preview = plain.Substring(previewStart, previewLen).Trim();
-                    SearchMatches.Add(new EpubSearchMatch(ch, b, pos, needle.Length, preview, chTitle));
-                    pos += Math.Max(1, needle.Length);
+                    ct.ThrowIfCancellationRequested();
+                    if (_disposed || results.Count >= MaxSearchMatches) break;
+
+                    var blocks = _book.ReadChapterBlocks(ch);
+                    string chTitle = _book.Chapters[ch].Title;
+                    for (int b = 0; b < blocks.Count; b++)
+                    {
+                        if (results.Count >= MaxSearchMatches) break;
+                        string plain = ExtractPlainText(blocks[b]);
+                        if (string.IsNullOrEmpty(plain)) continue;
+
+                        int pos = 0;
+                        while ((pos = plain.IndexOf(needle, pos, comparison)) >= 0)
+                        {
+                            int previewStart = Math.Max(0, pos - 24);
+                            int previewLen = Math.Min(plain.Length - previewStart, needle.Length + 48);
+                            string preview = plain.Substring(previewStart, previewLen).Trim();
+                            results.Add(new EpubSearchMatch(ch, b, pos, needle.Length, preview, chTitle));
+                            if (results.Count >= MaxSearchMatches) break;
+                            pos += Math.Max(1, needle.Length);
+                        }
+                    }
                 }
+
+                if (ct.IsCancellationRequested || _disposed) return;
+
+                void ApplyResults()
+                {
+                    if (ct.IsCancellationRequested || _disposed) return;
+                    SearchMatches.Clear();
+                    foreach (var m in results)
+                        SearchMatches.Add(m);
+
+                    if (SearchMatches.Count > 0)
+                    {
+                        int firstInOrAfter = results.FindIndex(m => m.ChapterIndex >= CurrentChapterIndex);
+                        CurrentSearchMatchIndex = firstInOrAfter >= 0 ? firstInOrAfter : 0;
+                        NavigateToSearchMatch(SearchMatches[CurrentSearchMatchIndex]);
+                    }
+                    else
+                    {
+                        CurrentSearchMatchIndex = -1;
+                        ContentUpdated?.Invoke();
+                    }
+
+                    OnPropertyChanged(nameof(SearchCounterText));
+                    OnPropertyChanged(nameof(ActiveSearchMatch));
+                }
+
+                if (Application.Current is not null && !Dispatcher.UIThread.CheckAccess())
+                    Dispatcher.UIThread.Post(ApplyResults);
+                else
+                    ApplyResults();
             }
-        }
-
-        if (SearchMatches.Count > 0)
-        {
-            int firstInOrAfter = SearchMatches.ToList().FindIndex(m => m.ChapterIndex >= CurrentChapterIndex);
-            CurrentSearchMatchIndex = firstInOrAfter >= 0 ? firstInOrAfter : 0;
-            NavigateToSearchMatch(SearchMatches[CurrentSearchMatchIndex]);
-        }
-        else
-        {
-            ContentUpdated?.Invoke();
-        }
-
-        OnPropertyChanged(nameof(SearchCounterText));
-        OnPropertyChanged(nameof(ActiveSearchMatch));
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) when (_disposed) { }
+            catch (Exception ex)
+            {
+                _logService?.Warn("EPUB", $"Error buscando en el libro: {ex.Message}");
+            }
+        }, ct);
     }
 
     [RelayCommand]
@@ -1865,7 +1979,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
                 UseShellExecute = true
             });
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _logService?.Warn("TTS", $"Error abriendo carpeta de voces: {ex.Message}");
+        }
     }
 
     [RelayCommand]
@@ -1904,7 +2021,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         TtsActiveBlock = null;
         TtsWordStart = -1;
         TtsWordLength = 0;
-        _ttsSpeakSerial++;
+        Interlocked.Increment(ref _ttsSpeakSerial);
         _ttsReadingChapterIndex = -1;
         _ttsReadingPages = [];
         _ttsReadingPageIndex = 0;
@@ -1932,7 +2049,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         if (IsTtsPlaying && _ttsReadingPages.Count > 0 && _ttsReadingPageIndex >= 0 && _ttsReadingPageIndex < _ttsReadingPages.Count)
         {
             var pageBlocks = _ttsReadingPages[_ttsReadingPageIndex];
-            for (int i = Math.Max(0, _ttsReadingBlockIndex - 1); i >= 0; i--)
+            if (pageBlocks.Count == 0) return;
+            for (int i = Math.Min(Math.Max(0, _ttsReadingBlockIndex - 1), pageBlocks.Count - 1); i >= 0; i--)
             {
                 if (!string.IsNullOrWhiteSpace(ExtractPlainText(pageBlocks[i])))
                 {
@@ -1942,7 +2060,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             }
             return;
         }
-        int target = Math.Max(0, TtsActiveBlockIndex - 1);
+        if (VisibleBlocks.Count == 0) return;
+        int target = Math.Clamp(TtsActiveBlockIndex - 1, 0, VisibleBlocks.Count - 1);
         for (int i = target; i >= 0; i--)
         {
             if (!string.IsNullOrWhiteSpace(ExtractPlainText(VisibleBlocks[i])))
@@ -2302,16 +2421,29 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
                     {
                         if (IsPaginatedMode && p != CurrentPageInChapter)
                         {
-                            CurrentPageInChapter = p;
-                            VisibleBlocks = _paginatedPages[p];
-                            UpdateStatus();
-                            NotifyLayoutMetricsChanged();
+                            if (p >= 0 && p < _paginatedPages.Count)
+                            {
+                                CurrentPageInChapter = p;
+                                VisibleBlocks = _paginatedPages[p];
+                                UpdateStatus();
+                                NotifyLayoutMetricsChanged();
+                                SpeakVisibleBlock(i);
+                            }
+                            else
+                            {
+                                // La paginación actual se redujo (resize/zoom): seguir leyendo en la snapshot vigente sin crashear.
+                                SpeakReadingBlock(_ttsReadingChapterIndex, _ttsReadingPages, p, i);
+                            }
                         }
                         else if (!IsPaginatedMode && p != _ttsReadingPageIndex)
                         {
                             NextStep();
+                            SpeakVisibleBlock(i);
                         }
-                        SpeakVisibleBlock(i);
+                        else
+                        {
+                            SpeakVisibleBlock(i);
+                        }
                     }
                     else
                     {
@@ -2435,7 +2567,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         _ttsReadingPageIndex = pageIndex;
         _ttsReadingBlockIndex = blockIndex;
         TtsActiveBlock = block;
-        _ttsSpeakSerial++;
+        Interlocked.Increment(ref _ttsSpeakSerial);
         _ttsSpokenBaseOffset = baseOffset;
         _ttsSpokenLength = text.Length;
         TtsWordStart = baseOffset;
@@ -2451,8 +2583,16 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             ConfigureSleepTimer(restartIfPlaying: true);
         ContentUpdated?.Invoke();
 
-        _tts.Speak(text, voiceId, TtsRate, TtsVolume, TtsPitch, audioOutputId);
         _ttsAdvancePending = true;
+        try
+        {
+            _tts.Speak(text, voiceId, TtsRate, TtsVolume, TtsPitch, audioOutputId);
+        }
+        catch (Exception ex)
+        {
+            _logService?.Error("TTS", $"Error reproduciendo párrafo: {ex.Message}", ex);
+            TtsStop();
+        }
     }
 
     private void OnTtsSpeechProgress(int index, int length)
@@ -2505,33 +2645,44 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     private void OnTtsSpeakCompleted(object? sender, EventArgs e)
     {
+        int serial = Volatile.Read(ref _ttsSpeakSerial);
         Dispatcher.UIThread.Post(async () =>
         {
-            if (_disposed || !IsTtsPlaying || IsTtsPaused || !_ttsAdvancePending) return;
-            _ttsAdvancePending = false;
-
-            // Skip the inter-paragraph pause when a paragraph is split across two pages
-            // so narration continues smoothly across the page turn.
-            bool isMidParagraphSplit = TtsActiveBlock?.ContinuesOnNextPage == true;
-            int pauseMs = isMidParagraphSplit ? 0 : Math.Clamp(TtsParagraphPauseMs, 0, 1000);
-            if (pauseMs > 0)
+            try
             {
-                CancelTtsPauseDelay();
-                _ttsPauseDelayCts = new CancellationTokenSource();
-                var token = _ttsPauseDelayCts.Token;
-                try
-                {
-                    await Task.Delay(pauseMs, token);
-                }
-                catch (OperationCanceledException)
-                {
+                if (_disposed || !IsTtsPlaying || IsTtsPaused || !_ttsAdvancePending || serial != Volatile.Read(ref _ttsSpeakSerial))
                     return;
-                }
-                if (_disposed || !IsTtsPlaying || IsTtsPaused || token.IsCancellationRequested)
-                    return;
-            }
+                _ttsAdvancePending = false;
 
-            AdvanceTtsFromCurrent();
+                // Skip the inter-paragraph pause when a paragraph is split across two pages
+                // so narration continues smoothly across the page turn.
+                bool isMidParagraphSplit = TtsActiveBlock?.ContinuesOnNextPage == true;
+                int pauseMs = isMidParagraphSplit ? 0 : Math.Clamp(TtsParagraphPauseMs, 0, 1000);
+                if (pauseMs > 0)
+                {
+                    CancelTtsPauseDelay();
+                    _ttsPauseDelayCts = new CancellationTokenSource();
+                    var token = _ttsPauseDelayCts.Token;
+                    try
+                    {
+                        await Task.Delay(pauseMs, token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    if (_disposed || !IsTtsPlaying || IsTtsPaused || token.IsCancellationRequested || serial != Volatile.Read(ref _ttsSpeakSerial))
+                        return;
+                }
+
+                AdvanceTtsFromCurrent();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                _logService?.Error("TTS", $"Error avanzando narración: {ex.Message}", ex);
+                TtsStop();
+            }
         });
     }
 }

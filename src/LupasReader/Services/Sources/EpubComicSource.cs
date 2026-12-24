@@ -31,8 +31,8 @@ public sealed class EpubComicSource : IComicSource
             pages.Add(new ComicPage(
                 i,
                 ComicSourceHelpers.GetFileName(rel),
-                ComicSourceHelpers.GetFolder(rel),
                 rel,
+                ComicSourceHelpers.GetFolder(rel),
                 _entries[i]));
         }
 

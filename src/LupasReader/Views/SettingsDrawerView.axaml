@@ -669,8 +669,18 @@
                 <ComboBoxItem Content="{Binding Loc[settings.explorerDriveRemember]}" />
               </ComboBox>
             </StackPanel>
+            <StackPanel Spacing="3">
+              <TextBlock Text="{Binding Loc[settings.explorerFilterBehavior]}" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox Classes="setting-field" SelectedIndex="{Binding ExplorerFilterBehaviorIndex}" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="{Binding Loc[settings.explorerFilterKeep]}" />
+                <ComboBoxItem Content="{Binding Loc[settings.explorerFilterClear]}" />
+              </ComboBox>
+            </StackPanel>
             <CheckBox IsChecked="{Binding AddToLibraryFromExplorer}" Margin="0,4,0,0">
               <TextBlock Text="{Binding Loc[settings.addToLibraryFromExplorer]}" TextWrapping="Wrap" />
+            </CheckBox>
+            <CheckBox IsChecked="{Binding ExplorerAllowMultipleTabs}" Margin="0,2,0,0">
+              <TextBlock Text="{Binding Loc[settings.explorerAllowMultipleTabs]}" TextWrapping="Wrap" />
             </CheckBox>
           </StackPanel>
 
@@ -892,6 +902,9 @@
                     <Button Classes="primary-btn" Command="{Binding DownloadFfmpegCommand}"
                             IsVisible="{Binding CanDownloadFfmpeg}"
                             Content="{Binding Loc[plugins.downloadFfmpeg]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                    <Button Classes="secondary-btn" Command="{Binding CancelFfmpegDownloadCommand}"
+                            IsVisible="{Binding IsDownloadingFfmpeg}"
+                            Content="{Binding Loc[plugins.translationCancel]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
                     <Button Classes="secondary-btn" Command="{Binding OpenFfmpegFolderCommand}"
                             Content="{Binding Loc[plugins.openFolder]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
                     <Button Classes="secondary-btn" Command="{Binding OpenFfmpegDownloadUrlCommand}"
@@ -932,6 +945,9 @@
                     <Button Classes="secondary-btn" Command="{Binding DownloadWikDictCommand}"
                             IsEnabled="{Binding !IsDownloadingDictionaries}"
                             Content="WikDict EN↔ES" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
+                    <Button Classes="secondary-btn" Command="{Binding CancelDictionariesDownloadCommand}"
+                            IsVisible="{Binding IsDownloadingDictionaries}"
+                            Content="{Binding Loc[plugins.translationCancel]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
                     <Button Classes="secondary-btn" Command="{Binding OpenDictionariesFolderCommand}"
                             Content="{Binding Loc[plugins.openFolder]}" Padding="10,5" FontSize="12" Margin="0,0,6,6" />
                   </WrapPanel>

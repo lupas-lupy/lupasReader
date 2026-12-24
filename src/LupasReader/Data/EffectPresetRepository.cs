@@ -15,7 +15,6 @@ public sealed class EffectPresetRepository
 {
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = false };
     private readonly AppDatabase _db;
-    private readonly object _lock = new();
 
     public EffectPresetRepository(AppDatabase db)
     {
@@ -25,7 +24,7 @@ public sealed class EffectPresetRepository
     public List<EffectPresetEntry> GetAll()
     {
         var list = new List<EffectPresetEntry>();
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -57,7 +56,7 @@ public sealed class EffectPresetRepository
         var now = DateTime.UtcNow;
         string nowStr = now.ToString("O", CultureInfo.InvariantCulture);
 
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -79,7 +78,7 @@ public sealed class EffectPresetRepository
 
     public void Delete(long id)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();

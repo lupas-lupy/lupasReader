@@ -11,6 +11,15 @@
         Background="{DynamicResource BgPanelBrush}"
         Foreground="{DynamicResource TextPrimaryBrush}">
 
+  <Window.Styles>
+    <Style Selector="TextBlock.status-msg">
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="TextBlock.status-msg.status-error">
+      <Setter Property="Foreground" Value="#F87171" />
+    </Style>
+  </Window.Styles>
+
   <StackPanel Spacing="13" Margin="22">
     <Grid ColumnDefinitions="*,Auto">
       <TextBlock Text="{Binding WindowTitle}" FontSize="17" FontWeight="Bold"
@@ -114,6 +123,7 @@
           <TextBlock Text="{Binding Loc[epub.audioMissingFfmpeg]}" TextWrapping="Wrap" FontSize="12"
                      Foreground="#E5A93B" VerticalAlignment="Center" />
           <Button Grid.Column="1" Classes="secondary-btn" Margin="10,0,0,0"
+                  IsVisible="{Binding ShowDownloadFfmpegButton}"
                   Command="{Binding DownloadFfmpegCommand}"
                   IsEnabled="{Binding !IsDownloadingFfmpeg}"
                   Content="{Binding Loc[epub.audioDownloadFfmpeg]}" />
@@ -149,10 +159,11 @@
     </StackPanel>
 
     <!-- Mensaje de estado / resultado -->
-    <TextBlock Text="{Binding StatusMessage}"
+    <TextBlock Classes="status-msg"
+               Classes.status-error="{Binding HasError}"
+               Text="{Binding StatusMessage}"
                IsVisible="{Binding StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-               TextWrapping="Wrap" FontSize="12"
-               Foreground="{DynamicResource TextPrimaryBrush}" />
+               TextWrapping="Wrap" FontSize="12" />
 
     <!-- Botones -->
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,4,0,0">

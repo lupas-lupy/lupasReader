@@ -5,7 +5,6 @@ namespace LupasReader.Data;
 public sealed class ThumbnailCacheRepository
 {
     private readonly AppDatabase _db;
-    private readonly object _lock = new();
 
     public ThumbnailCacheRepository(AppDatabase db)
     {
@@ -14,13 +13,13 @@ public sealed class ThumbnailCacheRepository
 
     public byte[]? GetThumbnail(string filePath, int pageIndex)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT ThumbBlob FROM ThumbnailCache
-                WHERE FilePath = $fp AND PageIndex = $idx;
+                WHERE FilePath = $fp {AppDatabase.PathCollation} AND PageIndex = $idx;
                 """;
             cmd.Parameters.AddWithValue("$fp", filePath);
             cmd.Parameters.AddWithValue("$idx", pageIndex);
@@ -32,51 +31,73 @@ public sealed class ThumbnailCacheRepository
     public void SaveThumbnail(string filePath, int pageIndex, byte[] jpegBytes)
     {
         if (jpegBytes.Length == 0) return;
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
+            string canonicalPath = ResolveCanonicalThumbnailPath(conn, filePath);
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO ThumbnailCache (FilePath, PageIndex, ThumbBlob)
                 VALUES ($fp, $idx, $blob)
                 ON CONFLICT(FilePath, PageIndex) DO UPDATE SET ThumbBlob = excluded.ThumbBlob;
                 """;
-            cmd.Parameters.AddWithValue("$fp", filePath);
+            cmd.Parameters.AddWithValue("$fp", canonicalPath);
             cmd.Parameters.AddWithValue("$idx", pageIndex);
             cmd.Parameters.Add("$blob", SqliteType.Blob).Value = jpegBytes;
             cmd.ExecuteNonQuery();
         }
     }
 
+    private static string ResolveCanonicalThumbnailPath(SqliteConnection conn, string filePath)
+    {
+        if (!OperatingSystem.IsWindows())
+            return filePath;
+
+        string fromLibrary = AppDatabase.ResolveCanonicalLibraryPath(conn, null, filePath);
+        if (!string.Equals(fromLibrary, filePath, StringComparison.Ordinal))
+            return fromLibrary;
+
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT FilePath FROM ThumbnailCache WHERE FilePath = $fp COLLATE NOCASE LIMIT 1;";
+        cmd.Parameters.AddWithValue("$fp", filePath);
+        return cmd.ExecuteScalar() as string ?? fromLibrary;
+    }
+
     public void DeleteForComic(string filePath)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "DELETE FROM ThumbnailCache WHERE FilePath = $fp;";
+            cmd.CommandText = $"DELETE FROM ThumbnailCache {AppDatabase.PathWhereClause};";
             cmd.Parameters.AddWithValue("$fp", filePath);
             cmd.ExecuteNonQuery();
         }
     }
 
-    public int PurgeOrphansNotInLibrary()
+    public int PurgeOrphansNotInLibrary(bool vacuum = false)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             int deleted;
             using (var cmd = conn.CreateCommand())
             {
-                cmd.CommandText = "DELETE FROM ThumbnailCache WHERE FilePath NOT IN (SELECT FilePath FROM Library);";
+                cmd.CommandText = $"""
+                    DELETE FROM ThumbnailCache
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM Library
+                        WHERE Library.FilePath = ThumbnailCache.FilePath {AppDatabase.PathCollation}
+                    );
+                    """;
                 deleted = cmd.ExecuteNonQuery();
             }
 
-            if (deleted > 0)
+            if (vacuum && deleted > 0)
             {
-                using var vacuum = conn.CreateCommand();
-                vacuum.CommandText = "VACUUM;";
-                vacuum.ExecuteNonQuery();
+                using var vacuumCmd = conn.CreateCommand();
+                vacuumCmd.CommandText = "VACUUM;";
+                vacuumCmd.ExecuteNonQuery();
             }
 
             return deleted;
@@ -85,7 +106,7 @@ public sealed class ThumbnailCacheRepository
 
     public int ClearAll()
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             int deleted;

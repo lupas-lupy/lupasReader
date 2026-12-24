@@ -38,7 +38,7 @@ public static partial class Fb2Parser
 
         // 2. Metadatos
         var fallbackTitle = GetBaseFileName(filePath);
-        var (metadata, coverId) = ParseMetadata(root, fallbackTitle);
+        var (metadata, coverId, language) = ParseMetadata(root, fallbackTitle);
         byte[]? coverBytes = null;
         if (!string.IsNullOrEmpty(coverId))
             binaries.TryGetValue(coverId.TrimStart('#'), out coverBytes);
@@ -78,7 +78,9 @@ public static partial class Fb2Parser
                 string chTitle = ExtractSectionTitle(sec) ?? $"Capítulo {chIdx + 1}";
                 var tocItem = new EpubTocItem(chTitle, $"fb2://chapter/{chIdx}", chIdx);
 
-                ParseSection(sec, blocks, headingLevel: 1, parentToc: tocItem, chapterIndex: chIdx);
+                var secAnchors = new List<string>();
+                AddIdAnchor(sec, secAnchors);
+                ParseSection(sec, blocks, headingLevel: 1, parentToc: tocItem, chapterIndex: chIdx, pendingAnchors: secAnchors);
 
                 if (blocks.Count == 0 && tocItem.Children.Count == 0)
                     continue;
@@ -99,12 +101,19 @@ public static partial class Fb2Parser
                     ?? $"Notas {chIdx + 1}";
                 var tocItem = new EpubTocItem(extraTitle, $"fb2://chapter/{chIdx}", chIdx);
 
+                var bodyAnchors = new List<string>();
+                AddIdAnchor(extraBody, bodyAnchors);
                 foreach (var child in extraBody.Elements())
                 {
                     if (child.Name.LocalName == "section")
-                        ParseSection(child, blocks, headingLevel: 2, parentToc: tocItem, chapterIndex: chIdx);
+                    {
+                        AddIdAnchor(child, bodyAnchors);
+                        ParseSection(child, blocks, headingLevel: 2, parentToc: tocItem, chapterIndex: chIdx, pendingAnchors: bodyAnchors);
+                    }
                     else
-                        ParseElementBlocks(child, blocks, headingLevel: 1, subToc: tocItem, chapterIndex: chIdx);
+                    {
+                        ParseElementBlocks(child, blocks, headingLevel: 1, subToc: tocItem, chapterIndex: chIdx, pendingAnchors: bodyAnchors);
+                    }
                 }
 
                 if (blocks.Count > 0)
@@ -136,8 +145,11 @@ public static partial class Fb2Parser
             {
                 var key = id.Trim().TrimStart('#');
                 return binaries.TryGetValue(key, out var bytes) ? bytes : null;
-            });
+            },
+            language: language);
     }
+
+    private const long MaxFb2Bytes = 150L * 1024 * 1024;
 
     private static byte[] ReadFb2Bytes(string filePath)
     {
@@ -151,17 +163,40 @@ public static partial class Fb2Parser
                         ?? throw new InvalidDataException("El archivo .fb2.zip no contiene ningún fichero .fb2.");
 
             using var s = entry.Open();
-            using var ms = new MemoryStream((int)Math.Max(1024, entry.Length));
-            s.CopyTo(ms);
-            return ms.ToArray();
+            return ReadStreamBounded(s, MaxFb2Bytes, entry.Length);
         }
 
+        var fi = new FileInfo(filePath);
+        if (fi.Length > MaxFb2Bytes)
+            throw new InvalidDataException("El archivo FB2 supera el tamaño máximo permitido.");
         return File.ReadAllBytes(filePath);
+    }
+
+    private static byte[] ReadStreamBounded(Stream stream, long maxBytes, long lengthHint)
+    {
+        int initCap = (int)Math.Clamp(lengthHint, 1024, 1024 * 1024);
+        using var ms = new MemoryStream(initCap);
+        byte[] buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+                throw new InvalidDataException("El contenido descomprimido del archivo FB2 supera el tamaño máximo permitido.");
+            ms.Write(buffer, 0, read);
+        }
+        return ms.ToArray();
     }
 
     private static XDocument? LoadXml(byte[] bytes)
     {
-        var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore };
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Ignore,
+            XmlResolver = null,
+            MaxCharactersFromEntities = 1024
+        };
         try
         {
             using var ms = new MemoryStream(bytes, writable: false);
@@ -196,13 +231,15 @@ public static partial class Fb2Parser
         }
     }
 
-    private static (ComicMetadata Metadata, string? CoverId) ParseMetadata(XElement root, string fallbackTitle)
+    private static (ComicMetadata Metadata, string? CoverId, string? Language) ParseMetadata(XElement root, string fallbackTitle)
     {
         var desc = root.Elements().FirstOrDefault(e => e.Name.LocalName == "description");
         var titleInfo = desc?.Elements().FirstOrDefault(e => e.Name.LocalName == "title-info");
         var publishInfo = desc?.Elements().FirstOrDefault(e => e.Name.LocalName == "publish-info");
 
         string? title = titleInfo?.Elements().FirstOrDefault(e => e.Name.LocalName == "book-title")?.Value.Trim();
+        string? lang = titleInfo?.Elements().FirstOrDefault(e => e.Name.LocalName == "lang")?.Value.Trim();
+        if (string.IsNullOrWhiteSpace(lang)) lang = null;
         var authors = titleInfo?.Elements()
             .Where(e => e.Name.LocalName == "author")
             .Select(a =>
@@ -244,7 +281,23 @@ public static partial class Fb2Parser
             Summary = summary
         };
 
-        return (metadata, coverHref);
+        return (metadata, coverHref, lang);
+    }
+
+    private static void AddIdAnchor(XElement el, List<string>? pendingAnchors)
+    {
+        if (pendingAnchors is null) return;
+        string? id = (string?)el.Attribute("id");
+        if (!string.IsNullOrWhiteSpace(id) && !pendingAnchors.Contains(id.Trim(), StringComparer.OrdinalIgnoreCase))
+            pendingAnchors.Add(id.Trim());
+    }
+
+    private static IReadOnlyList<string>? ConsumeAnchors(List<string>? pendingAnchors)
+    {
+        if (pendingAnchors is not { Count: > 0 }) return null;
+        var arr = pendingAnchors.ToArray();
+        pendingAnchors.Clear();
+        return arr;
     }
 
     private static string? ExtractSectionTitle(XElement sectionOrBody)
@@ -262,8 +315,11 @@ public static partial class Fb2Parser
         List<EpubContentBlock> blocks,
         int headingLevel,
         EpubTocItem? parentToc,
-        int chapterIndex)
+        int chapterIndex,
+        List<string>? pendingAnchors = null)
     {
+        pendingAnchors ??= [];
+        AddIdAnchor(sec, pendingAnchors);
         foreach (var child in sec.Elements())
         {
             if (child.Name.LocalName == "section")
@@ -275,11 +331,11 @@ public static partial class Fb2Parser
                     subToc = new EpubTocItem(subTitle, $"fb2://chapter/{chapterIndex}", chapterIndex);
                     parentToc.Children.Add(subToc);
                 }
-                ParseSection(child, blocks, Math.Min(3, headingLevel + 1), subToc ?? parentToc, chapterIndex);
+                ParseSection(child, blocks, Math.Min(3, headingLevel + 1), subToc ?? parentToc, chapterIndex, pendingAnchors);
             }
             else
             {
-                ParseElementBlocks(child, blocks, headingLevel, parentToc, chapterIndex);
+                ParseElementBlocks(child, blocks, headingLevel, parentToc, chapterIndex, pendingAnchors);
             }
         }
     }
@@ -289,8 +345,12 @@ public static partial class Fb2Parser
         List<EpubContentBlock> blocks,
         int headingLevel,
         EpubTocItem? subToc,
-        int chapterIndex)
+        int chapterIndex,
+        List<string>? pendingAnchors = null)
     {
+        pendingAnchors ??= [];
+        AddIdAnchor(el, pendingAnchors);
+
         switch (el.Name.LocalName)
         {
             case "title":
@@ -305,7 +365,7 @@ public static partial class Fb2Parser
                 if (string.IsNullOrWhiteSpace(text))
                     text = NormalizeWhitespace(el.Value);
                 if (!string.IsNullOrWhiteSpace(text))
-                    blocks.Add(new EpubContentBlock(kind, [new EpubInlineSpan(text, Bold: true)]));
+                    blocks.Add(new EpubContentBlock(kind, [new EpubInlineSpan(text, Bold: true)], AnchorIds: ConsumeAnchors(pendingAnchors)));
                 break;
             }
 
@@ -313,7 +373,7 @@ public static partial class Fb2Parser
             {
                 var inlines = CollectInlines(el);
                 if (inlines.Count > 0)
-                    blocks.Add(new EpubContentBlock(EpubBlockKind.Heading3, inlines));
+                    blocks.Add(new EpubContentBlock(EpubBlockKind.Heading3, inlines, AnchorIds: ConsumeAnchors(pendingAnchors)));
                 break;
             }
 
@@ -321,7 +381,7 @@ public static partial class Fb2Parser
             {
                 var inlines = CollectInlines(el);
                 if (inlines.Count > 0)
-                    blocks.Add(new EpubContentBlock(EpubBlockKind.Paragraph, inlines));
+                    blocks.Add(new EpubContentBlock(EpubBlockKind.Paragraph, inlines, AnchorIds: ConsumeAnchors(pendingAnchors)));
                 foreach (var img in el.Descendants().Where(d => d.Name.LocalName == "image"))
                     TryAddImage(img, blocks);
                 break;
@@ -332,29 +392,42 @@ public static partial class Fb2Parser
             {
                 foreach (var child in el.Elements())
                 {
-                    if (child.Name.LocalName == "p" || child.Name.LocalName == "text-author")
+                    AddIdAnchor(child, pendingAnchors);
+                    if (child.Name.LocalName is "p" or "text-author" or "subtitle")
                     {
                         var inlines = CollectInlines(child);
                         if (inlines.Count > 0)
-                            blocks.Add(new EpubContentBlock(EpubBlockKind.Quote, inlines));
+                            blocks.Add(new EpubContentBlock(EpubBlockKind.Quote, inlines, AnchorIds: ConsumeAnchors(pendingAnchors)));
                     }
                     else if (child.Name.LocalName == "poem")
                     {
-                        ParsePoem(child, blocks);
+                        ParsePoem(child, blocks, pendingAnchors);
+                    }
+                    else if (child.Name.LocalName == "table")
+                    {
+                        ParseFb2Table(child, blocks, pendingAnchors);
+                    }
+                    else if (child.Name.LocalName == "empty-line" && blocks.Count > 0 && blocks[^1].Kind != EpubBlockKind.Divider)
+                    {
+                        blocks.Add(new EpubContentBlock(EpubBlockKind.Divider, []));
                     }
                 }
                 break;
             }
 
             case "poem":
-                ParsePoem(el, blocks);
+                ParsePoem(el, blocks, pendingAnchors);
+                break;
+
+            case "table":
+                ParseFb2Table(el, blocks, pendingAnchors);
                 break;
 
             case "text-author":
             {
                 var inlines = CollectInlines(el);
                 if (inlines.Count > 0)
-                    blocks.Add(new EpubContentBlock(EpubBlockKind.Quote, inlines));
+                    blocks.Add(new EpubContentBlock(EpubBlockKind.Quote, inlines, AnchorIds: ConsumeAnchors(pendingAnchors)));
                 break;
             }
 
@@ -364,40 +437,122 @@ public static partial class Fb2Parser
                 break;
 
             case "image":
-                TryAddImage(el, blocks);
+                TryAddImage(el, blocks, pendingAnchors);
                 break;
         }
     }
 
-    private static void ParsePoem(XElement poem, List<EpubContentBlock> blocks)
+    private static void ParsePoem(XElement poem, List<EpubContentBlock> blocks, List<string>? pendingAnchors = null)
     {
-        foreach (var stanza in poem.Elements().Where(e => e.Name.LocalName == "stanza"))
+        AddIdAnchor(poem, pendingAnchors);
+        foreach (var child in poem.Elements())
         {
-            var stanzaInlines = new List<EpubInlineSpan>();
-            var verses = stanza.Elements().Where(e => e.Name.LocalName == "v").ToList();
-            for (int i = 0; i < verses.Count; i++)
+            string name = child.Name.LocalName;
+            AddIdAnchor(child, pendingAnchors);
+            if (name == "title")
             {
-                var vInlines = CollectInlines(verses[i]);
-                if (vInlines.Count > 0)
+                var text = NormalizeWhitespace(string.Join(" ", child.Elements().Select(e => e.Value)));
+                if (string.IsNullOrWhiteSpace(text))
+                    text = NormalizeWhitespace(child.Value);
+                if (!string.IsNullOrWhiteSpace(text))
+                    blocks.Add(new EpubContentBlock(EpubBlockKind.Heading3, [new EpubInlineSpan(text, Bold: true)], AnchorIds: ConsumeAnchors(pendingAnchors)));
+            }
+            else if (name == "epigraph")
+            {
+                foreach (var ec in child.Elements())
                 {
-                    if (stanzaInlines.Count > 0)
-                        stanzaInlines.Add(new EpubInlineSpan("\n", Italic: true));
-                    stanzaInlines.AddRange(vInlines);
+                    if (ec.Name.LocalName is "p" or "text-author")
+                    {
+                        var ei = CollectInlines(ec);
+                        if (ei.Count > 0)
+                            blocks.Add(new EpubContentBlock(EpubBlockKind.Quote, ei, AnchorIds: ConsumeAnchors(pendingAnchors)));
+                    }
                 }
             }
-            if (stanzaInlines.Count > 0)
-                blocks.Add(new EpubContentBlock(EpubBlockKind.Quote, stanzaInlines));
+            else if (name == "stanza")
+            {
+                foreach (var sc in child.Elements())
+                {
+                    if (sc.Name.LocalName is "title" or "subtitle")
+                    {
+                        var si = CollectInlines(sc);
+                        if (si.Count > 0)
+                            blocks.Add(new EpubContentBlock(EpubBlockKind.Heading3, si, AnchorIds: ConsumeAnchors(pendingAnchors)));
+                    }
+                }
+
+                var stanzaInlines = new List<EpubInlineSpan>();
+                var verses = child.Elements().Where(e => e.Name.LocalName == "v").ToList();
+                for (int i = 0; i < verses.Count; i++)
+                {
+                    AddIdAnchor(verses[i], pendingAnchors);
+                    var vInlines = CollectInlines(verses[i]);
+                    if (vInlines.Count > 0)
+                    {
+                        if (stanzaInlines.Count > 0)
+                            stanzaInlines.Add(new EpubInlineSpan("\n", Italic: true));
+                        stanzaInlines.AddRange(vInlines);
+                    }
+                }
+                if (stanzaInlines.Count > 0)
+                    blocks.Add(new EpubContentBlock(EpubBlockKind.Quote, stanzaInlines, AnchorIds: ConsumeAnchors(pendingAnchors)));
+            }
+            else if (name is "text-author" or "date")
+            {
+                var inlines = CollectInlines(child);
+                if (inlines.Count > 0)
+                    blocks.Add(new EpubContentBlock(EpubBlockKind.Quote, inlines, AnchorIds: ConsumeAnchors(pendingAnchors)));
+            }
         }
     }
 
-    private static void TryAddImage(XElement imgEl, List<EpubContentBlock> blocks)
+    private static void ParseFb2Table(XElement tableEl, List<EpubContentBlock> blocks, List<string>? pendingAnchors = null)
+    {
+        AddIdAnchor(tableEl, pendingAnchors);
+        var rows = new List<EpubTableRow>();
+        foreach (var tr in tableEl.Elements().Where(e => e.Name.LocalName == "tr"))
+        {
+            var cells = new List<EpubTableCell>();
+            bool isHeaderRow = false;
+            foreach (var cell in tr.Elements().Where(e => e.Name.LocalName is "th" or "td"))
+            {
+                if (cell.Name.LocalName == "th") isHeaderRow = true;
+                var alignAttr = ((string?)cell.Attribute("align") ?? "").Trim().ToLowerInvariant();
+                var align = alignAttr switch
+                {
+                    "center" => EpubTableAlignment.Center,
+                    "right" => EpubTableAlignment.Right,
+                    _ => EpubTableAlignment.Left
+                };
+                cells.Add(new EpubTableCell(CollectInlines(cell), align));
+            }
+            if (cells.Count > 0)
+                rows.Add(new EpubTableRow(cells, isHeaderRow));
+        }
+
+        if (rows.Count == 0) return;
+        int maxCols = rows.Max(r => r.Cells.Count);
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].Cells.Count < maxCols)
+            {
+                var padded = new List<EpubTableCell>(rows[i].Cells);
+                while (padded.Count < maxCols)
+                    padded.Add(new EpubTableCell([]));
+                rows[i] = rows[i] with { Cells = padded };
+            }
+        }
+        blocks.Add(new EpubContentBlock(EpubBlockKind.Table, [], TableRows: rows, AnchorIds: ConsumeAnchors(pendingAnchors)));
+    }
+
+    private static void TryAddImage(XElement imgEl, List<EpubContentBlock> blocks, List<string>? pendingAnchors = null)
     {
         var href = GetHrefAttribute(imgEl);
         if (string.IsNullOrWhiteSpace(href)) return;
         var id = href.Trim().TrimStart('#');
         if (string.IsNullOrEmpty(id)) return;
         string? alt = (string?)imgEl.Attribute("alt");
-        blocks.Add(new EpubContentBlock(EpubBlockKind.Image, [], id, alt));
+        blocks.Add(new EpubContentBlock(EpubBlockKind.Image, [], id, alt, AnchorIds: ConsumeAnchors(pendingAnchors)));
     }
 
     private static string? GetHrefAttribute(XElement? el)
@@ -409,7 +564,7 @@ public static partial class Fb2Parser
     private static List<EpubInlineSpan> CollectInlines(XElement root)
     {
         var list = new List<EpubInlineSpan>();
-        WalkInlines(root, false, false, false, false, list);
+        WalkInlines(root, false, false, false, false, null, false, false, list);
         if (list.Count > 0)
             list[0] = list[0] with { Text = list[0].Text.TrimStart() };
         if (list.Count > 0)
@@ -423,6 +578,9 @@ public static partial class Fb2Parser
         bool italic,
         bool code,
         bool underline,
+        string? linkHref,
+        bool isFootnoteRef,
+        bool isSuperscript,
         List<EpubInlineSpan> list)
     {
         foreach (var node in el.Nodes())
@@ -431,7 +589,7 @@ public static partial class Fb2Parser
             {
                 var norm = SpaceRegex().Replace(txt.Value, " ");
                 if (!string.IsNullOrEmpty(norm))
-                    list.Add(new EpubInlineSpan(norm, bold, italic, code, underline));
+                    list.Add(new EpubInlineSpan(norm, bold, italic, code, underline, LinkHref: linkHref, IsFootnoteRef: isFootnoteRef, IsSuperscript: isSuperscript));
             }
             else if (node is XElement child)
             {
@@ -441,7 +599,19 @@ public static partial class Fb2Parser
                 bool i = italic || tag is "emphasis" or "i" or "em";
                 bool c = code || tag is "code";
                 bool u = underline || tag is "a";
-                WalkInlines(child, b, i, c, u, list);
+                bool sup = isSuperscript || tag is "sup";
+                string? href = linkHref;
+                bool noteRef = isFootnoteRef;
+                if (tag == "a")
+                {
+                    var rawHref = GetHrefAttribute(child);
+                    if (!string.IsNullOrWhiteSpace(rawHref))
+                        href = rawHref.Trim();
+                    string? aType = (string?)child.Attribute("type");
+                    if (string.Equals(aType, "note", StringComparison.OrdinalIgnoreCase))
+                        noteRef = true;
+                }
+                WalkInlines(child, b, i, c, u, href, noteRef, sup, list);
             }
         }
     }

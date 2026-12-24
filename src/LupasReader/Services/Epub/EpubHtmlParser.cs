@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
@@ -61,26 +62,9 @@ public sealed record EpubContentBlock(
 
 public static partial class EpubHtmlParser
 {
-    private static readonly Dictionary<string, string> HtmlNamedEntities = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> XmlPredefinedEntities = new(StringComparer.Ordinal)
     {
-        ["nbsp"] = "&#160;",
-        ["mdash"] = "&#8212;",
-        ["ndash"] = "&#8211;",
-        ["hellip"] = "&#8230;",
-        ["ldquo"] = "&#8220;",
-        ["rdquo"] = "&#8221;",
-        ["lsquo"] = "&#8216;",
-        ["rsquo"] = "&#8217;",
-        ["laquo"] = "&#171;",
-        ["raquo"] = "&#187;",
-        ["copy"] = "&#169;",
-        ["reg"] = "&#174;",
-        ["trade"] = "&#8482;",
-        ["bull"] = "&#8226;",
-        ["middot"] = "&#183;",
-        ["times"] = "&#215;",
-        ["divide"] = "&#247;",
-        ["euro"] = "&#8364;"
+        "amp", "lt", "gt", "quot", "apos"
     };
 
     public static IReadOnlyList<EpubContentBlock> Parse(string html, string chapterHref, EpubStylesheet? stylesheet = null)
@@ -164,10 +148,13 @@ public static partial class EpubHtmlParser
         var pages = new List<IReadOnlyList<EpubContentBlock>>();
         var currentPage = new List<EpubContentBlock>();
 
-        var queue = new Queue<EpubContentBlock>(blocks);
-        while (queue.Count > 0)
+        var stack = new Stack<EpubContentBlock>(blocks.Count);
+        for (int i = blocks.Count - 1; i >= 0; i--)
+            stack.Push(blocks[i]);
+
+        while (stack.Count > 0)
         {
-            var block = queue.Dequeue();
+            var block = stack.Pop();
             var withBlock = new List<EpubContentBlock>(currentPage.Count + 1);
             withBlock.AddRange(currentPage);
             withBlock.Add(block);
@@ -195,22 +182,16 @@ public static partial class EpubHtmlParser
                     var deferred = PopTrailingHeadings(currentPage);
                     pages.Add(currentPage);
                     currentPage = [];
-                    var nextQueue = new Queue<EpubContentBlock>();
-                    foreach (var dh in deferred) nextQueue.Enqueue(dh);
-                    nextQueue.Enqueue(block);
-                    while (queue.Count > 0) nextQueue.Enqueue(queue.Dequeue());
-                    queue = nextQueue;
+                    stack.Push(block);
+                    for (int i = deferred.Count - 1; i >= 0; i--)
+                        stack.Push(deferred[i]);
                     continue;
                 }
 
                 currentPage.Add(head);
                 pages.Add(currentPage);
                 currentPage = [];
-
-                var splitQueue = new Queue<EpubContentBlock>();
-                splitQueue.Enqueue(tail);
-                while (queue.Count > 0) splitQueue.Enqueue(queue.Dequeue());
-                queue = splitQueue;
+                stack.Push(tail);
                 continue;
             }
 
@@ -220,11 +201,7 @@ public static partial class EpubHtmlParser
                 currentPage.Add(tableHead);
                 pages.Add(currentPage);
                 currentPage = [];
-
-                var nextQueue = new Queue<EpubContentBlock>();
-                nextQueue.Enqueue(tableTail);
-                while (queue.Count > 0) nextQueue.Enqueue(queue.Dequeue());
-                queue = nextQueue;
+                stack.Push(tableTail);
                 continue;
             }
 
@@ -250,10 +227,7 @@ public static partial class EpubHtmlParser
                     currentPage.Add(pageHead);
                     pages.Add(currentPage);
                     currentPage = [];
-                    var nextQueue = new Queue<EpubContentBlock>();
-                    nextQueue.Enqueue(pageTail);
-                    while (queue.Count > 0) nextQueue.Enqueue(queue.Dequeue());
-                    queue = nextQueue;
+                    stack.Push(pageTail);
                 }
                 else if (block.Kind == EpubBlockKind.Table &&
                          MeasurePage([.. currentPage, block]) > targetHeight &&
@@ -262,10 +236,7 @@ public static partial class EpubHtmlParser
                     currentPage.Add(pageTableHead);
                     pages.Add(currentPage);
                     currentPage = [];
-                    var nextQueue = new Queue<EpubContentBlock>();
-                    nextQueue.Enqueue(pageTableTail);
-                    while (queue.Count > 0) nextQueue.Enqueue(queue.Dequeue());
-                    queue = nextQueue;
+                    stack.Push(pageTableTail);
                 }
                 else
                 {
@@ -351,12 +322,14 @@ public static partial class EpubHtmlParser
         {
             ContinuesOnNextPage = true,
             ContinuesFromPreviousPage = block.ContinuesFromPreviousPage,
-            Style = block.Style
+            Style = block.Style,
+            AnchorIds = block.AnchorIds
         };
         tail = tBlock with
         {
             ContinuesFromPreviousPage = true,
-            Style = block.Style
+            Style = block.Style,
+            AnchorIds = null
         };
         return true;
     }
@@ -519,18 +492,33 @@ public static partial class EpubHtmlParser
         }
     }
 
-    private static string SanitizeHtmlToXml(string html)
+    internal static string SanitizeHtmlToXml(string html)
     {
         html = DoctypeRegex().Replace(html, "");
         html = EntityRegex().Replace(html, m =>
         {
             var name = m.Groups[1].Value;
-            return HtmlNamedEntities.TryGetValue(name, out var numeric) ? numeric : " ";
+            if (XmlPredefinedEntities.Contains(name))
+                return m.Value;
+
+            string decoded = WebUtility.HtmlDecode(m.Value);
+            if (string.Equals(decoded, m.Value, StringComparison.Ordinal))
+                return " ";
+
+            var sb = new StringBuilder(decoded.Length * 7);
+            foreach (var rune in decoded.EnumerateRunes())
+            {
+                int cp = rune.Value;
+                if (cp < 0x20 && cp != '\t' && cp != '\r' && cp != '\n')
+                    continue;
+                sb.Append("&#x").Append(cp.ToString("X", System.Globalization.CultureInfo.InvariantCulture)).Append(';');
+            }
+            return sb.Length > 0 ? sb.ToString() : " ";
         });
         html = VoidTagRegex().Replace(html, m =>
         {
             var tag = m.Value;
-            return tag.EndsWith("/>", StringComparison.Ordinal) ? tag : tag[..^1] + " />";
+            return tag.TrimEnd().EndsWith("/>", StringComparison.Ordinal) ? tag : tag[..^1] + " />";
         });
         return html;
     }
@@ -660,8 +648,8 @@ public static partial class EpubHtmlParser
 
                     case "table":
                         FlushPending();
-                        CollectElementAnchor(el, pendingAnchors);
-                        var htmlTableRows = ParseHtmlTableRows(el);
+                        CollectSubtreeAnchors(el, pendingAnchors);
+                        var htmlTableRows = ParseHtmlTableRows(el, stylesheet, ancestors, chapterHref);
                         if (htmlTableRows.Count > 0)
                             AddBlock(new EpubContentBlock(EpubBlockKind.Table, [], TableRows: htmlTableRows), el);
                         break;
@@ -744,24 +732,44 @@ public static partial class EpubHtmlParser
         blocks.Add(new EpubContentBlock(EpubBlockKind.Image, [], resolved, alt, AnchorIds: anchors));
     }
 
-    private static List<EpubTableRow> ParseHtmlTableRows(XElement tableEl)
+    private static List<EpubTableRow> ParseHtmlTableRows(
+        XElement tableEl,
+        EpubStylesheet? stylesheet = null,
+        List<XElement>? ancestors = null,
+        string? chapterHref = null)
     {
         var rows = new List<EpubTableRow>();
-        foreach (var tr in tableEl.Descendants().Where(e => e.Name.LocalName.Equals("tr", StringComparison.OrdinalIgnoreCase)))
+        ancestors?.Add(tableEl);
+        try
         {
-            var cells = new List<EpubTableCell>();
-            bool isHeaderRow = tr.Parent?.Name.LocalName.Equals("thead", StringComparison.OrdinalIgnoreCase) == true;
-            foreach (var cellEl in tr.Elements().Where(e =>
-                e.Name.LocalName.Equals("th", StringComparison.OrdinalIgnoreCase) ||
-                e.Name.LocalName.Equals("td", StringComparison.OrdinalIgnoreCase)))
+            foreach (var child in tableEl.Elements())
             {
-                if (cellEl.Name.LocalName.Equals("th", StringComparison.OrdinalIgnoreCase))
-                    isHeaderRow = true;
-                var inlines = TrimInlines(CollectInlines(cellEl));
-                cells.Add(new EpubTableCell(inlines));
+                string name = child.Name.LocalName.ToLowerInvariant();
+                if (name == "tr")
+                {
+                    AddHtmlTableRow(child, isHeaderSection: false, stylesheet, ancestors, chapterHref, rows);
+                }
+                else if (name is "thead" or "tbody" or "tfoot")
+                {
+                    bool isThead = name == "thead";
+                    ancestors?.Add(child);
+                    try
+                    {
+                        foreach (var tr in child.Elements().Where(e => e.Name.LocalName.Equals("tr", StringComparison.OrdinalIgnoreCase)))
+                            AddHtmlTableRow(tr, isThead, stylesheet, ancestors, chapterHref, rows);
+                    }
+                    finally
+                    {
+                        if (ancestors is { Count: > 0 })
+                            ancestors.RemoveAt(ancestors.Count - 1);
+                    }
+                }
             }
-            if (cells.Count > 0)
-                rows.Add(new EpubTableRow(cells, isHeaderRow));
+        }
+        finally
+        {
+            if (ancestors is { Count: > 0 })
+                ancestors.RemoveAt(ancestors.Count - 1);
         }
 
         if (rows.Count == 0) return rows;
@@ -777,6 +785,38 @@ public static partial class EpubHtmlParser
             }
         }
         return rows;
+    }
+
+    private static void AddHtmlTableRow(
+        XElement tr,
+        bool isHeaderSection,
+        EpubStylesheet? stylesheet,
+        List<XElement>? ancestors,
+        string? chapterHref,
+        List<EpubTableRow> rows)
+    {
+        var cells = new List<EpubTableCell>();
+        bool isHeaderRow = isHeaderSection;
+        ancestors?.Add(tr);
+        try
+        {
+            foreach (var cellEl in tr.Elements().Where(e =>
+                e.Name.LocalName.Equals("th", StringComparison.OrdinalIgnoreCase) ||
+                e.Name.LocalName.Equals("td", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (cellEl.Name.LocalName.Equals("th", StringComparison.OrdinalIgnoreCase))
+                    isHeaderRow = true;
+                var inlines = CollectInlines(cellEl, stylesheet, ancestors, chapterHref);
+                cells.Add(new EpubTableCell(inlines));
+            }
+        }
+        finally
+        {
+            if (ancestors is { Count: > 0 })
+                ancestors.RemoveAt(ancestors.Count - 1);
+        }
+        if (cells.Count > 0)
+            rows.Add(new EpubTableRow(cells, isHeaderRow));
     }
 
     private static List<EpubInlineSpan> CollectInlines(
@@ -907,16 +947,15 @@ public static partial class EpubHtmlParser
         int hashIdx = rawHref.IndexOf('#');
         string filePart = hashIdx >= 0 ? rawHref[..hashIdx] : rawHref;
         fragment = hashIdx >= 0 && hashIdx + 1 < rawHref.Length
-            ? Uri.UnescapeDataString(rawHref[(hashIdx + 1)..])
+            ? EpubBook.SafeUnescapeDataString(rawHref[(hashIdx + 1)..])
             : null;
 
         if (string.IsNullOrWhiteSpace(filePart))
             return string.IsNullOrEmpty(fragment) ? "#" : "#" + fragment;
 
-        string decodedFile = Uri.UnescapeDataString(filePart);
         string resolved = string.IsNullOrEmpty(chapterHref)
-            ? decodedFile
-            : EpubBook.ResolveRelativePath(chapterHref, decodedFile);
+            ? EpubBook.SafeUnescapeDataString(filePart)
+            : EpubBook.ResolveRelativePath(chapterHref, filePart);
 
         return string.IsNullOrEmpty(fragment) ? resolved : $"{resolved}#{fragment}";
     }
@@ -1116,10 +1155,10 @@ public static partial class EpubHtmlParser
     [GeneratedRegex(@"<!DOCTYPE[^>]*>", RegexOptions.IgnoreCase)]
     private static partial Regex DoctypeRegex();
 
-    [GeneratedRegex(@"&([a-zA-Z]+);")]
+    [GeneratedRegex(@"&([a-zA-Z][a-zA-Z0-9]*);")]
     private static partial Regex EntityRegex();
 
-    [GeneratedRegex(@"<(br|hr|img|meta|link)\b[^>]*>", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)\b(?:[^>""']|""[^""]*""|'[^']*')*>", RegexOptions.IgnoreCase)]
     private static partial Regex VoidTagRegex();
 
     [GeneratedRegex(@"<body\b[^>]*>(.*?)</body>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]

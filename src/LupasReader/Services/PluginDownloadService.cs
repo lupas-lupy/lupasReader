@@ -37,11 +37,64 @@ public static class PluginDownloadService
     private const string PiperBaseUrl =
         "https://huggingface.co/rhasspy/piper-voices/resolve/main";
 
-    private static HttpClient CreateHttpClient()
+    private static readonly HttpClient SharedHttpClient = CreateSharedHttpClient();
+
+    private static HttpClient CreateSharedHttpClient()
     {
-        var http = new HttpClient { Timeout = TimeSpan.FromMinutes(15) };
+        var handler = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10)
+        };
+        var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(15) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("LupasReader/1.0");
         return http;
+    }
+
+    internal static bool IsSafePathSegment(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        if (value is "." or ".." || value.Contains("..", StringComparison.Ordinal)) return false;
+        if (value.Contains('/') || value.Contains('\\') || value.Contains(':')) return false;
+        return value.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+    }
+
+    internal static void FlattenSingleNestedDictionaryFolder(string dest)
+    {
+        if (Directory.EnumerateFiles(dest, "*.ifo", SearchOption.TopDirectoryOnly).Any())
+            return;
+
+        var sub = Directory.EnumerateDirectories(dest)
+            .FirstOrDefault(d => Directory.EnumerateFiles(d, "*.ifo", SearchOption.TopDirectoryOnly).Any());
+        if (sub is null)
+            return;
+
+        MoveDirectoryContents(sub, dest);
+        try { Directory.Delete(sub, recursive: true); } catch { }
+    }
+
+    private static void MoveDirectoryContents(string sourceDir, string targetDir)
+    {
+        Directory.CreateDirectory(targetDir);
+
+        foreach (var file in Directory.EnumerateFiles(sourceDir))
+        {
+            string dstFile = Path.Combine(targetDir, Path.GetFileName(file));
+            File.Move(file, dstFile, overwrite: true);
+        }
+
+        foreach (var dir in Directory.EnumerateDirectories(sourceDir))
+        {
+            string dstDir = Path.Combine(targetDir, Path.GetFileName(dir));
+            if (Directory.Exists(dstDir))
+            {
+                MoveDirectoryContents(dir, dstDir);
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+            else
+            {
+                Directory.Move(dir, dstDir);
+            }
+        }
     }
 
     public static async Task<string?> DownloadFfmpegAsync(IProgress<string>? status, CancellationToken ct)
@@ -58,7 +111,7 @@ public static class PluginDownloadService
         CancellationToken ct)
     {
         Directory.CreateDirectory(targetRoot);
-        using var http = CreateHttpClient();
+        var http = SharedHttpClient;
 
         int installed = 0;
         var ids = dictIds.ToList();
@@ -66,6 +119,8 @@ public static class PluginDownloadService
         {
             ct.ThrowIfCancellationRequested();
             string id = ids[i];
+            if (!IsSafePathSegment(id))
+                throw new ArgumentException($"Invalid dictionary id: {id}", nameof(dictIds));
             string dest = Path.Combine(targetRoot, id);
             if (Directory.Exists(dest) && Directory.EnumerateFiles(dest, "*.ifo", SearchOption.AllDirectories).Any())
             {
@@ -94,21 +149,8 @@ public static class PluginDownloadService
                 try { if (File.Exists(arcPath)) File.Delete(arcPath); } catch { }
             }
 
-            // Flatten single nested folder if .ifo is one level down
-            if (!Directory.EnumerateFiles(dest, "*.ifo", SearchOption.TopDirectoryOnly).Any())
-            {
-                var sub = Directory.EnumerateDirectories(dest)
-                    .FirstOrDefault(d => Directory.EnumerateFiles(d, "*.ifo", SearchOption.TopDirectoryOnly).Any());
-                if (sub is not null)
-                {
-                    foreach (var file in Directory.EnumerateFiles(sub))
-                    {
-                        string dstFile = Path.Combine(dest, Path.GetFileName(file));
-                        File.Move(file, dstFile, overwrite: true);
-                    }
-                    try { Directory.Delete(sub, recursive: true); } catch { }
-                }
-            }
+            // Flatten single nested folder if .ifo is one level down (preserving subfolders like res/)
+            FlattenSingleNestedDictionaryFolder(dest);
 
             if (Directory.EnumerateFiles(dest, "*.ifo", SearchOption.AllDirectories).Any())
                 installed++;
@@ -177,8 +219,11 @@ public static class PluginDownloadService
         IProgress<string>? status,
         CancellationToken ct)
     {
+        if (!IsSafePathSegment(voiceId))
+            throw new ArgumentException($"Invalid Piper voice ID: {voiceId}", nameof(voiceId));
+
         Directory.CreateDirectory(targetRoot);
-        using var http = CreateHttpClient();
+        var http = SharedHttpClient;
 
         if (ensureEspeak && PiperVoiceDiscovery.FindEspeakDataDir() is null)
         {
@@ -205,6 +250,8 @@ public static class PluginDownloadService
         string quality = parts[2];
         int us = locale.IndexOf('_');
         string fam = us > 0 ? locale[..us] : locale;
+        if (!IsSafePathSegment(locale) || !IsSafePathSegment(voiceName) || !IsSafePathSegment(quality) || !IsSafePathSegment(fam))
+            throw new ArgumentException($"Invalid Piper voice ID: {voiceId}", nameof(voiceId));
 
         string baseUrl = $"{PiperBaseUrl}/{fam}/{locale}/{voiceName}/{quality}/{voiceId}";
         string dest = Path.Combine(targetRoot, fam, voiceId);
@@ -222,7 +269,7 @@ public static class PluginDownloadService
             string cardUrl = $"{PiperBaseUrl}/{fam}/{locale}/{voiceName}/{quality}/MODEL_CARD";
             await DownloadFileAsync(http, cardUrl, Path.Combine(dest, "MODEL_CARD"), ct).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Optional MODEL_CARD
         }
@@ -270,7 +317,7 @@ public static class PluginDownloadService
         CancellationToken ct)
     {
         Directory.CreateDirectory(targetRoot);
-        using var http = CreateHttpClient();
+        var http = SharedHttpClient;
 
         var descriptors = modelIds
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -313,7 +360,7 @@ public static class PluginDownloadService
         CancellationToken ct)
     {
         Directory.CreateDirectory(targetRoot);
-        using var http = CreateHttpClient();
+        var http = SharedHttpClient;
 
         var descriptors = modelIds
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -348,7 +395,7 @@ public static class PluginDownloadService
                         status?.Report(pct.HasValue ? $"{prefix} ({pct.Value:0}%)" : $"{prefix}...");
                     }, ct).ConfigureAwait(false);
                 }
-                catch when (file.Optional)
+                catch (Exception ex) when (file.Optional && ex is not OperationCanceledException)
                 {
                     // Optional metadata files (e.g. generation_config.json) may not exist on all repos.
                 }
@@ -426,45 +473,254 @@ public static class PluginDownloadService
         }
     }
 
-    private static async Task ExtractArchiveAsync(string archivePath, string destDir, CancellationToken ct)
+    internal static string ResolveSafeExtractPath(string destDir, string entryKey)
     {
+        if (string.IsNullOrWhiteSpace(entryKey) || entryKey.Contains('\0'))
+            throw new InvalidDataException($"Unsafe archive entry path: {entryKey}");
+
+        string normalizedEntry = entryKey.Replace('\\', '/');
+        if (normalizedEntry.StartsWith('/') || Path.IsPathRooted(entryKey))
+            throw new InvalidDataException($"Unsafe archive entry path: {entryKey}");
+
+        var segments = normalizedEntry.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+            throw new InvalidDataException($"Unsafe archive entry path: {entryKey}");
+
+        if (segments[0].Contains(':'))
+            throw new InvalidDataException($"Unsafe archive entry path: {entryKey}");
+
+        foreach (var seg in segments)
+        {
+            if (seg == "..")
+                throw new InvalidDataException($"Unsafe archive entry path: {entryKey}");
+        }
+
+        string destRoot = Path.GetFullPath(destDir);
+        string destRootWithSep = destRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? destRoot
+            : destRoot + Path.DirectorySeparatorChar;
+
+        string relativePath = string.Join(Path.DirectorySeparatorChar, segments);
+        string fullPath = Path.GetFullPath(Path.Combine(destRoot, relativePath));
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        if (!fullPath.StartsWith(destRootWithSep, comparison))
+            throw new InvalidDataException($"Unsafe archive entry path: {entryKey}");
+
+        return fullPath;
+    }
+
+    internal static async Task<(int ExitCode, string StdOut, string StdErr)> RunProcessAsync(
+        ProcessStartInfo psi,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        using var proc = Process.Start(psi);
+        if (proc is null)
+            return (-1, "", "");
+
+        Task<string> stdOutTask = psi.RedirectStandardOutput
+            ? proc.StandardOutput.ReadToEndAsync(CancellationToken.None)
+            : Task.FromResult("");
+        Task<string> stdErrTask = psi.RedirectStandardError
+            ? proc.StandardError.ReadToEndAsync(CancellationToken.None)
+            : Task.FromResult("");
+
+        try
+        {
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            try
+            {
+                if (!proc.HasExited)
+                    proc.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+                // Best-effort cleanup of cancelled/failed child process tree.
+            }
+            throw;
+        }
+
+        string stdOut = await stdOutTask.ConfigureAwait(false);
+        string stdErr = await stdErrTask.ConfigureAwait(false);
+        return (proc.ExitCode, stdOut, stdErr);
+    }
+
+    internal static async Task ExtractArchiveAsync(string archivePath, string destDir, CancellationToken ct)
+    {
+        Directory.CreateDirectory(destDir);
+
         if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
-            ZipFile.ExtractToDirectory(archivePath, destDir, overwriteFiles: true);
+            await ExtractZipSafelyAsync(archivePath, destDir, ct).ConfigureAwait(false);
             return;
         }
 
         if (OperatingSystem.IsWindows())
         {
-            var psi = new ProcessStartInfo("tar.exe")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardError = true
-            };
-            psi.ArgumentList.Add("-xf");
-            psi.ArgumentList.Add(archivePath);
-            psi.ArgumentList.Add("-C");
-            psi.ArgumentList.Add(destDir);
+            if (await TryExtractWithWindowsTarAsync(archivePath, destDir, ct).ConfigureAwait(false))
+                return;
+        }
 
-            using var proc = Process.Start(psi);
-            if (proc is not null)
+        await ExtractWithSharpCompressAsync(archivePath, destDir, ct).ConfigureAwait(false);
+    }
+
+    private static async Task ExtractZipSafelyAsync(string archivePath, string destDir, CancellationToken ct)
+    {
+        using var zip = ZipFile.OpenRead(archivePath);
+        foreach (var entry in zip.Entries)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+                continue;
+
+            const int unixSymlinkMask = 0xF000;
+            const int unixSymlinkType = 0xA000;
+            if (((entry.ExternalAttributes >> 16) & unixSymlinkMask) == unixSymlinkType)
+                throw new InvalidDataException($"Disallowed archive symlink entry: {entry.FullName}");
+
+            string targetPath = ResolveSafeExtractPath(destDir, entry.FullName);
+            string? parentDir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(parentDir))
+                Directory.CreateDirectory(parentDir);
+
+            await using var entryStream = entry.Open();
+            await using var outStream = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            await entryStream.CopyToAsync(outStream, 81920, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<bool> TryExtractWithWindowsTarAsync(string archivePath, string destDir, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var listPsi = new ProcessStartInfo("tar.exe")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        listPsi.ArgumentList.Add("-tf");
+        listPsi.ArgumentList.Add(archivePath);
+
+        var (listExit, listStdOut, _) = await RunProcessAsync(listPsi, ct).ConfigureAwait(false);
+        if (listExit == 0)
+        {
+            using var reader = new StringReader(listStdOut);
+            string? line;
+            while ((line = reader.ReadLine()) is not null)
             {
-                await proc.WaitForExitAsync(ct).ConfigureAwait(false);
-                if (proc.ExitCode == 0)
-                    return;
+                string trimmed = line.Trim();
+                if (trimmed.Length == 0) continue;
+                string normalized = trimmed.TrimEnd('/', '\\');
+                if (normalized.Length == 0 || normalized == ".") continue;
+                _ = ResolveSafeExtractPath(destDir, normalized);
             }
         }
+
+        var extractPsi = new ProcessStartInfo("tar.exe")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true
+        };
+        extractPsi.ArgumentList.Add("-xf");
+        extractPsi.ArgumentList.Add(archivePath);
+        extractPsi.ArgumentList.Add("-C");
+        extractPsi.ArgumentList.Add(destDir);
+
+        var (extractExit, _, _) = await RunProcessAsync(extractPsi, ct).ConfigureAwait(false);
+        if (extractExit != 0)
+            return false;
+
+        ValidateNoEscapingReparsePoints(destDir);
+        return true;
+    }
+
+    private static void ValidateNoEscapingReparsePoints(string destDir)
+    {
+        string destRoot = Path.GetFullPath(destDir);
+        string destRootWithSep = destRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? destRoot
+            : destRoot + Path.DirectorySeparatorChar;
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+        foreach (var path in Directory.EnumerateFileSystemEntries(destRoot, "*", opts))
+        {
+            FileAttributes attrs;
+            try
+            {
+                attrs = File.GetAttributes(path);
+            }
+            catch
+            {
+                continue;
+            }
+
+            if ((attrs & FileAttributes.ReparsePoint) == 0)
+                continue;
+
+            FileSystemInfo? info = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
+            string? linkTarget = info.LinkTarget;
+            bool unsafeLink = true;
+            if (!string.IsNullOrEmpty(linkTarget))
+            {
+                string baseDir = Path.GetDirectoryName(path) ?? destRoot;
+                string resolved = Path.IsPathRooted(linkTarget)
+                    ? Path.GetFullPath(linkTarget)
+                    : Path.GetFullPath(Path.Combine(baseDir, linkTarget));
+                unsafeLink = !resolved.StartsWith(destRootWithSep, comparison);
+            }
+
+            if (unsafeLink)
+            {
+                try
+                {
+                    if ((attrs & FileAttributes.Directory) != 0)
+                        Directory.Delete(path, recursive: false);
+                    else
+                        File.Delete(path);
+                }
+                catch
+                {
+                    // Best-effort removal of unsafe link before throwing.
+                }
+                throw new InvalidDataException($"Disallowed archive link escaping target directory: {path}");
+            }
+        }
+    }
+
+    internal static async Task ExtractWithSharpCompressAsync(string archivePath, string destDir, CancellationToken ct)
+    {
+        Directory.CreateDirectory(destDir);
 
         using var archive = ArchiveFactory.OpenArchive(archivePath);
         foreach (var entry in archive.Entries)
         {
+            ct.ThrowIfCancellationRequested();
             if (entry.IsDirectory) continue;
-            entry.WriteToDirectory(destDir, new ExtractionOptions
-            {
-                ExtractFullPath = true,
-                Overwrite = true
-            });
+
+            if (!string.IsNullOrEmpty(entry.LinkTarget))
+                throw new InvalidDataException($"Disallowed archive link entry: {entry.Key}");
+
+            string targetPath = ResolveSafeExtractPath(destDir, entry.Key ?? "");
+            string? parentDir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(parentDir))
+                Directory.CreateDirectory(parentDir);
+
+            await using var entryStream = entry.OpenEntryStream();
+            await using var outStream = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            await entryStream.CopyToAsync(outStream, 81920, ct).ConfigureAwait(false);
         }
     }
 }

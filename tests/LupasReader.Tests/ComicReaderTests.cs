@@ -1201,8 +1201,9 @@ public sealed class ComicReaderTests : IDisposable
         var logPath = Path.Combine(_tempDir, "logs", "custom.log");
         settings.LogFilePath = logPath;
 
-        var log = new LogService(settings, settingsRepo);
+        using var log = new LogService(settings, settingsRepo);
         log.Error("UnitTest", "Fallo simulado", new InvalidOperationException("detalle"));
+        log.Flush();
 
         Assert.True(File.Exists(logPath));
         Assert.True(log.GetLogSizeMb() > 0);
@@ -1236,7 +1237,7 @@ public sealed class ComicReaderTests : IDisposable
     }
 
     [Fact]
-    public void EpubReaderViewModel_SearchIsCaseInsensitiveByDefault()
+    public async Task EpubReaderViewModel_SearchIsCaseInsensitiveByDefault()
     {
         var mdPath = Path.Combine(_tempDir, "search_book.md");
         File.WriteAllText(mdPath, """
@@ -1260,6 +1261,7 @@ public sealed class ComicReaderTests : IDisposable
 
         Assert.False(vm.SearchCaseSensitive);
         vm.SearchQuery = "DRAGÓN";
+        await vm.WaitForPendingSearchAsync();
 
         Assert.Equal(2, vm.SearchMatches.Count);
         Assert.Equal(0, vm.SearchMatches[0].ChapterIndex);
@@ -1564,7 +1566,7 @@ public sealed class ComicReaderTests : IDisposable
     }
 
     [Fact]
-    public void BatchExportViewModel_AddFolders_UsesFolderRelativeDisplayNames()
+    public async Task BatchExportViewModel_AddFolders_UsesFolderRelativeDisplayNames()
     {
         string root = Path.Combine(_tempDir, "Batman");
         string sub = Path.Combine(root, "YearOne");
@@ -1580,12 +1582,12 @@ public sealed class ComicReaderTests : IDisposable
             loc,
             new EffectPresetRepository(db));
 
-        vm.AddFolders([root], recursive: false);
+        await vm.AddFoldersAsync([root], recursive: false);
         Assert.Single(vm.Items);
         Assert.Equal(Path.Combine("Batman", "issue1.cbz"), vm.Items[0].DisplayName);
         Assert.Equal("Batman", vm.Items[0].RelativeFolder);
 
-        vm.AddFolders([root], recursive: true);
+        await vm.AddFoldersAsync([root], recursive: true);
         Assert.Equal(2, vm.Items.Count);
         Assert.Equal(Path.Combine("Batman", "YearOne", "issue2.pdf"), vm.Items[1].DisplayName);
         Assert.Equal(Path.Combine("Batman", "YearOne"), vm.Items[1].RelativeFolder);
@@ -2122,83 +2124,6 @@ public sealed class ComicReaderTests : IDisposable
     }
 
     [Fact]
-    public async Task ExplorerViewModel_AddSelectedToLibraryInCollectionAsync_AddsSingleFileToCollection()
-    {
-        var db = new AppDatabase(Path.Combine(_tempDir, "exp_file_col.db"));
-        var explorerRepo = new ExplorerRepository(db);
-        var libRepo = new LibraryRepository(db);
-        var settingsRepo = new SettingsRepository(db);
-        var settings = settingsRepo.Load();
-        var loc = new LocalizationService();
-        var imgSvc = new ImageProcessingService();
-        var coverSvc = new ExplorerCoverService(imgSvc);
-
-        var folderPath = Path.Combine(_tempDir, "SingleFileFolder");
-        Directory.CreateDirectory(folderPath);
-        var cbz1 = CreateSampleCbz("single.cbz");
-        var dest1 = Path.Combine(folderPath, "single.cbz");
-        File.Copy(cbz1, dest1);
-
-        var col = libRepo.CreateCollection("Favoritos");
-        var expVm = new ExplorerViewModel(explorerRepo, libRepo, settingsRepo, coverSvc, imgSvc, settings, loc);
-        expVm.NavigateTo(folderPath);
-
-        var fileItem = Assert.Single(expVm.DisplayItems.OfType<ExplorerFileItemViewModel>());
-        expVm.SelectFile(fileItem, ctrl: false, shift: false, isRightClick: false);
-
-        await expVm.AddSelectedToLibraryInCollectionAsync(col.Id);
-
-        var entry = libRepo.GetByPath(dest1);
-        Assert.NotNull(entry);
-        Assert.Equal(col.Id, entry!.CollectionId);
-        Assert.True(fileItem.IsInLibrary);
-    }
-
-    [Fact]
-    public void ExplorerViewModel_TypeAheadSelect_SupportsPrefixCyclingAndTimeout()
-    {
-        var db = new AppDatabase(Path.Combine(_tempDir, "exp_typeahead.db"));
-        var explorerRepo = new ExplorerRepository(db);
-        var libRepo = new LibraryRepository(db);
-        var settingsRepo = new SettingsRepository(db);
-        var settings = settingsRepo.Load();
-        var loc = new LocalizationService();
-        var imgSvc = new ImageProcessingService();
-        var coverSvc = new ExplorerCoverService(imgSvc);
-
-        var folderPath = Path.Combine(_tempDir, "TypeAheadFolder");
-        Directory.CreateDirectory(folderPath);
-        Directory.CreateDirectory(Path.Combine(folderPath, "AlphaDir"));
-        var sample = CreateSampleCbz("sample_ta.cbz");
-        File.Copy(sample, Path.Combine(folderPath, "Asterix.cbz"));
-        File.Copy(sample, Path.Combine(folderPath, "Sandman.cbz"));
-        File.Copy(sample, Path.Combine(folderPath, "Spider-Man.cbz"));
-
-        var expVm = new ExplorerViewModel(explorerRepo, libRepo, settingsRepo, coverSvc, imgSvc, settings, loc);
-        expVm.NavigateTo(folderPath);
-
-        var t0 = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
-
-        // Multi-char prefix: "s" -> Sandman.cbz, then "p" -> Spider-Man.cbz
-        int idxS = expVm.TypeAheadSelect("s", t0);
-        Assert.True(idxS >= 0);
-        Assert.Equal("Sandman.cbz", ((ExplorerFileItemViewModel)expVm.DisplayItems[idxS]).Name);
-
-        int idxSp = expVm.TypeAheadSelect("p", t0.AddMilliseconds(200));
-        Assert.True(idxSp >= 0);
-        Assert.Equal("Spider-Man.cbz", ((ExplorerFileItemViewModel)expVm.DisplayItems[idxSp]).Name);
-
-        // After timeout (>900ms), repeated 'a' cycles AlphaDir -> Asterix.cbz
-        int idxA1 = expVm.TypeAheadSelect("a", t0.AddSeconds(2));
-        Assert.True(idxA1 >= 0);
-        Assert.Equal("AlphaDir", ((ExplorerFolderItemViewModel)expVm.DisplayItems[idxA1]).Name);
-
-        int idxA2 = expVm.TypeAheadSelect("a", t0.AddSeconds(2.2));
-        Assert.True(idxA2 >= 0);
-        Assert.Equal("Asterix.cbz", ((ExplorerFileItemViewModel)expVm.DisplayItems[idxA2]).Name);
-    }
-
-    [Fact]
     public void LibraryViewModel_NestedCollections_HierarchyCoversNavigationAndDelete_Work()
     {
         var db = new AppDatabase(Path.Combine(_tempDir, "nested_cols.db"));
@@ -2519,84 +2444,6 @@ public sealed class ComicReaderTests : IDisposable
     }
 
     [Fact]
-    public async Task ReaderViewModel_GuidedView_SavesAndRestoresModesAndNavigatesPanels()
-    {
-        var db = new AppDatabase(Path.Combine(_tempDir, "guided_view.db"));
-        var settingsRepo = new SettingsRepository(db);
-        var libRepo = new LibraryRepository(db);
-        var thumbRepo = new ThumbnailCacheRepository(db);
-        var settings = new AppSettings { ViewMode = ViewMode.Double, FitMode = FitMode.Original };
-        var loc = new LocalizationService();
-        var imgSvc = new ImageProcessingService();
-
-        // Create 2-page CBZ where page 0 has 2 panels
-        var cbzPath = Path.Combine(_tempDir, "guided_test.cbz");
-        byte[] twoPanelBytes;
-        using (var bmp = new SKBitmap(400, 600, SKColorType.Bgra8888, SKAlphaType.Premul))
-        {
-            using (var c = new SKCanvas(bmp))
-            {
-                c.Clear(SKColors.White);
-                using var p = new SKPaint { Color = SKColors.Navy };
-                c.DrawRect(20, 20, 360, 260, p);
-                c.DrawRect(20, 320, 360, 260, p);
-            }
-            using var img = SKImage.FromBitmap(bmp);
-            using var data = img.Encode(SKEncodedImageFormat.Png, 90);
-            twoPanelBytes = data.ToArray();
-        }
-        using (var fs = File.Create(cbzPath))
-        using (var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create))
-        {
-            for (int i = 0; i < 2; i++)
-            {
-                var entry = zip.CreateEntry($"p{i:D2}.png");
-                using var es = entry.Open();
-                es.Write(twoPanelBytes);
-            }
-        }
-
-        using var source = ComicSourceFactory.Open(cbzPath);
-        using var vm = new ReaderViewModel(
-            source, imgSvc, libRepo, thumbRepo, settings, loc,
-            new ComicImageSettings(), 0, () => { },
-            settingsRepo: settingsRepo, ocrService: new FakeOcrService());
-
-        await vm.RenderCurrentPageAsync();
-        vm.SetZoomFromDoubleClick(1.75);
-
-        vm.ToggleGuidedView();
-        await Task.Delay(120);
-
-        Assert.True(vm.IsGuidedViewActive);
-        Assert.Equal(ViewMode.Single, vm.ViewMode);
-        Assert.False(vm.CanSwitchToDoubleOrWebtoon);
-        Assert.False(vm.CanChangeFitOrZoom);
-        Assert.False(vm.CanZoomManually);
-        Assert.Equal(2, vm.TotalPanelsInPage);
-        Assert.Equal(0, vm.CurrentPanelIndex);
-        Assert.Equal("1 / 2", vm.GuidedPanelLabel);
-
-        vm.NextPanel();
-        Assert.Equal(1, vm.CurrentPanelIndex);
-        Assert.Equal("2 / 2", vm.GuidedPanelLabel);
-
-        // Persist AutoTts & AutoAdvance
-        vm.GuidedViewAutoTts = true;
-        vm.GuidedViewAutoAdvance = true;
-        var reloaded = settingsRepo.Load();
-        Assert.True(reloaded.GuidedViewAutoTts);
-        Assert.True(reloaded.GuidedViewAutoAdvance);
-
-        // Exit Guided View restores previous mode/fit/zoom
-        vm.ToggleGuidedView();
-        Assert.False(vm.IsGuidedViewActive);
-        Assert.Equal(ViewMode.Double, vm.ViewMode);
-        Assert.Equal(FitMode.Original, vm.FitMode);
-        Assert.Equal(1.75, vm.ZoomFactor);
-    }
-
-    [Fact]
     public void ReaderViewModel_MapCropRegionsToPage_MapsAndMergesLines()
     {
         var panel = new SKRectI(100, 200, 300, 400); // 200x200
@@ -2805,21 +2652,7 @@ public sealed class ComicReaderTests : IDisposable
     [Fact]
     public void ComicPanelDetectorService_SampleImage_DetectsTenPanelsInThreeRows()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        string? samplePath = null;
-        while (dir is not null)
-        {
-            string candidate = Path.Combine(dir.FullName, "samples", "sample.png");
-            if (File.Exists(candidate))
-            {
-                samplePath = candidate;
-                break;
-            }
-            dir = dir.Parent;
-        }
-        Assert.NotNull(samplePath);
-
-        using var bmp = SKBitmap.Decode(samplePath!);
+        using var bmp = LoadSampleOrSynthetic("sample.png", CreateSyntheticTenPanelComic);
         Assert.NotNull(bmp);
 
         var detector = new ComicPanelDetectorService();
@@ -2871,21 +2704,7 @@ public sealed class ComicReaderTests : IDisposable
     {
         if (!OperatingSystem.IsWindows()) return;
 
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        string? samplePath = null;
-        while (dir is not null)
-        {
-            string candidate = Path.Combine(dir.FullName, "samples", "sample.png");
-            if (File.Exists(candidate))
-            {
-                samplePath = candidate;
-                break;
-            }
-            dir = dir.Parent;
-        }
-        Assert.NotNull(samplePath);
-
-        using var bmp = SKBitmap.Decode(samplePath!);
+        using var bmp = LoadSampleOrSynthetic("sample.png", CreateSyntheticTenPanelComic);
         Assert.NotNull(bmp);
 
         var detector = new ComicPanelDetectorService();
@@ -2932,21 +2751,7 @@ public sealed class ComicReaderTests : IDisposable
     {
         if (!OperatingSystem.IsWindows()) return;
 
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        string? samplePath = null;
-        while (dir is not null)
-        {
-            string candidate = Path.Combine(dir.FullName, "samples", "ocr.png");
-            if (File.Exists(candidate))
-            {
-                samplePath = candidate;
-                break;
-            }
-            dir = dir.Parent;
-        }
-        Assert.NotNull(samplePath);
-
-        using var bmp = SKBitmap.Decode(samplePath!);
+        using var bmp = LoadSampleOrSynthetic("ocr.png", CreateSyntheticOcrSampleComic);
         Assert.NotNull(bmp);
 
         var detector = new ComicPanelDetectorService();
@@ -3144,6 +2949,110 @@ public sealed class ComicReaderTests : IDisposable
 
         public Task<LupasReader.Services.Ocr.OcrRecognitionResult> RecognizeAsync(SKBitmap bitmap, string? languageTag, CancellationToken ct = default)
             => Task.FromResult(new LupasReader.Services.Ocr.OcrRecognitionResult(true, $"TEXT-{languageTag ?? "auto"}"));
+    }
+
+    private static SKBitmap LoadSampleOrSynthetic(string fileName, Func<SKBitmap> syntheticFactory)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            string candidate = Path.Combine(dir.FullName, "samples", fileName);
+            if (File.Exists(candidate))
+            {
+                var decoded = SKBitmap.Decode(candidate);
+                if (decoded is not null)
+                    return decoded;
+            }
+            dir = dir.Parent;
+        }
+
+        return syntheticFactory();
+    }
+
+    private static SKBitmap CreateSyntheticTenPanelComic()
+    {
+        var bmp = new SKBitmap(1200, 1600, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(SKColors.White);
+
+        using var panelPaint = new SKPaint { Color = new SKColor(40, 48, 66), Style = SKPaintStyle.Fill };
+        using var borderPaint = new SKPaint { Color = SKColors.Black, Style = SKPaintStyle.Stroke, StrokeWidth = 4 };
+        using var bubblePaint = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
+        using var textPaint = new SKPaint { Color = SKColors.Black, IsAntialias = true };
+        using var typeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold) ?? SKTypeface.Default;
+        using var font = new SKFont(typeface, 30);
+
+        // Row 1: 2 panels (y: 30..510)
+        SKRect[] row1 = [new(30, 30, 585, 510), new(615, 30, 1170, 510)];
+        // Row 2: 5 panels (y: 550..1030)
+        SKRect[] row2 =
+        [
+            new(30, 550, 234, 1030),
+            new(264, 550, 468, 1030),
+            new(498, 550, 702, 1030),
+            new(732, 550, 936, 1030),
+            new(966, 550, 1170, 1030)
+        ];
+        // Row 3: 3 panels (y: 1070..1570)
+        SKRect[] row3 = [new(30, 1070, 390, 1570), new(420, 1070, 780, 1570), new(810, 1070, 1170, 1570)];
+
+        foreach (var r in row1.Concat(row2).Concat(row3))
+        {
+            canvas.DrawRect(r, panelPaint);
+            canvas.DrawRect(r, borderPaint);
+        }
+
+        // Panel 0 dialogue bubble
+        var b0 = new SKRect(80, 90, 535, 290);
+        canvas.DrawRoundRect(b0, 36, 36, bubblePaint);
+        canvas.DrawText("ROXOLANI", b0.MidX, b0.Top + 88, SKTextAlign.Center, font, textPaint);
+        canvas.DrawText("SOLDIERS", b0.MidX, b0.Top + 138, SKTextAlign.Center, font, textPaint);
+
+        // Panel 8 dialogue bubble (contains "HEY")
+        var b8 = new SKRect(445, 1140, 755, 1340);
+        canvas.DrawRoundRect(b8, 36, 36, bubblePaint);
+        canvas.DrawText("HEY THERE!", b8.MidX, b8.Top + 88, SKTextAlign.Center, font, textPaint);
+        canvas.DrawText("STOP NOW!", b8.MidX, b8.Top + 138, SKTextAlign.Center, font, textPaint);
+
+        return bmp;
+    }
+
+    private static SKBitmap CreateSyntheticOcrSampleComic()
+    {
+        var bmp = new SKBitmap(1200, 1600, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(SKColors.White);
+
+        using var panelPaint = new SKPaint { Color = new SKColor(35, 42, 58), Style = SKPaintStyle.Fill };
+        using var borderPaint = new SKPaint { Color = SKColors.Black, Style = SKPaintStyle.Stroke, StrokeWidth = 4 };
+        using var bubblePaint = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
+        using var textPaint = new SKPaint { Color = SKColors.Black, IsAntialias = true };
+        using var typeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold) ?? SKTypeface.Default;
+        using var font = new SKFont(typeface, 28);
+
+        // 2 columns x 3 rows = 6 panels
+        SKRect[] panels =
+        [
+            new(30, 30, 585, 510), new(615, 30, 1170, 510),
+            new(30, 550, 585, 1030), new(615, 550, 1170, 1030),
+            new(30, 1070, 585, 1570), new(615, 1070, 1170, 1570)
+        ];
+
+        foreach (var r in panels)
+        {
+            canvas.DrawRect(r, panelPaint);
+            canvas.DrawRect(r, borderPaint);
+        }
+
+        // Panel 1 speech bubble with 4 clear lines
+        var b1 = new SKRect(665, 80, 1120, 370);
+        canvas.DrawRoundRect(b1, 40, 40, bubblePaint);
+        canvas.DrawText("THAT'S A", b1.MidX, b1.Top + 80, SKTextAlign.Center, font, textPaint);
+        canvas.DrawText("MAGNIFICENT", b1.MidX, b1.Top + 130, SKTextAlign.Center, font, textPaint);
+        canvas.DrawText("A GIFT FROM", b1.MidX, b1.Top + 180, SKTextAlign.Center, font, textPaint);
+        canvas.DrawText("THE EMPEROR!", b1.MidX, b1.Top + 230, SKTextAlign.Center, font, textPaint);
+
+        return bmp;
     }
 
     private static void WriteZipText(System.IO.Compression.ZipArchive zip, string entryName, string content)

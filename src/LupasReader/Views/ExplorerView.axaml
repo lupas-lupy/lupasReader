@@ -17,11 +17,12 @@
                 Background="{DynamicResource BgSecondaryBrush}"
                 BorderBrush="{DynamicResource BorderSubtleBrush}"
                 BorderThickness="0,0,1,0">
-          <Grid x:Name="SidebarSplitGrid" RowDefinitions="260,Auto,*">
+          <Grid x:Name="SidebarSplitGrid" RowDefinitions="260,Auto,*" ClipToBounds="True">
             <!-- SUBPANEL SUPERIOR: MARCADORES Y ACCESOS RÁPIDOS -->
-            <Grid Grid.Row="0" RowDefinitions="Auto,Auto,*"
+            <Grid x:Name="BookmarksSubpanel" Grid.Row="0" RowDefinitions="Auto,*"
                   IsVisible="{Binding IsBookmarksPanelOpen}"
                   MinHeight="110"
+                  ClipToBounds="True"
                   Background="{DynamicResource BgSecondaryBrush}">
               <Border Grid.Row="0" Padding="12,8" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1">
                 <Grid ColumnDefinitions="*,Auto">
@@ -32,33 +33,35 @@
                 </Grid>
               </Border>
 
-              <!-- Accesos rápidos -->
-              <StackPanel Grid.Row="1" Margin="10,6,10,4" Spacing="2">
-                <TextBlock Text="{Binding Loc[explorer.quickAccess]}" FontSize="10.5" FontWeight="SemiBold"
-                           Foreground="{DynamicResource TextMutedBrush}" Margin="2,0,0,2" />
-                <ItemsControl ItemsSource="{Binding QuickAccess}">
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:ExplorerQuickAccessItem">
-                      <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                              Background="Transparent" BorderThickness="0" Padding="6,3" CornerRadius="5"
-                              Cursor="Hand" Click="QuickAccess_Click">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                          <TextBlock Text="{Binding Icon}" FontSize="12" />
-                          <TextBlock Text="{Binding Label}" FontSize="12"
-                                     Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
-                      </Button>
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
-                <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,4,0,2" />
-                <TextBlock Text="{Binding Loc[explorer.bookmarksList]}" FontSize="10.5" FontWeight="SemiBold"
-                           Foreground="{DynamicResource TextMutedBrush}" Margin="2,0,0,0" />
-              </StackPanel>
-
-              <!-- Lista de marcadores guardados -->
-              <ScrollViewer Grid.Row="2" Padding="8,0,8,8">
+              <!-- Accesos rápidos y lista de marcadores guardados -->
+              <ScrollViewer Grid.Row="1"
+                            VerticalScrollBarVisibility="Auto"
+                            HorizontalScrollBarVisibility="Disabled"
+                            Padding="10,6,10,8">
                 <StackPanel Spacing="4">
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="{Binding Loc[explorer.quickAccess]}" FontSize="10.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextMutedBrush}" Margin="2,0,0,2" />
+                    <ItemsControl ItemsSource="{Binding QuickAccess}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ExplorerQuickAccessItem">
+                          <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                  Background="Transparent" BorderThickness="0" Padding="6,3" CornerRadius="5"
+                                  Cursor="Hand" Click="QuickAccess_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                              <TextBlock Text="{Binding Icon}" FontSize="12" />
+                              <TextBlock Text="{Binding Label}" FontSize="12"
+                                         Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                          </Button>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,4,0,2" />
+                    <TextBlock Text="{Binding Loc[explorer.bookmarksList]}" FontSize="10.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextMutedBrush}" Margin="2,0,0,0" />
+                  </StackPanel>
+
                   <TextBlock Text="{Binding Loc[explorer.noBookmarks]}"
                              IsVisible="{Binding !Bookmarks.Count}"
                              FontSize="12" Foreground="{DynamicResource TextMutedBrush}"
@@ -103,11 +106,14 @@
 
             <!-- DIVISOR HORIZONTAL INTERNO ENTRE MARCADORES Y CARPETAS -->
             <GridSplitter x:Name="BookmarksSplitter" Grid.Row="1" Height="6" ResizeDirection="Rows"
+                          ZIndex="1"
                           IsVisible="{Binding IsBookmarksPanelOpen}"
                           Background="{DynamicResource BorderSubtleBrush}" />
 
             <!-- SUBPANEL INFERIOR: DIRECTORIOS -->
-            <Grid Grid.Row="2" RowDefinitions="Auto,*" MinHeight="110">
+            <Grid x:Name="FoldersSubpanel" Grid.Row="2" RowDefinitions="Auto,*" MinHeight="110"
+                  ClipToBounds="True"
+                  Background="{DynamicResource BgSecondaryBrush}">
               <Border Grid.Row="0" Padding="12,8" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1">
                 <TextBlock Text="{Binding Loc[explorer.foldersHeader]}" FontWeight="Bold" FontSize="13"
                            Foreground="{DynamicResource AccentLightBrush}" />
@@ -324,12 +330,13 @@
                   <ComboBoxItem Content="{Binding Loc[explorer.sortSize]}" />
                 </ComboBox>
 
-                <TextBox Text="{Binding SearchQuery}"
+                <TextBox x:Name="ExplorerSearchBox"
+                         Classes="search-filter"
+                         Classes.filter-active="{Binding HasSearchQuery}"
+                         Text="{Binding SearchQuery}"
                          Watermark="{Binding Loc[explorer.search]}"
                          Width="200" Margin="0,0,8,0"
-                         Background="{DynamicResource BgInputBrush}"
                          Foreground="{DynamicResource TextPrimaryBrush}"
-                         BorderBrush="{DynamicResource BorderSubtleBrush}"
                          CornerRadius="6" Padding="8,4"
                          VerticalContentAlignment="Center" />
 
@@ -981,7 +988,8 @@
           <TextBlock Text="{Binding PropertiesTitle}" FontSize="15" FontWeight="Bold"
                      Foreground="{DynamicResource AccentLightBrush}" TextTrimming="CharacterEllipsis" />
           <TextBox Text="{Binding PropertiesBody}" IsReadOnly="True" AcceptsReturn="True"
-                   TextWrapping="Wrap" BorderThickness="0" Background="Transparent" />
+                   TextWrapping="Wrap" BorderThickness="0" Background="Transparent"
+                   KeyDown="PropertiesBody_KeyDown" />
           <Button Classes="primary-btn" HorizontalAlignment="Right"
                   Command="{Binding ClosePropertiesDialogCommand}"
                   Content="{Binding Loc[common.close]}" />

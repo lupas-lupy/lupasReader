@@ -33,7 +33,6 @@ public sealed record EbookHighlightEntry(
 public sealed class EbookAnnotationRepository
 {
     private readonly AppDatabase _db;
-    private readonly object _lock = new();
 
     public EbookAnnotationRepository(AppDatabase db)
     {
@@ -43,14 +42,14 @@ public sealed class EbookAnnotationRepository
     public List<EbookBookmarkEntry> GetBookmarks(string filePath)
     {
         var list = new List<EbookBookmarkEntry>();
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT Id, FilePath, ChapterIndex, PageInChapter, Title, CreatedUtc
                 FROM EbookBookmarks
-                WHERE FilePath = $fp
+                WHERE FilePath = $fp {AppDatabase.PathCollation}
                 ORDER BY ChapterIndex ASC, PageInChapter ASC, Id ASC;
                 """;
             cmd.Parameters.AddWithValue("$fp", filePath);
@@ -73,28 +72,29 @@ public sealed class EbookAnnotationRepository
     public EbookBookmarkEntry AddBookmark(string filePath, int chapterIndex, int pageInChapter, string title)
     {
         var now = DateTime.UtcNow;
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
+            string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, null, filePath);
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO EbookBookmarks (FilePath, ChapterIndex, PageInChapter, Title, CreatedUtc)
                 VALUES ($fp, $ch, $pg, $title, $now);
                 SELECT last_insert_rowid();
                 """;
-            cmd.Parameters.AddWithValue("$fp", filePath);
+            cmd.Parameters.AddWithValue("$fp", canonicalPath);
             cmd.Parameters.AddWithValue("$ch", chapterIndex);
             cmd.Parameters.AddWithValue("$pg", pageInChapter);
             cmd.Parameters.AddWithValue("$title", title);
             cmd.Parameters.AddWithValue("$now", now.ToString("O", CultureInfo.InvariantCulture));
             long id = (long)(cmd.ExecuteScalar() ?? 0L);
-            return new EbookBookmarkEntry(id, filePath, chapterIndex, pageInChapter, title, now);
+            return new EbookBookmarkEntry(id, canonicalPath, chapterIndex, pageInChapter, title, now);
         }
     }
 
     public void DeleteBookmark(long id)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -107,14 +107,14 @@ public sealed class EbookAnnotationRepository
     public List<EbookHighlightEntry> GetHighlights(string filePath)
     {
         var list = new List<EbookHighlightEntry>();
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT Id, FilePath, ChapterIndex, BlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc
                 FROM EbookHighlights
-                WHERE FilePath = $fp
+                WHERE FilePath = $fp {AppDatabase.PathCollation}
                 ORDER BY ChapterIndex ASC, BlockIndex ASC, StartChar ASC, Id ASC;
                 """;
             cmd.Parameters.AddWithValue("$fp", filePath);
@@ -149,16 +149,17 @@ public sealed class EbookAnnotationRepository
         string note)
     {
         var now = DateTime.UtcNow;
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
+            string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, null, filePath);
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO EbookHighlights (FilePath, ChapterIndex, BlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc)
                 VALUES ($fp, $ch, $blk, $s, $e, $col, $txt, $note, $now);
                 SELECT last_insert_rowid();
                 """;
-            cmd.Parameters.AddWithValue("$fp", filePath);
+            cmd.Parameters.AddWithValue("$fp", canonicalPath);
             cmd.Parameters.AddWithValue("$ch", chapterIndex);
             cmd.Parameters.AddWithValue("$blk", blockIndex);
             cmd.Parameters.AddWithValue("$s", startChar);
@@ -168,13 +169,13 @@ public sealed class EbookAnnotationRepository
             cmd.Parameters.AddWithValue("$note", note);
             cmd.Parameters.AddWithValue("$now", now.ToString("O", CultureInfo.InvariantCulture));
             long id = (long)(cmd.ExecuteScalar() ?? 0L);
-            return new EbookHighlightEntry(id, filePath, chapterIndex, blockIndex, startChar, endChar, colorHex, selectedText, note, now);
+            return new EbookHighlightEntry(id, canonicalPath, chapterIndex, blockIndex, startChar, endChar, colorHex, selectedText, note, now);
         }
     }
 
     public void UpdateHighlightNote(long id, string note)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -187,7 +188,7 @@ public sealed class EbookAnnotationRepository
 
     public void DeleteHighlight(long id)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -200,14 +201,14 @@ public sealed class EbookAnnotationRepository
     public List<ComicBookmarkEntry> GetComicBookmarks(string filePath)
     {
         var list = new List<ComicBookmarkEntry>();
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT Id, FilePath, PageIndex, Title, CreatedUtc
                 FROM ComicBookmarks
-                WHERE FilePath = $fp
+                WHERE FilePath = $fp {AppDatabase.PathCollation}
                 ORDER BY PageIndex ASC, Id ASC;
                 """;
             cmd.Parameters.AddWithValue("$fp", filePath);
@@ -229,27 +230,28 @@ public sealed class EbookAnnotationRepository
     public ComicBookmarkEntry AddComicBookmark(string filePath, int pageIndex, string title)
     {
         var now = DateTime.UtcNow;
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
+            string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, null, filePath);
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO ComicBookmarks (FilePath, PageIndex, Title, CreatedUtc)
                 VALUES ($fp, $pi, $title, $now);
                 SELECT last_insert_rowid();
                 """;
-            cmd.Parameters.AddWithValue("$fp", filePath);
+            cmd.Parameters.AddWithValue("$fp", canonicalPath);
             cmd.Parameters.AddWithValue("$pi", pageIndex);
             cmd.Parameters.AddWithValue("$title", title);
             cmd.Parameters.AddWithValue("$now", now.ToString("O", CultureInfo.InvariantCulture));
             long id = (long)(cmd.ExecuteScalar() ?? 0L);
-            return new ComicBookmarkEntry(id, filePath, pageIndex, title, now);
+            return new ComicBookmarkEntry(id, canonicalPath, pageIndex, title, now);
         }
     }
 
     public void DeleteComicBookmark(long id)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();

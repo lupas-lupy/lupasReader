@@ -47,27 +47,42 @@ public static class EpubFontService
         string fontsDir = customFontsDirectory ?? GetPreferredFontsFolder();
         if (Directory.Exists(fontsDir))
         {
-            var seenLocal = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var folderUri = new Uri(fontsDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar);
-
-            foreach (var file in Directory.EnumerateFiles(fontsDir, "*.*", SearchOption.AllDirectories)
-                .Where(f => f.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".otf", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+            try
             {
-                try
+                string fullRoot = Path.GetFullPath(fontsDir);
+                var seenLocal = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var enumOpts = new EnumerationOptions
                 {
-                    using var tf = SKTypeface.FromFile(file);
-                    var family = tf?.FamilyName;
-                    if (string.IsNullOrWhiteSpace(family) || !seenLocal.Add(family))
-                        continue;
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true
+                };
 
-                    var ff = new FontFamily(folderUri, $"#{family}");
-                    result.Add(new EpubFontChoice($"local:{family}", $"[Portable] {family}", ff, "local"));
-                }
-                catch
+                foreach (var file in Directory.EnumerateFiles(fullRoot, "*.*", enumOpts)
+                    .Where(f => f.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".otf", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
                 {
-                    // Ignorar fuente inválida
+                    try
+                    {
+                        using var tf = SKTypeface.FromFile(file);
+                        var family = tf?.FamilyName;
+                        if (string.IsNullOrWhiteSpace(family) || !seenLocal.Add(family))
+                            continue;
+
+                        string fileDir = Path.GetDirectoryName(file) ?? fullRoot;
+                        string dirWithSep = Path.GetFullPath(fileDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                        var fileFolderUri = new Uri(dirWithSep);
+                        var ff = new FontFamily(fileFolderUri, $"#{family}");
+                        result.Add(new EpubFontChoice($"local:{family}", $"[Portable] {family}", ff, "local"));
+                    }
+                    catch
+                    {
+                        // Ignorar fuente inválida
+                    }
                 }
+            }
+            catch
+            {
+                // Ignorar error de acceso al directorio de fuentes portables
             }
         }
 

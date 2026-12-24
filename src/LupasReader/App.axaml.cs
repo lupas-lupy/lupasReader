@@ -59,31 +59,52 @@ public partial class App : Application
             desktop.MainWindow = win;
             desktop.ShutdownRequested += (_, _) =>
             {
-                Program.SingleInstance?.Dispose();
-                Services?.GetService<LupasReader.Services.Translation.ITranslationService>()?.Dispose();
-                vm.SaveAllOnShutdown();
+                vm.ThemeApplyRequested -= ApplyTheme;
+                var sp = Services;
+                Services = null;
+                DisposeShutdownResources(sp, vm, Program.SingleInstance);
             };
 
-            Program.SingleInstance?.StartListening(incomingPath =>
-            {
-                Dispatcher.UIThread.Post(async () =>
+            Program.SingleInstance?.StartListening(
+                incomingPath =>
                 {
-                    PlatformService.BringWindowToFront(win);
-
-                    if (!string.IsNullOrWhiteSpace(incomingPath) &&
-                        ((File.Exists(incomingPath) && ComicSourceHelpers.IsSupportedComicFile(incomingPath)) ||
-                         Directory.Exists(incomingPath)))
+                    Dispatcher.UIThread.Post(async () =>
                     {
-                        await vm.OpenComicAsync(incomingPath, openInNewTabIfReading: true);
-                        PlatformService.BringWindowToFront(win);
-                    }
-                });
-            });
+                        try
+                        {
+                            PlatformService.BringWindowToFront(win);
+
+                            if (!string.IsNullOrWhiteSpace(incomingPath) &&
+                                ((File.Exists(incomingPath) && ComicSourceHelpers.IsSupportedComicFile(incomingPath)) ||
+                                 Directory.Exists(incomingPath)))
+                            {
+                                await vm.OpenComicAsync(incomingPath, openInNewTabIfReading: true);
+                                PlatformService.BringWindowToFront(win);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            logService.Error("SingleInstance", "Error handling incoming IPC path", ex);
+                        }
+                    });
+                },
+                ex => logService.Warn("SingleInstance", "IPC listener error", ex));
 
             _ = vm.InitializeSessionAsync(initialFile);
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    internal static void DisposeShutdownResources(
+        IServiceProvider? services,
+        MainWindowViewModel? vm,
+        SingleInstanceService? singleInstance = null)
+    {
+        try { vm?.SaveAllOnShutdown(); } catch { }
+        try { vm?.Dispose(); } catch { }
+        try { singleInstance?.Dispose(); } catch { }
+        try { (services as IDisposable)?.Dispose(); } catch { }
     }
 
     public void ApplyTheme(string theme)

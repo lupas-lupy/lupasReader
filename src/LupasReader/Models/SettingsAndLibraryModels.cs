@@ -20,6 +20,11 @@ public sealed class ComicImageSettings
     public bool InvertColorsFilter { get; set; } = false;
     public int Rotation { get; set; } = 0;
     public Dictionary<int, int>? PageRotations { get; set; } = null;
+
+    public int GetEffectiveRotation(int pageIndex)
+        => PageRotations is not null && PageRotations.TryGetValue(pageIndex, out int pageRot)
+            ? pageRot
+            : Rotation;
     public string ReaderBg { get; set; } = "default";
     public int? ThumbColumns { get; set; } = null;
     public double? WebtoonZoom { get; set; } = null;
@@ -203,6 +208,8 @@ public sealed class AppSettings
     public bool WindowFullscreen { get; set; } = false;
 
     public bool ExplorerRememberDriveFolder { get; set; } = false;
+    public bool ExplorerClearFilterOnNavigate { get; set; } = false;
+    public bool ExplorerAllowMultipleTabs { get; set; } = false;
     public bool AddToLibraryFromExplorer { get; set; } = false;
     public bool AddToLibraryFromExternal { get; set; } = true;
     public string ExplorerLastFolder { get; set; } = "";

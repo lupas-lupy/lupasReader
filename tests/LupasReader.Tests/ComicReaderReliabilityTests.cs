@@ -334,7 +334,7 @@ public sealed class ComicReaderReliabilityTests : IDisposable
         var log = new LogService(settings, settingsRepo);
 
         var settingsVm = new SettingsViewModel(
-            settingsRepo, libRepo, db, thumbRepo, explorerRepo, log, loc, settings);
+            settingsRepo, db, thumbRepo, explorerRepo, log, loc, settings);
 
         Assert.Equal(ViewMode.Single, settings.ViewMode);
         Assert.Equal(0, settingsVm.DefaultViewModeIndex);

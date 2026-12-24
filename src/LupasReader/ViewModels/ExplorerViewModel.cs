@@ -124,6 +124,7 @@ public sealed partial class ExplorerFileItemViewModel : ObservableObject
         : Stretch.UniformToFill;
 
     internal bool CoverQueuedOrLoaded;
+    internal bool CoverLoadedOrAttempted;
     internal int PriorityScore;
 
     public ExplorerFileItemViewModel(
@@ -249,7 +250,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private string? _selectedDrive;
     [ObservableProperty] private int _filterIndex;
     [ObservableProperty] private int _sortIndex;
-    [ObservableProperty] private string _searchQuery = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSearchQuery))]
+    private string _searchQuery = "";
+    public bool HasSearchQuery => !string.IsNullOrWhiteSpace(SearchQuery);
     public static readonly double[] DetailScaleSteps = [0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0];
 
     [ObservableProperty] private int _cardScaleIndex;
@@ -336,6 +340,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     public event Action<IReadOnlyList<string>>? SendToBatchExportRequested;
     public event Action<IReadOnlyList<string>>? SendFoldersToBatchExportRequested;
     public event Action? LibraryChanged;
+    public event Action? BookmarksChanged;
     public event Action<string>? AlertRequested;
     public event Action<string>? CopyTextRequested;
     public event Action? SettingsRequested;
@@ -392,6 +397,9 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         string initial = ResolveInitialDirectory();
         NavigateTo(initial, recordHistory: false);
     }
+
+    public ExplorerViewModel CreateNewInstance()
+        => new(_explorerRepo, _libraryRepo, _settingsRepo, _coverService, _imageSvc, _settings, _loc, _log);
 
     public void InvalidateLibraryCache()
     {
@@ -570,8 +578,15 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(SortSizeIndicator));
     }
 
+    private bool _suppressSearchFilter;
+
     partial void OnSearchQueryChanged(string value)
     {
+        if (_suppressSearchFilter)
+        {
+            _searchDebounce?.Stop();
+            return;
+        }
         if (string.IsNullOrEmpty(value) || SearchDebounceMs <= 0)
         {
             _searchDebounce?.Stop();
@@ -603,6 +618,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     {
         ApplyFileFilterAndSort(rebuildDisplay: false);
         ApplyFolderFilter();
+        StartBackgroundCoverLoading();
     }
 
     partial void OnCardScaleIndexChanged(int value)
@@ -701,7 +717,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             Folders[i].IsSelected = ReferenceEquals(Folders[i], folder);
         foreach (var f in Files)
             f.IsSelected = false;
-        FocusedFolderIndex = Folders.IndexOf(folder);
+        FocusedFolderIndex = FilteredFolders.IndexOf(folder);
         FocusedDisplayIndex = DisplayItems.IndexOf(folder);
         UpdateSelectionCount();
     }
@@ -718,9 +734,23 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     public void OpenSelectedFolder()
     {
-        var folder = (FocusedFolderIndex >= 0 && FocusedFolderIndex < FilteredFolders.Count)
-            ? FilteredFolders[FocusedFolderIndex]
-            : FilteredFolders.FirstOrDefault(f => f.IsSelected);
+        ExplorerFolderItemViewModel? folder = null;
+        if (FocusedDisplayIndex >= 0 &&
+            FocusedDisplayIndex < DisplayItems.Count &&
+            DisplayItems[FocusedDisplayIndex] is ExplorerFolderItemViewModel displayFolder)
+        {
+            folder = displayFolder;
+        }
+        else if (FocusedFolderIndex >= 0 && FocusedFolderIndex < FilteredFolders.Count)
+        {
+            folder = FilteredFolders[FocusedFolderIndex];
+        }
+        else
+        {
+            folder = FilteredFolders.FirstOrDefault(f => f.IsSelected)
+                ?? Folders.FirstOrDefault(f => f.IsSelected);
+        }
+
         if (folder is not null)
             NavigateTo(folder.FullPath);
     }
@@ -813,11 +843,26 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         CancelCoverLoading();
         CancelFolderPreviewsLoading();
 
-        if (recordHistory && !string.IsNullOrEmpty(CurrentPath) &&
-            !string.Equals(CurrentPath, fullPath, StringComparison.OrdinalIgnoreCase))
+        bool changingDir = !string.IsNullOrEmpty(CurrentPath) &&
+                           !string.Equals(CurrentPath, fullPath, StringComparison.OrdinalIgnoreCase);
+        if (recordHistory && changingDir)
         {
             _backStack.Push(CurrentPath);
             _forwardStack.Clear();
+        }
+
+        if (changingDir && _settings.ExplorerClearFilterOnNavigate && !string.IsNullOrEmpty(SearchQuery))
+        {
+            _suppressSearchFilter = true;
+            try
+            {
+                _searchDebounce?.Stop();
+                SearchQuery = "";
+            }
+            finally
+            {
+                _suppressSearchFilter = false;
+            }
         }
 
         CurrentPath = fullPath;
@@ -864,9 +909,23 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     private void LoadDirectoryContents(string fullPath)
     {
         var oldFolders = Folders.ToList();
+        var oldFolderBitmaps = new List<Bitmap>();
+        foreach (var f in oldFolders)
+        {
+            if (f.PreviewCovers.Count == 0) continue;
+            oldFolderBitmaps.AddRange(f.PreviewCovers);
+            f.PreviewCovers.Clear();
+        }
+
+        // Desconectar todas las referencias de la UI antes de programar el dispose.
         Folders.Clear();
-        DisposeBitmapsDelayed(oldFolders.SelectMany(f => f.PreviewCovers));
+        FilteredFolders.Clear();
+        HasFilteredFolders = false;
+        DisplayItems = [];
+        HasDisplayItems = false;
+        FocusedDisplayIndex = -1;
         FocusedFolderIndex = -1;
+        DisposeBitmapsDelayed(oldFolderBitmaps);
 
         string? parentPath = GetParentPath(fullPath);
         if (!string.IsNullOrEmpty(parentPath))
@@ -965,7 +1024,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         var oldItems = _allFilesInDir.ToList();
         _allFilesInDir.Clear();
         Files.Clear();
-        DisposeBitmapsDelayed(oldItems.Select(i => i.CoverImage));
+        // Quitar los ítems de archivo antiguos de DisplayItems antes de liberar sus portadas.
+        RebuildDisplayItems();
+        foreach (var oldItem in oldItems)
+            oldItem.CoverImage = null;
         _anchorIndex = -1;
         FocusedFileIndex = -1;
         SelectedFilesCount = 0;
@@ -1065,13 +1127,16 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     private void StartBackgroundCoverLoading()
     {
         CancelCoverLoading();
-        var items = Files.ToList();
+        var items = Files.Where(f => !f.CoverLoadedOrAttempted).ToList();
         if (items.Count == 0)
         {
             IsLoadingCovers = false;
             CoverProgressText = "";
             return;
         }
+
+        foreach (var item in items)
+            item.CoverQueuedOrLoaded = false;
 
         var cts = new CancellationTokenSource();
         _coverCts = cts;
@@ -1100,12 +1165,15 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                 {
                     var bmp = DecodeUiBitmap(cached);
                     item.CoverQueuedOrLoaded = true;
+                    item.CoverLoadedOrAttempted = true;
                     int currentDone = Interlocked.Increment(ref done);
                     Dispatcher.UIThread.Post(() =>
                     {
                         if (ct.IsCancellationRequested)
                         {
                             bmp?.Dispose();
+                            item.CoverLoadedOrAttempted = false;
+                            item.CoverQueuedOrLoaded = false;
                             return;
                         }
                         if (bmp is not null) item.CoverImage = bmp;
@@ -1163,10 +1231,15 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested) next.IsLoadingCover = true; });
 
                     Bitmap? bmp = null;
+                    bool cancelled = false;
                     try
                     {
                         byte[]? jpg = await _coverService.ExtractCoverJpegAsync(next.FilePath, ct).ConfigureAwait(false);
-                        if (jpg is { Length: > 0 } && !ct.IsCancellationRequested)
+                        if (ct.IsCancellationRequested)
+                        {
+                            cancelled = true;
+                        }
+                        else if (jpg is { Length: > 0 })
                         {
                             _explorerRepo.UpsertCover(next.FilePath, next.FolderPath, next.FileSize, next.ModifiedTicks, jpg);
                             bmp = DecodeUiBitmap(jpg);
@@ -1174,13 +1247,24 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     }
                     catch (OperationCanceledException)
                     {
-                        break;
+                        cancelled = true;
                     }
                     catch (Exception ex)
                     {
                         _log?.Warn("ExplorerCover", $"No se pudo procesar la portada de '{next.FilePath}'", ex);
                     }
 
+                    if (cancelled || ct.IsCancellationRequested)
+                    {
+                        bmp?.Dispose();
+                        next.CoverQueuedOrLoaded = false;
+                        next.CoverLoadedOrAttempted = false;
+                        var cancelledTarget = next;
+                        Dispatcher.UIThread.Post(() => cancelledTarget.IsLoadingCover = false);
+                        break;
+                    }
+
+                    next.CoverLoadedOrAttempted = true;
                     int currentDone = Interlocked.Increment(ref done);
                     var target = next;
                     var finalBmp = bmp;
@@ -1189,6 +1273,9 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                         if (ct.IsCancellationRequested)
                         {
                             finalBmp?.Dispose();
+                            target.IsLoadingCover = false;
+                            target.CoverLoadedOrAttempted = false;
+                            target.CoverQueuedOrLoaded = false;
                             return;
                         }
                         target.IsLoadingCover = false;
@@ -1784,6 +1871,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         _editingBookmarkId = null;
         _bookmarkTargetPath = null;
         RefreshBookmarks();
+        BookmarksChanged?.Invoke();
     }
 
     [RelayCommand]
@@ -1800,6 +1888,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         if (item is null) return;
         _explorerRepo.DeleteBookmark(item.Id);
         RefreshBookmarks();
+        BookmarksChanged?.Invoke();
     }
 
     public void OpenBookmark(ExplorerBookmarkItemViewModel item)
@@ -1826,6 +1915,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         _explorerRepo.DeleteBookmark(bm.Id);
         _explorerRepo.DeleteCoversInFolder(bm.FolderPath);
         RefreshBookmarks();
+        BookmarksChanged?.Invoke();
     }
 
     [RelayCommand]
@@ -2533,6 +2623,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         {
             _log?.Warn("ExplorerCover", $"No se pudo cargar la portada incremental de '{item.FilePath}'", ex);
         }
+        finally
+        {
+            item.CoverLoadedOrAttempted = true;
+        }
     }
 
     private void UpdateNavCanExecute()
@@ -2614,7 +2708,27 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         }
         CancelCoverLoading();
         CancelFolderPreviewsLoading();
-        DisposeBitmapsDelayed(_allFilesInDir.Select(i => i.CoverImage));
-        DisposeBitmapsDelayed(Folders.SelectMany(f => f.PreviewCovers));
+
+        var oldFiles = _allFilesInDir.ToList();
+        var oldFolders = Folders.ToList();
+        var oldFolderBitmaps = new List<Bitmap>();
+        foreach (var f in oldFolders)
+        {
+            if (f.PreviewCovers.Count == 0) continue;
+            oldFolderBitmaps.AddRange(f.PreviewCovers);
+            f.PreviewCovers.Clear();
+        }
+
+        _allFilesInDir.Clear();
+        Files.Clear();
+        Folders.Clear();
+        FilteredFolders.Clear();
+        HasFilteredFolders = false;
+        DisplayItems = [];
+        HasDisplayItems = false;
+
+        foreach (var item in oldFiles)
+            item.CoverImage = null;
+        DisposeBitmapsDelayed(oldFolderBitmaps);
     }
 }

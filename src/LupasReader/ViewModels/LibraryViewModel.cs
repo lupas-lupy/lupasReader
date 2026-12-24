@@ -15,12 +15,14 @@ namespace LupasReader.ViewModels;
 public sealed partial class LibraryTagChoiceViewModel : ViewModelBase
 {
     public string Name { get; }
-    [ObservableProperty] private bool _isChecked;
+    public bool IsThreeState { get; }
+    [ObservableProperty] private bool? _isChecked;
 
-    public LibraryTagChoiceViewModel(string name, bool isChecked)
+    public LibraryTagChoiceViewModel(string name, bool? isChecked, bool isThreeState = false)
     {
         Name = name;
         _isChecked = isChecked;
+        IsThreeState = isThreeState;
     }
 }
 
@@ -137,21 +139,67 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
     public string CountLabel { get; }
     public bool HasCustomCover { get; }
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasCustomCoverImage))]
-    [NotifyPropertyChangedFor(nameof(ShowCollage))]
-    [NotifyPropertyChangedFor(nameof(ShowFallbackIcon))]
-    private Bitmap? _customCoverImage;
+    private readonly byte[]? _customCoverBytes;
+    private readonly Func<IReadOnlyList<byte[]>>? _autoPreviewFetcher;
+    private bool _coverLoadStarted;
 
-    public ObservableCollection<Bitmap> PreviewCovers { get; } = [];
+    private Bitmap? _customCoverImage;
+    public Bitmap? CustomCoverImage
+    {
+        get
+        {
+            EnsureCoversRequested();
+            return _customCoverImage;
+        }
+        internal set
+        {
+            if (ReferenceEquals(_customCoverImage, value)) return;
+            _customCoverImage = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasCustomCoverImage));
+            OnPropertyChanged(nameof(ShowCollage));
+            OnPropertyChanged(nameof(ShowFallbackIcon));
+        }
+    }
+
+    private readonly ObservableCollection<Bitmap> _previewCovers = [];
+    public ObservableCollection<Bitmap> PreviewCovers
+    {
+        get
+        {
+            EnsureCoversRequested();
+            return _previewCovers;
+        }
+    }
 
     [ObservableProperty] private bool _isSelected;
     [ObservableProperty] private bool _isDragging;
     [ObservableProperty] private bool _isDropTarget;
-    public bool HasCustomCoverImage => CustomCoverImage is not null;
-    public bool HasPreviewCovers => PreviewCovers.Count > 0;
-    public bool ShowCollage => !HasCustomCoverImage && HasPreviewCovers;
-    public bool ShowFallbackIcon => !HasCustomCoverImage && !HasPreviewCovers;
+    public bool HasCustomCoverImage
+    {
+        get
+        {
+            EnsureCoversRequested();
+            return _customCoverImage is not null;
+        }
+    }
+    public bool HasPreviewCovers => _previewCovers.Count > 0;
+    public bool ShowCollage
+    {
+        get
+        {
+            EnsureCoversRequested();
+            return _customCoverImage is null && HasPreviewCovers;
+        }
+    }
+    public bool ShowFallbackIcon
+    {
+        get
+        {
+            EnsureCoversRequested();
+            return _customCoverImage is null && !HasPreviewCovers;
+        }
+    }
 
     private readonly Action<long> _openAction;
     private readonly Action<long> _renameAction;
@@ -165,7 +213,7 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
         LibraryCollection collection,
         int subCollectionCount,
         int totalItemCount,
-        IReadOnlyList<byte[]> autoPreviewCoverBytes,
+        Func<IReadOnlyList<byte[]>>? autoPreviewFetcher,
         LocalizationService loc,
         LogService log,
         Action<long> openAction,
@@ -195,6 +243,8 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
                 ? subLabel
                 : itemLabel;
 
+        _customCoverBytes = collection.CustomCoverBytes;
+        _autoPreviewFetcher = autoPreviewFetcher;
         HasCustomCover = collection.CustomCoverBytes is { Length: > 0 };
 
         _openAction = openAction;
@@ -204,28 +254,53 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
         _pickCoverItemAction = pickCoverItemAction;
         _resetCoverAction = resetCoverAction;
 
-        PreviewCovers.CollectionChanged += (_, _) =>
+        _previewCovers.CollectionChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(HasPreviewCovers));
             OnPropertyChanged(nameof(ShowCollage));
             OnPropertyChanged(nameof(ShowFallbackIcon));
         };
-
-        if (collection.CustomCoverBytes is { Length: > 0 } customBytes)
-        {
-            _ = DecodeCustomCoverAsync(customBytes);
-        }
-        else if (autoPreviewCoverBytes.Count > 0)
-        {
-            _ = DecodePreviewCoversAsync(autoPreviewCoverBytes.Take(4).ToList());
-        }
     }
 
-    private bool _detached;
+    private volatile bool _detached;
+
+    internal bool HasStartedCoverLoad => _coverLoadStarted;
+
+    private void EnsureCoversRequested()
+    {
+        if (_coverLoadStarted || _detached) return;
+        _coverLoadStarted = true;
+
+        if (_customCoverBytes is { Length: > 0 } customBytes)
+            _ = DecodeCustomCoverAsync(customBytes);
+        else if (_autoPreviewFetcher is not null)
+            _ = LoadAutoPreviewCoversAsync(_autoPreviewFetcher);
+    }
 
     /// <summary>Marca la tarjeta como retirada de la vista (rebuild). Los
     /// decodificados asíncronos en vuelo liberarán su bitmap ellos mismos.</summary>
     internal void MarkDetached() => _detached = true;
+
+    internal void DisposeCovers()
+    {
+        _detached = true;
+        if (_customCoverImage is { } custom)
+        {
+            _customCoverImage = null;
+            OnPropertyChanged(nameof(CustomCoverImage));
+            OnPropertyChanged(nameof(HasCustomCoverImage));
+            OnPropertyChanged(nameof(ShowCollage));
+            OnPropertyChanged(nameof(ShowFallbackIcon));
+            custom.Dispose();
+        }
+        if (_previewCovers.Count > 0)
+        {
+            var copy = _previewCovers.ToList();
+            _previewCovers.Clear();
+            foreach (var bmp in copy)
+                bmp.Dispose();
+        }
+    }
 
     private async Task DecodeCustomCoverAsync(byte[] bytes)
     {
@@ -233,9 +308,11 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
         {
             var bmp = await Task.Run(() =>
             {
+                if (_detached) return null;
                 using var ms = new MemoryStream(bytes);
                 return Bitmap.DecodeToWidth(ms, 600);
             });
+            if (bmp is null) return;
             Dispatcher.UIThread.Post(() =>
             {
                 if (_detached) { bmp.Dispose(); return; }
@@ -248,21 +325,36 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
         }
     }
 
-    private async Task DecodePreviewCoversAsync(List<byte[]> coverList)
+    private async Task LoadAutoPreviewCoversAsync(Func<IReadOnlyList<byte[]>> fetcher)
     {
-        foreach (var bytes in coverList)
+        IReadOnlyList<byte[]> coverList;
+        try
         {
+            coverList = await Task.Run(() => _detached ? [] : fetcher());
+        }
+        catch (Exception ex)
+        {
+            _log.Warn("LibraryCover", $"No se pudieron cargar las portadas de la colección '{Name}'", ex);
+            return;
+        }
+
+        foreach (var bytes in coverList.Take(4))
+        {
+            if (_detached) break;
+            if (bytes is not { Length: > 0 }) continue;
             try
             {
                 var bmp = await Task.Run(() =>
                 {
+                    if (_detached) return null;
                     using var ms = new MemoryStream(bytes);
                     return Bitmap.DecodeToWidth(ms, 260);
                 });
+                if (bmp is null) continue;
                 Dispatcher.UIThread.Post(() =>
                 {
                     if (_detached) { bmp.Dispose(); return; }
-                    PreviewCovers.Add(bmp);
+                    _previewCovers.Add(bmp);
                 });
             }
             catch (Exception ex)
@@ -417,11 +509,24 @@ public sealed partial class LibraryCardViewModel : ViewModelBase
         _log = log;
     }
 
-    private bool _detached;
+    private volatile bool _detached;
 
     /// <summary>Marca la tarjeta como retirada de la vista (rebuild). Los
     /// decodificados asíncronos en vuelo liberarán su bitmap ellos mismos.</summary>
     internal void MarkDetached() => _detached = true;
+
+    internal void DisposeCovers()
+    {
+        _detached = true;
+        if (_coverImage is { } bmp)
+        {
+            _coverImage = null;
+            OnPropertyChanged(nameof(CoverImage));
+            OnPropertyChanged(nameof(HasCover));
+            OnPropertyChanged(nameof(CoverStretch));
+            bmp.Dispose();
+        }
+    }
 
     private async Task LoadCoverAsync(Func<byte[]?> coverFetcher)
     {
@@ -476,6 +581,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     private Dictionary<long, List<LibraryCollection>> _childCollectionsByParent = [];
     private List<LibraryCollection> _rootCollections = [];
     private Dictionary<long, HashSet<long>> _descendantCollectionIds = [];
+    private Dictionary<long, int> _directItemCounts = [];
     private Dictionary<long, int> _subtreeItemCounts = [];
     private Dictionary<long, List<string>> _coveredEntryPathsByCollection = [];
     private int _anchorIndex = -1;
@@ -489,7 +595,10 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     private long? _pickingCoverCollectionId;
     private bool _suppressFilterRebuild;
 
-    [ObservableProperty] private string _searchQuery = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSearchQuery))]
+    private string _searchQuery = "";
+    public bool HasSearchQuery => !string.IsNullOrWhiteSpace(SearchQuery);
     [ObservableProperty] private int _sortIndex = 0; // 0: Recent, 1: Name, 2: Progress
     [ObservableProperty] private int _readingStateFilterIndex = 0; // 0: All, 1: Unread, 2: Reading, 3: Read
     [ObservableProperty] private bool _favoritesOnly;
@@ -597,6 +706,15 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     public void Dispose()
     {
         _loc.PropertyChanged -= _onLocChanged;
+        var items = DisplayItems.ToList();
+        Cards.Clear();
+        DisplayItems.Clear();
+        DisplayRows.Clear();
+        foreach (var vm in items)
+        {
+            if (vm is LibraryCardViewModel card) card.DisposeCovers();
+            else if (vm is LibraryCollectionCardViewModel col) col.DisposeCovers();
+        }
         ClearCoverPickerItems();
     }
 
@@ -747,6 +865,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
             descendants[col.Id] = set;
         }
 
+        var directCounts = new Dictionary<long, int>(byId.Count);
         var itemCounts = new Dictionary<long, int>(byId.Count);
         var coveredByCollection = new Dictionary<long, List<string>>();
         var visitedAncestors = new HashSet<long>();
@@ -754,6 +873,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         foreach (var entry in _allEntries)
         {
             if (entry.CollectionId is not { } directColId) continue;
+            directCounts[directColId] = directCounts.GetValueOrDefault(directColId) + 1;
 
             if (_coveredPaths.Contains(entry.FilePath))
             {
@@ -779,6 +899,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         _childCollectionsByParent = byParent;
         _rootCollections = roots;
         _descendantCollectionIds = descendants;
+        _directItemCounts = directCounts;
         _subtreeItemCounts = itemCounts;
         _coveredEntryPathsByCollection = coveredByCollection;
     }
@@ -827,6 +948,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
 
         Cards.Clear();
         DisplayItems.Clear();
+        DisplayRows.Clear();
 
         if (oldCards.Count > 0)
         {
@@ -850,6 +972,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         }
 
         _anchorIndex = -1;
+        _focusedIndex = -1;
         SelectedCount = 0;
 
         IsEmpty = _allEntries.Count == 0 && _allCollections.Count == 0;
@@ -904,15 +1027,15 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
             {
                 int subCount = GetDirectChildCollections(col.Id).Count;
                 int totalItems = _subtreeItemCounts.GetValueOrDefault(col.Id);
-                IReadOnlyList<byte[]> previewCovers = col.CustomCoverBytes is { Length: > 0 }
-                    ? []
-                    : ResolveAutoPreviewCovers(col.Id);
+                Func<IReadOnlyList<byte[]>>? previewFetcher = col.CustomCoverBytes is { Length: > 0 }
+                    ? null
+                    : CreateAutoPreviewCoverFetcher(col.Id);
 
                 DisplayItems.Add(new LibraryCollectionCardViewModel(
                     col,
                     subCount,
                     totalItems,
-                    previewCovers,
+                    previewFetcher,
                     _loc,
                     _log,
                     EnterCollection,
@@ -1044,53 +1167,51 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// Opción 1 para collage 2×2: prioriza 1 portada representativa por cada subcolección hija
-    /// (personalizada o primera portada disponible en su subárbol) y completa con obras directas o descendientes.
+    /// Prepara en memoria un fetcher perezoso para el collage 2×2 (sin lecturas
+    /// SQLite en el hilo UI). Cuando la tarjeta se materializa, el fetcher
+    /// resuelve los BLOBs desde un hilo en segundo plano.
     /// </summary>
-    private List<byte[]> ResolveAutoPreviewCovers(long collectionId)
+    private Func<IReadOnlyList<byte[]>>? CreateAutoPreviewCoverFetcher(long collectionId)
     {
-        var covers = new List<byte[]>(4);
+        var plan = new List<(byte[]? InlineBytes, string? FilePath)>(4);
         var seenPaths = new HashSet<string>(_coveredPaths.Comparer);
 
-        void AddCover(byte[]? bytes)
+        void AddInline(byte[]? bytes)
         {
-            if (covers.Count >= 4 || bytes is not { Length: > 0 }) return;
-            covers.Add(bytes);
+            if (plan.Count >= 4 || bytes is not { Length: > 0 }) return;
+            plan.Add((bytes, null));
         }
 
-        // Las portadas ya no vienen en _allEntries: se cargan puntualmente
-        // por ruta (dedupe por ruta, no por referencia de array).
-        void AddCoverForPath(string path)
+        void AddPath(string? path)
         {
-            if (covers.Count >= 4 || !seenPaths.Add(path)) return;
-            AddCover(_libraryRepo.GetCoverBytes(path));
+            if (plan.Count >= 4 || string.IsNullOrEmpty(path) || !seenPaths.Add(path)) return;
+            plan.Add((null, path));
         }
 
         var directChildren = GetDirectChildCollections(collectionId);
 
         foreach (var child in directChildren)
         {
-            if (covers.Count >= 4) break;
+            if (plan.Count >= 4) break;
             if (child.CustomCoverBytes is { Length: > 0 })
             {
-                AddCover(child.CustomCoverBytes);
+                AddInline(child.CustomCoverBytes);
                 continue;
             }
 
-            var firstCoverPath = FindFirstCoveredPathInSubtree(child.Id);
-            if (firstCoverPath is not null) AddCoverForPath(firstCoverPath);
+            AddPath(FindFirstCoveredPathInSubtree(child.Id));
         }
 
-        if (covers.Count < 4 && _coveredEntryPathsByCollection.TryGetValue(collectionId, out var directPaths))
+        if (plan.Count < 4 && _coveredEntryPathsByCollection.TryGetValue(collectionId, out var directPaths))
         {
             foreach (var path in directPaths)
             {
-                AddCoverForPath(path);
-                if (covers.Count >= 4) break;
+                AddPath(path);
+                if (plan.Count >= 4) break;
             }
         }
 
-        if (covers.Count < 4)
+        if (plan.Count < 4)
         {
             foreach (var descId in GetDescendantCollectionIds(collectionId))
             {
@@ -1098,14 +1219,35 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
                 if (!_coveredEntryPathsByCollection.TryGetValue(descId, out var descPaths)) continue;
                 foreach (var path in descPaths)
                 {
-                    AddCoverForPath(path);
-                    if (covers.Count >= 4) break;
+                    AddPath(path);
+                    if (plan.Count >= 4) break;
                 }
-                if (covers.Count >= 4) break;
+                if (plan.Count >= 4) break;
             }
         }
 
-        return covers;
+        if (plan.Count == 0)
+            return null;
+
+        var repo = _libraryRepo;
+        return () =>
+        {
+            var covers = new List<byte[]>(plan.Count);
+            foreach (var (inlineBytes, filePath) in plan)
+            {
+                if (inlineBytes is { Length: > 0 })
+                {
+                    covers.Add(inlineBytes);
+                }
+                else if (filePath is not null)
+                {
+                    var bytes = repo.GetCoverBytes(filePath);
+                    if (bytes is { Length: > 0 })
+                        covers.Add(bytes);
+                }
+            }
+            return covers;
+        };
     }
 
     public static List<HierarchicalCollectionOption> BuildHierarchicalCollections(
@@ -1181,6 +1323,8 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     // SELECCIÓN Y TECLADO
     // ═══════════════════════════════════════════════════════════════
 
+    private int _focusedIndex = -1;
+
     public void HandleItemClick(ViewModelBase item, bool ctrl, bool shift)
     {
         int idx = DisplayItems.IndexOf(item);
@@ -1193,17 +1337,20 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
             int end = Math.Max(_anchorIndex, idx);
             for (int i = start; i <= end; i++)
                 SetItemSelected(DisplayItems[i], true);
+            _focusedIndex = idx;
         }
         else if (ctrl)
         {
             SetItemSelected(item, !IsItemSelected(item));
             _anchorIndex = idx;
+            _focusedIndex = idx;
         }
         else
         {
             ClearSelectionInternal();
             SetItemSelected(item, true);
             _anchorIndex = idx;
+            _focusedIndex = idx;
         }
         UpdateSelectedCount();
     }
@@ -1218,6 +1365,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     {
         ClearSelectionInternal();
         _anchorIndex = -1;
+        _focusedIndex = -1;
         UpdateSelectedCount();
     }
 
@@ -1225,19 +1373,23 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     {
         for (int i = 0; i < DisplayItems.Count; i++)
             SetItemSelected(DisplayItems[i], true);
-        if (DisplayItems.Count > 0 && _anchorIndex < 0)
-            _anchorIndex = 0;
+        if (DisplayItems.Count > 0)
+        {
+            if (_anchorIndex < 0) _anchorIndex = 0;
+            _focusedIndex = DisplayItems.Count - 1;
+        }
         UpdateSelectedCount();
     }
 
     public int SelectByDelta(int delta, bool extendSelection)
     {
         if (DisplayItems.Count == 0) return -1;
-        int current = _anchorIndex;
-        if (current < 0 || current >= DisplayItems.Count)
+        int baseIdx = (_focusedIndex >= 0 && _focusedIndex < DisplayItems.Count) ? _focusedIndex : _anchorIndex;
+        int current;
+        if (baseIdx < 0 || baseIdx >= DisplayItems.Count)
             current = delta >= 0 ? 0 : DisplayItems.Count - 1;
         else
-            current = Math.Clamp(current + delta, 0, DisplayItems.Count - 1);
+            current = Math.Clamp(baseIdx + delta, 0, DisplayItems.Count - 1);
 
         if (extendSelection && _anchorIndex >= 0 && _anchorIndex < DisplayItems.Count)
         {
@@ -1246,7 +1398,8 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
             int end = Math.Max(_anchorIndex, current);
             for (int i = start; i <= end; i++)
                 SetItemSelected(DisplayItems[i], true);
-            // Mantener _anchorIndex fijo mientras se extiende, pero devolver current para scroll
+            // Mantener _anchorIndex fijo mientras se extiende y avanzar _focusedIndex
+            _focusedIndex = current;
             UpdateSelectedCount();
             return current;
         }
@@ -1254,6 +1407,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         ClearSelectionInternal();
         SetItemSelected(DisplayItems[current], true);
         _anchorIndex = current;
+        _focusedIndex = current;
         UpdateSelectedCount();
         return current;
     }
@@ -1269,6 +1423,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
             int end = Math.Max(_anchorIndex, target);
             for (int i = start; i <= end; i++)
                 SetItemSelected(DisplayItems[i], true);
+            _focusedIndex = target;
             UpdateSelectedCount();
             return target;
         }
@@ -1276,6 +1431,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         ClearSelectionInternal();
         SetItemSelected(DisplayItems[target], true);
         _anchorIndex = target;
+        _focusedIndex = target;
         UpdateSelectedCount();
         return target;
     }
@@ -1616,17 +1772,20 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     /// Ruta de ubicación de una colección, p. ej. "Biblioteca / Manga / Shonen"
     /// (sin incluir el nombre de la propia colección).
     /// </summary>
-    private string GetCollectionLocationPath(LibraryCollection col)
+    internal string GetCollectionLocationPath(LibraryCollection col)
     {
-        var byId = _allCollections.ToDictionary(c => c.Id);
-        var parts = new List<string> { _loc["library.rootPathLabel"] };
+        var ancestors = new List<string>();
         long? cursor = col.ParentCollectionId;
         var visited = new HashSet<long>();
-        while (cursor.HasValue && visited.Add(cursor.Value) && byId.TryGetValue(cursor.Value, out var parent))
+        while (cursor.HasValue && visited.Add(cursor.Value) && _collectionsById.TryGetValue(cursor.Value, out var parent))
         {
-            parts.Add(parent.Name);
+            ancestors.Add(parent.Name);
             cursor = parent.ParentCollectionId;
         }
+        ancestors.Reverse();
+
+        var parts = new List<string>(ancestors.Count + 1) { _loc["library.rootPathLabel"] };
+        parts.AddRange(ancestors);
         return string.Join(" / ", parts);
     }
 
@@ -1711,7 +1870,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         if (ids.Count == 0) return;
 
         // Sin elementos directos dentro de ninguna: eliminar directamente sin preguntar.
-        if (!ids.Any(id => _libraryRepo.GetCollectionItemCount(id) > 0))
+        if (!ids.Any(id => _directItemCounts.GetValueOrDefault(id) > 0))
         {
             DeleteCollectionsNow(ids);
             return;
@@ -1782,16 +1941,27 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     private void DeleteCollectionsNow(List<long> ids)
     {
         var deletingSet = ids.ToHashSet();
-        if (CurrentCollectionId.HasValue && deletingSet.Contains(CurrentCollectionId.Value))
-            CurrentCollectionId = ResolveEffectiveParentAfterDeletion(CurrentCollectionId.Value, deletingSet);
+        try
+        {
+            if (CurrentCollectionId.HasValue && deletingSet.Contains(CurrentCollectionId.Value))
+                CurrentCollectionId = ResolveEffectiveParentAfterDeletion(CurrentCollectionId.Value, deletingSet);
 
-        foreach (var id in ids.OrderByDescending(GetCollectionDepth))
-            _libraryRepo.DeleteCollection(id);
+            foreach (var id in ids.OrderByDescending(GetCollectionDepth))
+                _libraryRepo.DeleteCollection(id);
 
-        ToastRequested?.Invoke(ids.Count == 1
-            ? _loc["toast.collectionDeleted"]
-            : _loc.Translate("toast.collectionsDeleted", ("count", ids.Count)));
-        Refresh();
+            ToastRequested?.Invoke(ids.Count == 1
+                ? _loc["toast.collectionDeleted"]
+                : _loc.Translate("toast.collectionsDeleted", ("count", ids.Count)));
+        }
+        catch (Exception ex)
+        {
+            _log?.Error("Library", "Error al eliminar colecciones", ex);
+            ToastRequested?.Invoke(_loc["toast.collectionDeleteFailed"]);
+        }
+        finally
+        {
+            Refresh();
+        }
     }
 
     // ── Eliminar colección con todos sus elementos ──
@@ -1829,7 +1999,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         }
 
         int subCols = unionSubtreeIds.Count(id => !selectedSet.Contains(id));
-        int totalItems = unionSubtreeIds.Sum(id => _libraryRepo.GetCollectionItemCount(id));
+        int totalItems = unionSubtreeIds.Sum(id => _directItemCounts.GetValueOrDefault(id));
 
         if (subCols == 0 && totalItems == 0)
         {
@@ -1898,17 +2068,28 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
 
     private void DeleteCollectionsWithContentsNow(List<long> rootIds, int selectedCount)
     {
-        // Si estamos dentro de algún subárbol eliminado, volver a la raíz.
-        if (rootIds.Any(IsInsideSubtree))
-            CurrentCollectionId = null;
+        try
+        {
+            // Si estamos dentro de algún subárbol eliminado, volver a la raíz.
+            if (rootIds.Any(IsInsideSubtree))
+                CurrentCollectionId = null;
 
-        foreach (var rootId in rootIds)
-            _libraryRepo.DeleteCollectionWithContents(rootId);
+            foreach (var rootId in rootIds)
+                _libraryRepo.DeleteCollectionWithContents(rootId);
 
-        ToastRequested?.Invoke(selectedCount == 1
-            ? _loc["toast.collectionDeleted"]
-            : _loc.Translate("toast.collectionsDeleted", ("count", selectedCount)));
-        Refresh();
+            ToastRequested?.Invoke(selectedCount == 1
+                ? _loc["toast.collectionDeleted"]
+                : _loc.Translate("toast.collectionsDeleted", ("count", selectedCount)));
+        }
+        catch (Exception ex)
+        {
+            _log?.Error("Library", "Error al eliminar colecciones con contenido", ex);
+            ToastRequested?.Invoke(_loc["toast.collectionDeleteFailed"]);
+        }
+        finally
+        {
+            Refresh();
+        }
     }
 
     private bool IsInsideSubtree(long rootId)
@@ -2031,12 +2212,15 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
             .Where(e => _editingTagPaths.Any(p => string.Equals(p, e.FilePath, StringComparison.OrdinalIgnoreCase)))
             .ToList();
 
+        bool isMulti = _editingTagPaths.Count > 1;
         var allTags = _libraryRepo.GetAllTags();
         foreach (var tag in allTags)
         {
-            bool allHave = selectedEntries.Count > 0 &&
-                selectedEntries.All(e => e.Tags.Any(t => string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)));
-            TagChoices.Add(new LibraryTagChoiceViewModel(tag, allHave));
+            int count = selectedEntries.Count(e => e.Tags.Any(t => string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)));
+            bool? state = count == 0
+                ? false
+                : (count == selectedEntries.Count ? true : (isMulti ? null : false));
+            TagChoices.Add(new LibraryTagChoiceViewModel(tag, state, isThreeState: isMulti && state is null));
         }
 
         IsTagsDialogOpen = true;
@@ -2065,17 +2249,18 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
 
         if (_editingTagPaths.Count == 1)
         {
-            var chosen = TagChoices.Where(t => t.IsChecked).Select(t => t.Name).ToList();
+            var chosen = TagChoices.Where(t => t.IsChecked == true).Select(t => t.Name).ToList();
             _libraryRepo.SetItemTags(_editingTagPaths[0], chosen);
         }
         else if (_editingTagPaths.Count > 1)
         {
             foreach (var choice in TagChoices)
             {
-                if (choice.IsChecked)
+                if (choice.IsChecked == true)
                     _libraryRepo.AddTagToItems(_editingTagPaths, choice.Name);
-                else
+                else if (choice.IsChecked == false)
                     _libraryRepo.RemoveTagFromItems(_editingTagPaths, choice.Name);
+                // null (indeterminate): leave each item's existing state untouched.
             }
         }
 

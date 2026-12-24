@@ -65,6 +65,9 @@ public sealed class ColorSwatchButton : UserControl
             UpdateVisual(e.NewColor);
             _syncing = false;
         };
+        _syncing = true;
+        _colorView.Color = SelectedColor;
+        _syncing = false;
 
         var flyout = new Flyout
         {

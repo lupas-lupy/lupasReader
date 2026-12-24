@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml;
 using System.Xml.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using LupasReader.Models;
@@ -37,7 +38,7 @@ public sealed partial class EpubBook : IDisposable
     private readonly IReadOnlyList<IReadOnlyList<EpubContentBlock>>? _prebuiltChapterBlocks;
     private readonly Func<string, byte[]?>? _resourceResolver;
     private readonly Dictionary<string, string> _cssTextCache = new(StringComparer.OrdinalIgnoreCase);
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public string FilePath { get; }
     public string Title { get; }
@@ -87,7 +88,8 @@ public sealed partial class EpubBook : IDisposable
         IReadOnlyList<EpubChapterInfo> chapters,
         IReadOnlyList<EpubTocItem> toc,
         IReadOnlyList<IReadOnlyList<EpubContentBlock>> chapterBlocks,
-        Func<string, byte[]?>? resourceResolver = null)
+        Func<string, byte[]?>? resourceResolver = null,
+        string? language = null)
     {
         return new EpubBook(
             archive: null,
@@ -101,7 +103,8 @@ public sealed partial class EpubBook : IDisposable
             isComicLike: false,
             comicImageEntries: [],
             prebuiltChapterBlocks: chapterBlocks,
-            resourceResolver: resourceResolver);
+            resourceResolver: resourceResolver,
+            language: language);
     }
 
     public static EpubBook OpenDocument(string filePath)
@@ -159,7 +162,7 @@ public sealed partial class EpubBook : IDisposable
                     var props = (string?)item.Attribute("properties") ?? "";
                     if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(href)) continue;
 
-                    var fullHref = ResolveRelativePath(opfPath, Uri.UnescapeDataString(href));
+                    var fullHref = ResolveRelativePath(opfPath, href);
                     manifest[id] = (fullHref, mediaType, props);
 
                     if (props.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("nav", StringComparer.OrdinalIgnoreCase))
@@ -409,10 +412,88 @@ public sealed partial class EpubBook : IDisposable
         if (string.IsNullOrWhiteSpace(fragment))
             return (targetChapter, null, null, false);
 
+        if (_prebuiltChapterBlocks is not null)
+        {
+            int foundCh = -1;
+            int foundBlock = -1;
+
+            if (targetChapter >= 0 && targetChapter < _prebuiltChapterBlocks.Count)
+            {
+                foundBlock = FindBlockIndexByAnchor(_prebuiltChapterBlocks[targetChapter], fragment);
+                if (foundBlock >= 0) foundCh = targetChapter;
+            }
+            if (foundCh < 0 && string.IsNullOrWhiteSpace(filePart))
+            {
+                for (int ch = 0; ch < _prebuiltChapterBlocks.Count; ch++)
+                {
+                    if (ch == targetChapter) continue;
+                    int bi = FindBlockIndexByAnchor(_prebuiltChapterBlocks[ch], fragment);
+                    if (bi >= 0)
+                    {
+                        foundCh = ch;
+                        foundBlock = bi;
+                        break;
+                    }
+                }
+            }
+
+            if (foundCh < 0)
+                return (targetChapter, fragment, null, false);
+
+            var blockText = ExtractPrebuiltFootnoteText(_prebuiltChapterBlocks[foundCh], foundBlock, fragment);
+            bool isNote = foundCh != currentChapterIndex && !string.IsNullOrWhiteSpace(blockText);
+            return (foundCh, fragment, blockText, isNote);
+        }
+
         string html = ReadChapterHtml(targetChapter);
         var (text, isExplicit) = EpubHtmlParser.ExtractFootnoteText(html, fragment);
         bool isFootnoteTarget = isExplicit || (!string.IsNullOrWhiteSpace(text) && text.Length <= 2500);
         return (targetChapter, fragment, text, isFootnoteTarget);
+    }
+
+    private static int FindBlockIndexByAnchor(IReadOnlyList<EpubContentBlock> blocks, string fragment)
+    {
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            if (blocks[i].AnchorIds is { Count: > 0 } anchors &&
+                anchors.Contains(fragment, StringComparer.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static string? ExtractPrebuiltFootnoteText(IReadOnlyList<EpubContentBlock> blocks, int startIdx, string fragment)
+    {
+        if (startIdx < 0 || startIdx >= blocks.Count) return null;
+        var sb = new StringBuilder();
+        for (int i = startIdx; i < blocks.Count && sb.Length < 2500; i++)
+        {
+            var blk = blocks[i];
+            if (i > startIdx)
+            {
+                if (blk.Kind is EpubBlockKind.Heading1 or EpubBlockKind.Heading2 or EpubBlockKind.Divider)
+                    break;
+                if (blk.AnchorIds is { Count: > 0 } nextAnchors &&
+                    !nextAnchors.Contains(fragment, StringComparer.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+            }
+            string line = string.Concat(blk.Inlines.Select(s => s.Text)).Trim();
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (sb.Length > 0) sb.AppendLine();
+            sb.Append(line);
+        }
+        return sb.Length > 0 ? sb.ToString() : null;
+    }
+
+    internal static string SafeUnescapeDataString(string value)
+    {
+        if (string.IsNullOrEmpty(value) || !value.Contains('%')) return value;
+        try { return Uri.UnescapeDataString(value); }
+        catch (UriFormatException) { return value; }
     }
 
     public byte[]? ReadResourceBytes(string normalizedPath)
@@ -431,7 +512,7 @@ public sealed partial class EpubBook : IDisposable
 
     public static string ResolveRelativePath(string baseFileOrDir, string relativeHref)
     {
-        var cleanRel = StripFragment(Uri.UnescapeDataString(relativeHref)).Replace('\\', '/');
+        var cleanRel = SafeUnescapeDataString(StripFragment(relativeHref)).Replace('\\', '/');
         if (cleanRel.StartsWith('/'))
             return NormalizePath(cleanRel);
 
@@ -608,6 +689,8 @@ public sealed partial class EpubBook : IDisposable
             }
 
             totalVisibleChars += GetVisibleBodyTextLength(html);
+            if (totalVisibleChars >= chapters.Count * 120)
+                return (false, []);
         }
 
         if (comicImages.Count < 2)
@@ -643,14 +726,24 @@ public sealed partial class EpubBook : IDisposable
         return NormalizeWhitespace(content).Length;
     }
 
+    private const long MaxXmlEntryBytes = 32L * 1024 * 1024;
+    private const long MaxResourceEntryBytes = 100L * 1024 * 1024;
+
     private static XDocument? ReadXml(Dictionary<string, ZipArchiveEntry> entryMap, string path)
     {
-        var bytes = ReadBytesStatic(entryMap, path);
+        var bytes = ReadBytesStatic(entryMap, path, MaxXmlEntryBytes);
         if (bytes is null || bytes.Length == 0) return null;
         try
         {
-            using var ms = new MemoryStream(bytes);
-            return XDocument.Load(ms, LoadOptions.None);
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Ignore,
+                XmlResolver = null,
+                MaxCharactersFromEntities = 1024
+            };
+            using var ms = new MemoryStream(bytes, writable: false);
+            using var xr = XmlReader.Create(ms, settings);
+            return XDocument.Load(xr, LoadOptions.None);
         }
         catch
         {
@@ -658,13 +751,23 @@ public sealed partial class EpubBook : IDisposable
         }
     }
 
-    private static byte[]? ReadBytesStatic(Dictionary<string, ZipArchiveEntry> entryMap, string path)
+    private static byte[]? ReadBytesStatic(Dictionary<string, ZipArchiveEntry> entryMap, string path, long maxBytes = MaxResourceEntryBytes)
     {
         var norm = NormalizePath(path);
         if (!entryMap.TryGetValue(norm, out var entry)) return null;
         using var stream = entry.Open();
-        using var ms = new MemoryStream((int)Math.Max(256, entry.Length));
-        stream.CopyTo(ms);
+        int initCap = (int)Math.Clamp(entry.Length, 256, 1024 * 1024);
+        using var ms = new MemoryStream(initCap);
+        byte[] buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+                throw new InvalidDataException($"EPUB entry '{norm}' exceeds maximum allowed size.");
+            ms.Write(buffer, 0, read);
+        }
         return ms.ToArray();
     }
 

@@ -94,10 +94,13 @@ public sealed class PiperVoiceGroupViewModel
     }
 }
 
-public sealed partial class SettingsViewModel : ViewModelBase
+public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
 {
+    private int _disposed;
+    private int _pluginsRefreshGen;
+    private int _assocRefreshGen;
+    private CancellationTokenSource? _pluginsRefreshCts;
     private readonly SettingsRepository _settingsRepo;
-    private readonly LibraryRepository _libraryRepo;
     private readonly AppDatabase _db;
     private readonly ThumbnailCacheRepository _thumbCacheRepo;
     private readonly ExplorerRepository _explorerRepo;
@@ -107,7 +110,6 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private readonly DictionaryService? _dictionaryService;
     private readonly HybridOcrService? _ocrService;
 
-    private ReaderViewModel? _activeReader;
     private bool _suppressSave;
 
     public LocalizationService Loc => _loc;
@@ -122,17 +124,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public Func<string, Task<string?>>? RequestPickLogFileAsync { get; set; }
 
     [ObservableProperty] private bool _isOpen;
-    [ObservableProperty] private bool _hasActiveComic;
-    [ObservableProperty] private int _selectedTabIndex = 1; // 0=Comic, 1=Global
-
-    // ── Cómic actual ──
-    [ObservableProperty] private int _comicBrightness = 100;
-    [ObservableProperty] private int _comicContrast = 100;
-    [ObservableProperty] private int _comicSharp = 0;
-    [ObservableProperty] private bool _comicAutoLevels;
-    [ObservableProperty] private bool _comicAutoCrop;
-    [ObservableProperty] private int _comicReaderBgIndex;
-    [ObservableProperty] private Color _comicReaderBgColor = Color.Parse("#0d0d16");
+    [ObservableProperty] private int _selectedTabIndex = 1; // 1=Apariencia
 
     // ── Globales ──
     [ObservableProperty] private int _themeIndex; // 0=dark, 1=light
@@ -219,7 +211,6 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private int _selectedEpubSubTabIndex; // 0=Lectura, 1=Página
     [ObservableProperty] private int _selectedPluginsSubTabIndex; // 0=Fuentes, 1=FFmpeg, 2=Diccionarios, 3=Voces, 4=OCR, 5=Traducción
 
-    public bool IsComicTabSelected => SelectedTabIndex == 0 && HasActiveComic;
     public bool IsAppearanceTabSelected => SelectedTabIndex == 1 || SelectedTabIndex == 0;
     public bool IsReadingTabSelected => SelectedTabIndex == 2;
     public bool IsEpubTabSelected => SelectedTabIndex == 3;
@@ -230,10 +221,14 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public bool IsSimpleTabSelected => IsAppearanceTabSelected || IsInterfaceTabSelected || IsSystemTabSelected || IsExplorerTabSelected;
 
     [ObservableProperty] private int _explorerDriveBehaviorIndex; // 0=Ir a raíz, 1=Recordar carpeta
+    [ObservableProperty] private int _explorerFilterBehaviorIndex; // 0=Mantener filtro, 1=Limpiar filtro
+    [ObservableProperty] private bool _explorerAllowMultipleTabs;
     [ObservableProperty] private bool _addToLibraryFromExplorer;
     [ObservableProperty] private bool _addToLibraryFromExternal;
+
+    public Func<bool>? ShouldConfirmDisableMultipleExplorers { get; set; }
+    public event Action? DisableMultipleExplorersRequested;
     public bool IsEpubCustomTheme => EpubThemeIndex == 3;
-    public bool IsComicReaderBgCustom => ComicReaderBgIndex == 5;
     public bool IsGlobalReaderBgCustom => GlobalReaderBgIndex == 5;
 
     public bool IsComicSubReading => SelectedComicSubTabIndex == 0;
@@ -256,10 +251,13 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     public event Action<string>? ThemeChanged;
     public event Action<int>? LibraryCardScaleChanged;
+    public event Action? ReaderBackgroundChanged;
     public event Action? NightFilterChanged;
+    public event Action<bool>? MangaModeChanged;
+    public event Action? DoubleCoverOffsetChanged;
+    public event Action? ThumbSizeChanged;
+    public event Action? MagnifierSettingsChanged;
     public event Action? ShowThumbFoldersChanged;
-    public event Action? ThumbLayoutChanged;
-    public event Action? ReaderSettingsChanged;
     public event Action? PluginsChanged;
 
     // ── Plugins ──
@@ -272,11 +270,13 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private bool _isDownloadingFfmpeg;
     [ObservableProperty] private string _ffmpegDownloadStatus = "";
     public bool CanDownloadFfmpeg => OperatingSystem.IsWindows() && !IsDownloadingFfmpeg;
+    private CancellationTokenSource? _ffmpegDownloadCts;
 
     [ObservableProperty] private string _dictionariesPath = "";
     [ObservableProperty] private string _dictionariesCountText = "";
     [ObservableProperty] private bool _isDownloadingDictionaries;
     [ObservableProperty] private string _dictionariesDownloadStatus = "";
+    private CancellationTokenSource? _dictionariesDownloadCts;
 
     [ObservableProperty] private string _voicesPath = "";
     [ObservableProperty] private string _voicesCountText = "";
@@ -287,7 +287,6 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     [ObservableProperty] private string _ocrModelsPath = "";
     [ObservableProperty] private string _ocrModelsCountText = "";
-    [ObservableProperty] private bool _hasOcrModels;
     [ObservableProperty] private bool _isDownloadingOcrModels;
     [ObservableProperty] private string _ocrDownloadStatus = "";
     [ObservableProperty] private int _ocrEngineIndex;
@@ -305,7 +304,6 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     public SettingsViewModel(
         SettingsRepository settingsRepo,
-        LibraryRepository libraryRepo,
         AppDatabase db,
         ThumbnailCacheRepository thumbCacheRepo,
         ExplorerRepository explorerRepo,
@@ -316,7 +314,6 @@ public sealed partial class SettingsViewModel : ViewModelBase
         HybridOcrService? ocrService = null)
     {
         _settingsRepo = settingsRepo;
-        _libraryRepo = libraryRepo;
         _db = db;
         _thumbCacheRepo = thumbCacheRepo;
         _explorerRepo = explorerRepo;
@@ -365,6 +362,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
         ThemeIndex = _settings.Theme == "light" ? 1 : 0;
         LibraryCardScaleIndex = Math.Clamp(_settings.LibraryCardScaleIndex, 0, 3);
         ExplorerDriveBehaviorIndex = _settings.ExplorerRememberDriveFolder ? 1 : 0;
+        ExplorerFilterBehaviorIndex = _settings.ExplorerClearFilterOnNavigate ? 1 : 0;
+        ExplorerAllowMultipleTabs = _settings.ExplorerAllowMultipleTabs;
         AddToLibraryFromExplorer = _settings.AddToLibraryFromExplorer;
         AddToLibraryFromExternal = _settings.AddToLibraryFromExternal;
         GlobalReaderBgIndex = BgKeyToIndex(_settings.ReaderBg);
@@ -447,35 +446,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
         OnPropertyChanged(nameof(ExportScaleStep));
     }
 
-    public void AttachReader(ReaderViewModel? reader)
-    {
-        _activeReader = reader;
-        HasActiveComic = reader is not null;
-
-        if (reader is not null)
-        {
-            _suppressSave = true;
-            ComicBrightness = reader.ComicImage.Brightness;
-            ComicContrast = reader.ComicImage.Contrast;
-            ComicSharp = reader.ComicImage.Sharp;
-            ComicAutoLevels = reader.ComicImage.AutoLevels;
-            ComicAutoCrop = reader.ComicImage.AutoCrop;
-            string bg = string.IsNullOrWhiteSpace(reader.ComicImage.ReaderBg) ? _settings.ReaderBg : reader.ComicImage.ReaderBg;
-            ComicReaderBgIndex = BgKeyToIndex(bg);
-            ComicReaderBgColor = BgKeyToColor(bg, _settings.Theme);
-            _suppressSave = false;
-        }
-        else if (SelectedTabIndex == 0)
-        {
-            SelectedTabIndex = 1;
-        }
-
-        NotifyTabSelectionChanged();
-    }
-
     private void NotifyTabSelectionChanged()
     {
-        OnPropertyChanged(nameof(IsComicTabSelected));
         OnPropertyChanged(nameof(IsAppearanceTabSelected));
         OnPropertyChanged(nameof(IsReadingTabSelected));
         OnPropertyChanged(nameof(IsEpubTabSelected));
@@ -484,7 +456,6 @@ public sealed partial class SettingsViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsExplorerTabSelected));
         OnPropertyChanged(nameof(IsPluginsTabSelected));
         OnPropertyChanged(nameof(IsSimpleTabSelected));
-        OnPropertyChanged(nameof(IsComicReaderBgCustom));
     }
 
     [RelayCommand]
@@ -567,6 +538,45 @@ public sealed partial class SettingsViewModel : ViewModelBase
         _settingsRepo.Set(nameof(AppSettings.ExplorerRememberDriveFolder), remember);
     }
 
+    partial void OnExplorerFilterBehaviorIndexChanged(int value)
+    {
+        if (_suppressSave) return;
+        bool clear = value == 1;
+        _settings.ExplorerClearFilterOnNavigate = clear;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerClearFilterOnNavigate), clear);
+    }
+
+    partial void OnExplorerAllowMultipleTabsChanged(bool value)
+    {
+        if (_suppressSave) return;
+        if (!value && ShouldConfirmDisableMultipleExplorers?.Invoke() == true)
+        {
+            DisableMultipleExplorersRequested?.Invoke();
+            return;
+        }
+        _settings.ExplorerAllowMultipleTabs = value;
+        _settingsRepo.Set(nameof(AppSettings.ExplorerAllowMultipleTabs), value);
+    }
+
+    public void ApplyExplorerAllowMultipleTabsFromHost(bool value, bool persist)
+    {
+        _suppressSave = true;
+        try
+        {
+            ExplorerAllowMultipleTabs = value;
+        }
+        finally
+        {
+            _suppressSave = false;
+        }
+
+        if (persist)
+        {
+            _settings.ExplorerAllowMultipleTabs = value;
+            _settingsRepo.Set(nameof(AppSettings.ExplorerAllowMultipleTabs), value);
+        }
+    }
+
     partial void OnAddToLibraryFromExplorerChanged(bool value)
     {
         if (_suppressSave) return;
@@ -581,67 +591,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
         _settingsRepo.Set(nameof(AppSettings.AddToLibraryFromExternal), value);
     }
 
-    // ── Cambios de Cómic actual ──
-    partial void OnComicBrightnessChanged(int value) => ApplyComicSetting(c => c.Brightness = value, false);
-    partial void OnComicContrastChanged(int value) => ApplyComicSetting(c => c.Contrast = value, false);
-    partial void OnComicSharpChanged(int value) => ApplyComicSetting(c => c.Sharp = value, false);
-    partial void OnComicAutoLevelsChanged(bool value) => ApplyComicSetting(c => c.AutoLevels = value, true);
-    partial void OnComicAutoCropChanged(bool value) => ApplyComicSetting(c => c.AutoCrop = value, true);
-
-    partial void OnComicReaderBgIndexChanged(int value)
-    {
-        OnPropertyChanged(nameof(IsComicReaderBgCustom));
-        if (_suppressSave) return;
-        if (value == 5)
-        {
-            string hex = $"#{ComicReaderBgColor.R:X2}{ComicReaderBgColor.G:X2}{ComicReaderBgColor.B:X2}";
-            ApplyComicSetting(c => c.ReaderBg = hex, false);
-            return;
-        }
-        string key = IndexToBgKey(value);
-        ApplyComicSetting(c => c.ReaderBg = key, false);
-        _suppressSave = true;
-        ComicReaderBgColor = BgKeyToColor(key, _settings.Theme);
-        _suppressSave = false;
-    }
-
-    partial void OnComicReaderBgColorChanged(Color value)
-    {
-        if (_suppressSave) return;
-        string hex = $"#{value.R:X2}{value.G:X2}{value.B:X2}";
-        _suppressSave = true;
-        ComicReaderBgIndex = 5;
-        _suppressSave = false;
-        ApplyComicSetting(c => c.ReaderBg = hex, false);
-    }
-
-    private void ApplyComicSetting(Action<ComicImageSettings> mutator, bool reRenderPages)
-    {
-        if (_suppressSave || _activeReader is null) return;
-        var clone = _activeReader.ComicImage.Clone();
-        mutator(clone);
-        _libraryRepo.SaveImageSettings(_activeReader.ComicPath, clone);
-        _activeReader.ApplyUpdatedComicImageSettings(clone, reRenderPages);
-    }
-
-    [RelayCommand]
-    private void ResetComicImage()
-    {
-        if (_activeReader is null) return;
-        var defs = ComicImageSettings.FromDefaults(_settings);
-        _libraryRepo.SaveImageSettings(_activeReader.ComicPath, null);
-        _activeReader.ApplyUpdatedComicImageSettings(defs, true);
-        AttachReader(_activeReader);
-    }
-
     [RelayCommand]
     private void ResetSlider(string key)
     {
         switch (key)
         {
-            case nameof(ComicBrightness): ComicBrightness = 100; break;
-            case nameof(ComicContrast): ComicContrast = 100; break;
-            case nameof(ComicSharp): ComicSharp = 0; break;
             case nameof(NightFilterIntensity): NightFilterIntensity = 30; break;
             case nameof(DefaultBrightness): DefaultBrightness = 100; break;
             case nameof(DefaultContrast): DefaultContrast = 100; break;
@@ -691,7 +645,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
             string hex = $"#{GlobalReaderBgColor.R:X2}{GlobalReaderBgColor.G:X2}{GlobalReaderBgColor.B:X2}";
             _settings.ReaderBg = hex;
             _settingsRepo.Set(nameof(AppSettings.ReaderBg), hex);
-            _activeReader?.ApplyReaderBackground();
+            ReaderBackgroundChanged?.Invoke();
             return;
         }
         string key = IndexToBgKey(value);
@@ -700,7 +654,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         _suppressSave = true;
         GlobalReaderBgColor = BgKeyToColor(key, _settings.Theme);
         _suppressSave = false;
-        _activeReader?.ApplyReaderBackground();
+        ReaderBackgroundChanged?.Invoke();
     }
 
     partial void OnGlobalReaderBgColorChanged(Color value)
@@ -712,7 +666,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         _suppressSave = false;
         _settings.ReaderBg = hex;
         _settingsRepo.Set(nameof(AppSettings.ReaderBg), hex);
-        _activeReader?.ApplyReaderBackground();
+        ReaderBackgroundChanged?.Invoke();
     }
 
     partial void OnNightFilterChanged(bool value)
@@ -720,7 +674,6 @@ public sealed partial class SettingsViewModel : ViewModelBase
         if (_suppressSave) return;
         _settings.NightFilter = value;
         _settingsRepo.Set(nameof(AppSettings.NightFilter), value);
-        if (_activeReader is not null) _activeReader.NightFilter = value;
         NightFilterChanged?.Invoke();
     }
 
@@ -743,11 +696,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         if (_suppressSave) return;
         _settings.MangaMode = value;
         _settingsRepo.Set(nameof(AppSettings.MangaMode), value);
-        if (_activeReader is not null)
-        {
-            _activeReader.MangaMode = value;
-            _ = _activeReader.RenderCurrentPageAsync();
-        }
+        MangaModeChanged?.Invoke(value);
     }
 
     partial void OnDoubleCoverOffsetChanged(bool value)
@@ -755,7 +704,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         if (_suppressSave) return;
         _settings.DoubleCoverOffset = value;
         _settingsRepo.Set(nameof(AppSettings.DoubleCoverOffset), value);
-        if (_activeReader is not null) _ = _activeReader.RenderCurrentPageAsync();
+        DoubleCoverOffsetChanged?.Invoke();
     }
 
     partial void OnContinueBehaviorIndexChanged(int value)
@@ -801,7 +750,6 @@ public sealed partial class SettingsViewModel : ViewModelBase
         if (_suppressSave) return;
         _settings.ShowThumbFolders = value;
         _settingsRepo.Set(nameof(AppSettings.ShowThumbFolders), value);
-        _activeReader?.RefreshThumbFolderVisibility();
         ShowThumbFoldersChanged?.Invoke();
     }
 
@@ -827,8 +775,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         var preset = (ThumbSizePreset)Math.Clamp(value, 0, 2);
         _settings.ThumbSize = preset;
         _settingsRepo.Set(nameof(AppSettings.ThumbSize), preset);
-        _activeReader?.ApplyThumbSizeLayout(adaptFromCurrentWidth: true);
-        ThumbLayoutChanged?.Invoke();
+        ThumbSizeChanged?.Invoke();
     }
 
     partial void OnMagnifierSizeChanged(int value)
@@ -836,8 +783,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         if (_suppressSave) return;
         _settings.MagnifierSize = Math.Clamp(value, 220, 660);
         _settingsRepo.Set(nameof(AppSettings.MagnifierSize), _settings.MagnifierSize);
-        if (_activeReader is not null) _activeReader.MagnifierSize = _settings.MagnifierSize;
-        ReaderSettingsChanged?.Invoke();
+        MagnifierSettingsChanged?.Invoke();
     }
 
     partial void OnMagnifierZoomChanged(double value)
@@ -845,8 +791,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         if (_suppressSave) return;
         _settings.MagnifierZoom = Math.Round(Math.Clamp(value, 1.5, 8.0), 1);
         _settingsRepo.Set(nameof(AppSettings.MagnifierZoom), _settings.MagnifierZoom);
-        if (_activeReader is not null) _activeReader.MagnifierZoom = _settings.MagnifierZoom;
-        ReaderSettingsChanged?.Invoke();
+        MagnifierSettingsChanged?.Invoke();
     }
 
     partial void OnEpubReadingModeIndexChanged(int value)
@@ -1123,14 +1068,43 @@ public sealed partial class SettingsViewModel : ViewModelBase
         LogStatusMessage = _loc["settings.logDeleted"];
     }
 
-    // ── Otros: Asociación de archivos ──
-    public void RefreshFileAssociations()
+    public void Dispose()
     {
-        if (!FileAssociationService.IsSupported) return;
-        var associated = FileAssociationService.GetCurrentlyAssociatedExtensions(FileAssociationService.AllSupportedExtensions);
-        FileAssociations.Clear();
-        foreach (var ext in FileAssociationService.AllSupportedExtensions)
-            FileAssociations.Add(new FileAssociationItem(ext, associated.Contains(ext)));
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try { _pluginsRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
+        try { _ffmpegDownloadCts?.Cancel(); } catch (ObjectDisposedException) { }
+        try { _dictionariesDownloadCts?.Cancel(); } catch (ObjectDisposedException) { }
+        try { _voicesDownloadCts?.Cancel(); } catch (ObjectDisposedException) { }
+        try { _ocrDownloadCts?.Cancel(); } catch (ObjectDisposedException) { }
+        try { _translationDownloadCts?.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    private static void PostToUiIfNeeded(Action action)
+    {
+        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess() || Avalonia.Application.Current is null)
+            action();
+        else
+            Avalonia.Threading.Dispatcher.UIThread.Post(action);
+    }
+
+    // ── Otros: Asociación de archivos ──
+    public void RefreshFileAssociations() => _ = RefreshFileAssociationsAsync();
+
+    internal async Task RefreshFileAssociationsAsync()
+    {
+        if (!FileAssociationService.IsSupported || Volatile.Read(ref _disposed) != 0) return;
+        int gen = Interlocked.Increment(ref _assocRefreshGen);
+        var associated = await Task.Run(() =>
+            FileAssociationService.GetCurrentlyAssociatedExtensions(FileAssociationService.AllSupportedExtensions));
+
+        if (Volatile.Read(ref _disposed) != 0 || gen != Volatile.Read(ref _assocRefreshGen)) return;
+        PostToUiIfNeeded(() =>
+        {
+            if (Volatile.Read(ref _disposed) != 0 || gen != Volatile.Read(ref _assocRefreshGen)) return;
+            FileAssociations.Clear();
+            foreach (var ext in FileAssociationService.AllSupportedExtensions)
+                FileAssociations.Add(new FileAssociationItem(ext, associated.Contains(ext)));
+        });
     }
 
     [RelayCommand]
@@ -1188,6 +1162,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
             DatabaseSizeText = after;
             DatabaseStatusMessage = _loc.Translate("settings.dbCompacted", ("before", before), ("after", after));
         }
+        catch (Exception ex)
+        {
+            _logService.Error("Database", "Error compacting database", ex);
+            DatabaseStatusMessage = ex.Message;
+        }
         finally
         {
             IsDatabaseBusy = false;
@@ -1213,6 +1192,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
             DatabaseSizeText = after;
             DatabaseStatusMessage = _loc.Translate("settings.dbCacheCleared",
                 ("count", removed), ("before", before), ("after", after));
+        }
+        catch (Exception ex)
+        {
+            _logService.Error("Database", "Error clearing thumbnail cache", ex);
+            DatabaseStatusMessage = ex.Message;
         }
         finally
         {
@@ -1268,159 +1252,249 @@ public sealed partial class SettingsViewModel : ViewModelBase
         PluginsChanged?.Invoke();
     }
 
-    public void RefreshPluginsInfo()
+    public void RefreshPluginsInfo() => _ = RefreshPluginsInfoAsync();
+
+    internal async Task RefreshPluginsInfoAsync()
     {
-        // 1. Fuentes Externas
-        string fontsFolder = EpubFontService.GetPreferredFontsFolder();
-        ExternalFontsPath = fontsFolder;
-        int fontCount = 0;
-        if (Directory.Exists(fontsFolder))
+        if (Volatile.Read(ref _disposed) != 0) return;
+        int gen = Interlocked.Increment(ref _pluginsRefreshGen);
+
+        var localCts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _pluginsRefreshCts, localCts)?.Cancel();
+        var ct = localCts.Token;
+
+        string activeEngine = _settings.OcrEngine;
+        string engWinLabel = _loc["ocr.engineWindows"];
+        string engOnnxLabel = _loc["ocr.engineOnnx"];
+
+        try
         {
-            try
+            var snap = await Task.Run(() =>
             {
-                fontCount = Directory.EnumerateFiles(fontsFolder, "*.*", SearchOption.AllDirectories)
-                    .Count(f => f.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) ||
-                                f.EndsWith(".otf", StringComparison.OrdinalIgnoreCase));
-            }
-            catch { }
-        }
-        ExternalFontsCountText = _loc.Translate("plugins.fontsCount", ("count", fontCount));
-
-        // 2. FFmpeg (Exportar MP3)
-        string? ffPath = FfmpegHelper.FindFfmpegPath();
-        IsFfmpegAvailable = !string.IsNullOrEmpty(ffPath);
-        string binName = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
-        FfmpegExternalPath = Path.Combine(FfmpegHelper.ToolsDirectory, binName);
-        FfmpegStatusText = IsFfmpegAvailable
-            ? _loc["plugins.ffmpegAvailable"]
-            : _loc["plugins.ffmpegMissing"];
-
-        // 3. Diccionarios
-        DictionariesPath = DictionaryService.GetPreferredDictionariesFolder();
-        _dictionaryService?.RefreshDictionaries();
-        int dictCount = _dictionaryService?.DictionaryCount ?? 0;
-        DictionariesCountText = _loc.Translate("plugins.dictsCount", ("count", dictCount));
-
-        // 4. Voces
-        VoicesPath = PiperVoiceDiscovery.GetPreferredVoicesFolder();
-        int voiceCount = PiperVoiceDiscovery.DiscoverVoices().Count;
-        VoicesCountText = _loc.Translate("plugins.voicesCount", ("count", voiceCount));
-
-        string[] voiceRoots = [PiperVoiceDiscovery.ExecutableVoicesRoot, PiperVoiceDiscovery.UserDataVoicesRoot];
-        if (VoiceGroups.Count == 0)
-        {
-            foreach (var grp in PiperVoiceCatalog.Voices.GroupBy(v => v.LanguageGroup))
-            {
-                var items = grp.Select(desc =>
+                ct.ThrowIfCancellationRequested();
+                string fontsFolder = EpubFontService.GetPreferredFontsFolder();
+                int fontCount = 0;
+                if (Directory.Exists(fontsFolder))
                 {
-                    bool isInstalled = PiperVoiceCatalog.IsInstalled(desc.Id, voiceRoots);
-                    bool defaultSelected = desc.IsDefault && !isInstalled;
-                    return new PiperVoiceOptionViewModel(desc, defaultSelected, isInstalled);
-                });
-                VoiceGroups.Add(new PiperVoiceGroupViewModel(grp.Key, items));
-            }
-        }
-        else
-        {
-            foreach (var grp in VoiceGroups)
-            {
-                foreach (var item in grp.Voices)
-                {
-                    item.IsInstalled = PiperVoiceCatalog.IsInstalled(item.Id, voiceRoots);
-                    if (item.IsInstalled)
-                        item.IsSelected = false;
+                    try
+                    {
+                        fontCount = Directory.EnumerateFiles(
+                                fontsFolder,
+                                "*.*",
+                                new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true })
+                            .Count(f => f.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) ||
+                                        f.EndsWith(".otf", StringComparison.OrdinalIgnoreCase));
+                    }
+                    catch { }
                 }
-            }
-        }
 
-        // 5. OCR
-        OcrModelsPath = Directory.Exists(OcrModelDiscovery.ExecutableOcrRoot)
-            ? OcrModelDiscovery.ExecutableOcrRoot
-            : OcrModelDiscovery.UserDataOcrRoot;
-        _ocrService?.RefreshOnnxModels();
-        var inv = _ocrService?.OnnxEngine.GetInventory() ?? OcrModelDiscovery.DiscoverModels();
-        HasOcrModels = inv.IsReady;
-        OcrModelsCountText = _loc.Translate("plugins.ocrModelsCount",
-            ("det", string.IsNullOrEmpty(inv.DetModelPath) ? 0 : 1),
-            ("rec", inv.RecModels.Count));
+                ct.ThrowIfCancellationRequested();
+                string? ffPath = FfmpegHelper.FindFfmpegPath();
+                bool ffmpegAvail = !string.IsNullOrEmpty(ffPath);
+                string binName = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
+                string ffmpegExtPath = Path.Combine(FfmpegHelper.ToolsDirectory, binName);
+
+                ct.ThrowIfCancellationRequested();
+                string dictsPath = DictionaryService.GetPreferredDictionariesFolder();
+                _dictionaryService?.RefreshDictionaries();
+                int dictCount = _dictionaryService?.DictionaryCount ?? 0;
+
+                ct.ThrowIfCancellationRequested();
+                string voicesPath = PiperVoiceDiscovery.GetPreferredVoicesFolder();
+                int voiceCount = PiperVoiceDiscovery.DiscoverVoices().Count;
+                string[] voiceRoots = [PiperVoiceDiscovery.ExecutableVoicesRoot, PiperVoiceDiscovery.UserDataVoicesRoot];
+                var installedVoices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var desc in PiperVoiceCatalog.Voices)
+                {
+                    if (PiperVoiceCatalog.IsInstalled(desc.Id, voiceRoots))
+                        installedVoices.Add(desc.Id);
+                }
+
+                ct.ThrowIfCancellationRequested();
+                string ocrPath = Directory.Exists(OcrModelDiscovery.ExecutableOcrRoot)
+                    ? OcrModelDiscovery.ExecutableOcrRoot
+                    : OcrModelDiscovery.UserDataOcrRoot;
+                _ocrService?.RefreshOnnxModels();
+                var inv = _ocrService?.OnnxEngine.GetInventory() ?? OcrModelDiscovery.DiscoverModels();
+                var engines = new List<OcrEngineOption>();
+                int selectedEngineIdx = 0;
+                if (_ocrService is not null)
+                {
+                    _ocrService.ActiveEngine = activeEngine;
+                    engines.AddRange(_ocrService.GetAvailableEngines(engWinLabel, engOnnxLabel));
+                    int idx = engines.FindIndex(e => string.Equals(e.Id, _ocrService.ActiveEngine, StringComparison.OrdinalIgnoreCase));
+                    selectedEngineIdx = idx >= 0 ? idx : 0;
+                }
+                string[] ocrRoots = [OcrModelDiscovery.ExecutableOcrRoot, OcrModelDiscovery.UserDataOcrRoot];
+                var installedOcrIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var desc in OcrModelCatalog.Models)
+                {
+                    if (OcrModelCatalog.IsInstalled(desc, ocrRoots))
+                        installedOcrIds.Add(desc.Id);
+                }
+
+                ct.ThrowIfCancellationRequested();
+                string transPath = TranslationModelDiscovery.GetPreferredTranslationsFolder();
+                var transInv = TranslationModelDiscovery.DiscoverModels();
+                var installedTransIds = new HashSet<string>(
+                    transInv.Models.Select(m => m.Descriptor.Id),
+                    StringComparer.OrdinalIgnoreCase);
+
+                return (
+                    fontsFolder, fontCount,
+                    ffmpegAvail, ffmpegExtPath,
+                    dictsPath, dictCount,
+                    voicesPath, voiceCount, installedVoices,
+                    ocrPath, inv, engines, selectedEngineIdx, installedOcrIds,
+                    transPath, installedTransIds);
+            }, ct);
+
+            if (Volatile.Read(ref _disposed) != 0 || gen != Volatile.Read(ref _pluginsRefreshGen) || ct.IsCancellationRequested)
+                return;
+
+            PostToUiIfNeeded(() =>
+            {
+                if (Volatile.Read(ref _disposed) != 0 || gen != Volatile.Read(ref _pluginsRefreshGen))
+                    return;
+
+                ExternalFontsPath = snap.fontsFolder;
+                ExternalFontsCountText = _loc.Translate("plugins.fontsCount", ("count", snap.fontCount));
+
+                IsFfmpegAvailable = snap.ffmpegAvail;
+                FfmpegExternalPath = snap.ffmpegExtPath;
+                FfmpegStatusText = snap.ffmpegAvail
+                    ? _loc["plugins.ffmpegAvailable"]
+                    : _loc["plugins.ffmpegMissing"];
+
+                DictionariesPath = snap.dictsPath;
+                DictionariesCountText = _loc.Translate("plugins.dictsCount", ("count", snap.dictCount));
+
+                VoicesPath = snap.voicesPath;
+                VoicesCountText = _loc.Translate("plugins.voicesCount", ("count", snap.voiceCount));
+                if (VoiceGroups.Count == 0)
+                {
+                    foreach (var grp in PiperVoiceCatalog.Voices.GroupBy(v => v.LanguageGroup))
+                    {
+                        var items = grp.Select(desc =>
+                        {
+                            bool isInstalled = snap.installedVoices.Contains(desc.Id);
+                            bool defaultSelected = desc.IsDefault && !isInstalled;
+                            return new PiperVoiceOptionViewModel(desc, defaultSelected, isInstalled);
+                        });
+                        VoiceGroups.Add(new PiperVoiceGroupViewModel(grp.Key, items));
+                    }
+                }
+                else
+                {
+                    foreach (var grp in VoiceGroups)
+                    {
+                        foreach (var item in grp.Voices)
+                        {
+                            item.IsInstalled = snap.installedVoices.Contains(item.Id);
+                            if (item.IsInstalled)
+                                item.IsSelected = false;
+                        }
+                    }
+                }
+
+                OcrModelsPath = snap.ocrPath;
+                OcrModelsCountText = _loc.Translate("plugins.ocrModelsCount",
+                    ("det", string.IsNullOrEmpty(snap.inv.DetModelPath) ? 0 : 1),
+                    ("rec", snap.inv.RecModels.Count));
+
+                bool prev = _suppressSave;
+                _suppressSave = true;
+                try
+                {
+                    OcrEngines.Clear();
+                    foreach (var eng in snap.engines)
+                        OcrEngines.Add(eng);
+                    OcrEngineIndex = snap.selectedEngineIdx;
+                    OnPropertyChanged(nameof(HasOcrEngineChoice));
+                }
+                finally
+                {
+                    _suppressSave = prev;
+                }
+
+                if (OcrModels.Count == 0)
+                {
+                    foreach (var desc in OcrModelCatalog.Models)
+                    {
+                        bool isInstalled = snap.installedOcrIds.Contains(desc.Id);
+                        bool defaultSelected = desc.IsDefault && !isInstalled;
+                        OcrModels.Add(new OcrModelOptionViewModel(desc, defaultSelected, isInstalled));
+                    }
+                }
+                else
+                {
+                    foreach (var item in OcrModels)
+                    {
+                        item.IsInstalled = snap.installedOcrIds.Contains(item.Id);
+                        if (item.IsInstalled)
+                            item.IsSelected = false;
+                    }
+                }
+
+                TranslationModelsPath = snap.transPath;
+                if (TranslationModels.Count == 0)
+                {
+                    foreach (var desc in TranslationModelCatalog.Models)
+                    {
+                        bool isInstalled = snap.installedTransIds.Contains(desc.Id);
+                        bool defaultSelected = desc.IsDefault && !isInstalled;
+                        TranslationModels.Add(new TranslationModelOptionViewModel(desc, defaultSelected, isInstalled));
+                    }
+                }
+                else
+                {
+                    foreach (var item in TranslationModels)
+                    {
+                        item.IsInstalled = snap.installedTransIds.Contains(item.Id);
+                        if (item.IsInstalled)
+                            item.IsSelected = false;
+                    }
+                }
+
+                TranslationModelsCountText = _loc.Translate("plugins.translationCount", ("count", snap.installedTransIds.Count));
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logService.Warn("Settings", "Failed refreshing plugins info", ex);
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _pluginsRefreshCts, null, localCts);
+            localCts.Dispose();
+        }
+    }
+
+    [RelayCommand]
+    private async Task RefreshExternalFontsAsync()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        var fonts = await Task.Run(() => EpubFontService.LoadFonts());
+        if (Volatile.Read(ref _disposed) != 0) return;
 
         bool prev = _suppressSave;
         _suppressSave = true;
         try
         {
-            OcrEngines.Clear();
-            if (_ocrService is not null)
-            {
-                _ocrService.ActiveEngine = _settings.OcrEngine;
-                foreach (var eng in _ocrService.GetAvailableEngines(_loc["ocr.engineWindows"], _loc["ocr.engineOnnx"]))
-                    OcrEngines.Add(eng);
-                int idx = OcrEngines.ToList().FindIndex(e =>
-                    string.Equals(e.Id, _ocrService.ActiveEngine, StringComparison.OrdinalIgnoreCase));
-                OcrEngineIndex = idx >= 0 ? idx : 0;
-            }
-            OnPropertyChanged(nameof(HasOcrEngineChoice));
+            EpubFonts.Clear();
+            foreach (var f in fonts)
+                EpubFonts.Add(f);
+            EpubFontChoiceIndex = EpubFontService.FindFontIndex(_settings.EpubFontKey, fonts, _settings.EpubFontFamily);
         }
         finally
         {
             _suppressSave = prev;
         }
 
-        string[] ocrRoots = [OcrModelDiscovery.ExecutableOcrRoot, OcrModelDiscovery.UserDataOcrRoot];
-        if (OcrModels.Count == 0)
-        {
-            foreach (var desc in OcrModelCatalog.Models)
-            {
-                bool isInstalled = OcrModelCatalog.IsInstalled(desc, ocrRoots);
-                bool defaultSelected = desc.IsDefault && !isInstalled;
-                OcrModels.Add(new OcrModelOptionViewModel(desc, defaultSelected, isInstalled));
-            }
-        }
-        else
-        {
-            foreach (var item in OcrModels)
-            {
-                item.IsInstalled = OcrModelCatalog.IsInstalled(item.Descriptor, ocrRoots);
-                if (item.IsInstalled)
-                    item.IsSelected = false;
-            }
-        }
-
-        // 6. Traducción neuronal (ONNX)
-        TranslationModelsPath = TranslationModelDiscovery.GetPreferredTranslationsFolder();
-        var transInv = TranslationModelDiscovery.DiscoverModels();
-        var installedIds = new HashSet<string>(
-            transInv.Models.Select(m => m.Descriptor.Id),
-            StringComparer.OrdinalIgnoreCase);
-
-        if (TranslationModels.Count == 0)
-        {
-            foreach (var desc in TranslationModelCatalog.Models)
-            {
-                bool isInstalled = installedIds.Contains(desc.Id);
-                bool defaultSelected = desc.IsDefault && !isInstalled;
-                TranslationModels.Add(new TranslationModelOptionViewModel(desc, defaultSelected, isInstalled));
-            }
-        }
-        else
-        {
-            foreach (var item in TranslationModels)
-            {
-                item.IsInstalled = installedIds.Contains(item.Id);
-                if (item.IsInstalled)
-                    item.IsSelected = false;
-            }
-        }
-
-        TranslationModelsCountText = _loc.Translate("plugins.translationCount", ("count", installedIds.Count));
-    }
-
-    [RelayCommand]
-    private void RefreshExternalFonts()
-    {
-        EpubFonts.Clear();
-        foreach (var f in EpubFontService.LoadFonts())
-            EpubFonts.Add(f);
-        RefreshPluginsInfo();
+        await RefreshPluginsInfoAsync();
         PluginsChanged?.Invoke();
     }
 
@@ -1433,24 +1507,37 @@ public sealed partial class SettingsViewModel : ViewModelBase
         if (IsDownloadingFfmpeg || !OperatingSystem.IsWindows()) return;
         IsDownloadingFfmpeg = true;
         FfmpegDownloadStatus = _loc["plugins.downloading"];
+        var localCts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _ffmpegDownloadCts, localCts)?.Cancel();
+        var ct = localCts.Token;
         try
         {
             var progress = new Progress<string>(msg => FfmpegDownloadStatus = msg);
-            var path = await PluginDownloadService.DownloadFfmpegAsync(progress, CancellationToken.None);
+            var path = await PluginDownloadService.DownloadFfmpegAsync(progress, ct);
             FfmpegDownloadStatus = !string.IsNullOrEmpty(path)
                 ? _loc["plugins.downloadDone"]
                 : _loc["plugins.downloadFailed"];
             RefreshPluginsInfo();
         }
+        catch (OperationCanceledException)
+        {
+            FfmpegDownloadStatus = _loc["translation.cancelled"];
+        }
         catch (Exception ex)
         {
+            _logService.Error("Plugins", "Failed downloading FFmpeg", ex);
             FfmpegDownloadStatus = ex.Message;
         }
         finally
         {
+            Interlocked.CompareExchange(ref _ffmpegDownloadCts, null, localCts);
+            localCts.Dispose();
             IsDownloadingFfmpeg = false;
         }
     }
+
+    [RelayCommand]
+    private void CancelFfmpegDownload() => _ffmpegDownloadCts?.Cancel();
 
     [RelayCommand]
     private void OpenFfmpegFolder() => PlatformService.OpenFolder(FfmpegHelper.ToolsDirectory);
@@ -1475,23 +1562,36 @@ public sealed partial class SettingsViewModel : ViewModelBase
         if (IsDownloadingDictionaries) return;
         IsDownloadingDictionaries = true;
         DictionariesDownloadStatus = _loc["plugins.downloading"];
+        var localCts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _dictionariesDownloadCts, localCts)?.Cancel();
+        var ct = localCts.Token;
         try
         {
             var progress = new Progress<string>(msg => DictionariesDownloadStatus = msg);
-            int count = await PluginDownloadService.DownloadDictionariesAsync(ids, DictionariesPath, progress, CancellationToken.None);
+            int count = await PluginDownloadService.DownloadDictionariesAsync(ids, DictionariesPath, progress, ct);
             DictionariesDownloadStatus = _loc.Translate("plugins.dictsDownloaded", ("count", count));
             RefreshPluginsInfo();
             PluginsChanged?.Invoke();
         }
+        catch (OperationCanceledException)
+        {
+            DictionariesDownloadStatus = _loc["translation.cancelled"];
+        }
         catch (Exception ex)
         {
+            _logService.Error("Plugins", "Failed downloading dictionaries", ex);
             DictionariesDownloadStatus = ex.Message;
         }
         finally
         {
+            Interlocked.CompareExchange(ref _dictionariesDownloadCts, null, localCts);
+            localCts.Dispose();
             IsDownloadingDictionaries = false;
         }
     }
+
+    [RelayCommand]
+    private void CancelDictionariesDownload() => _dictionariesDownloadCts?.Cancel();
 
     [RelayCommand]
     private void OpenDictionariesFolder() => PlatformService.OpenFolder(DictionariesPath);
@@ -1524,29 +1624,32 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
         IsDownloadingVoices = true;
         VoicesDownloadStatus = _loc["plugins.downloading"];
-        _voicesDownloadCts?.Dispose();
-        _voicesDownloadCts = new CancellationTokenSource();
-        var ct = _voicesDownloadCts.Token;
+        var localCts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _voicesDownloadCts, localCts)?.Cancel();
+        var ct = localCts.Token;
 
         try
         {
             var progress = new Progress<string>(msg => VoicesDownloadStatus = msg);
             await PluginDownloadService.DownloadPiperVoicesAsync(selectedIds, VoicesPath, progress, ct);
             VoicesDownloadStatus = _loc["plugins.downloadDone"];
-            RefreshPluginsInfo();
+            await RefreshPluginsInfoAsync();
             PluginsChanged?.Invoke();
         }
         catch (OperationCanceledException)
         {
             VoicesDownloadStatus = _loc["translation.cancelled"];
-            RefreshPluginsInfo();
+            await RefreshPluginsInfoAsync();
         }
         catch (Exception ex)
         {
+            _logService.Error("Plugins", "Failed downloading Piper voices", ex);
             VoicesDownloadStatus = ex.Message;
         }
         finally
         {
+            Interlocked.CompareExchange(ref _voicesDownloadCts, null, localCts);
+            localCts.Dispose();
             IsDownloadingVoices = false;
         }
     }
@@ -1585,9 +1688,9 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
         IsDownloadingOcrModels = true;
         OcrDownloadStatus = _loc["plugins.downloading"];
-        _ocrDownloadCts?.Dispose();
-        _ocrDownloadCts = new CancellationTokenSource();
-        var ct = _ocrDownloadCts.Token;
+        var localCts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _ocrDownloadCts, localCts)?.Cancel();
+        var ct = localCts.Token;
 
         try
         {
@@ -1604,13 +1707,14 @@ public sealed partial class SettingsViewModel : ViewModelBase
         }
         catch (Exception ex)
         {
+            _logService.Error("Plugins", "Failed downloading OCR models", ex);
             OcrDownloadStatus = ex.Message;
         }
         finally
         {
+            Interlocked.CompareExchange(ref _ocrDownloadCts, null, localCts);
+            localCts.Dispose();
             IsDownloadingOcrModels = false;
-            _ocrDownloadCts?.Dispose();
-            _ocrDownloadCts = null;
         }
     }
 
@@ -1650,9 +1754,9 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
         IsDownloadingTranslationModels = true;
         TranslationDownloadStatus = _loc["plugins.downloading"];
-        _translationDownloadCts?.Dispose();
-        _translationDownloadCts = new CancellationTokenSource();
-        var ct = _translationDownloadCts.Token;
+        var localCts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _translationDownloadCts, localCts)?.Cancel();
+        var ct = localCts.Token;
 
         try
         {
@@ -1671,13 +1775,14 @@ public sealed partial class SettingsViewModel : ViewModelBase
         }
         catch (Exception ex)
         {
+            _logService.Error("Plugins", "Failed downloading translation models", ex);
             TranslationDownloadStatus = ex.Message;
         }
         finally
         {
+            Interlocked.CompareExchange(ref _translationDownloadCts, null, localCts);
+            localCts.Dispose();
             IsDownloadingTranslationModels = false;
-            _translationDownloadCts?.Dispose();
-            _translationDownloadCts = null;
         }
     }
 

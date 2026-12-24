@@ -10,7 +10,7 @@ public static class EpubCoverRenderer
 {
     public static byte[]? RenderFirstPageCover(EpubBook book, int width = 540, int height = 720)
     {
-        if (book.Chapters.Count == 0)
+        if (width <= 0 || height <= 0 || book.Chapters.Count == 0)
             return null;
 
         IReadOnlyList<EpubContentBlock> blocks = [];
@@ -75,10 +75,14 @@ public static class EpubCoverRenderer
                             var dest = new SKRect(drawX, y, drawX + drawW, y + drawH);
 
                             using var imgPaint = new SKPaint { IsAntialias = true };
-                            canvas.DrawImage(SKImage.FromBitmap(imgBmp), dest, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear), imgPaint);
-                            y += drawH + 14f;
-                            isFirstBlock = false;
-                            continue;
+                            using var img = SKImage.FromBitmap(imgBmp);
+                            if (img is not null)
+                            {
+                                canvas.DrawImage(img, dest, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear), imgPaint);
+                                y += drawH + 14f;
+                                isFirstBlock = false;
+                                continue;
+                            }
                         }
                     }
                 }
@@ -158,8 +162,9 @@ public static class EpubCoverRenderer
         }
 
         using var outImg = SKImage.FromBitmap(surfaceBmp);
+        if (outImg is null) return null;
         using var data = outImg.Encode(SKEncodedImageFormat.Jpeg, 88);
-        return data.ToArray();
+        return data?.ToArray();
     }
 
     private static bool HasRenderableContent(IReadOnlyList<EpubContentBlock> blocks)

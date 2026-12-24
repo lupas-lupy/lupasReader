@@ -13,9 +13,14 @@ public sealed record ExplorerBookmark(
 /// </summary>
 public sealed class ExplorerRepository
 {
+    public const int DefaultMaxCachedCovers = 5000;
+
     private readonly AppDatabase _db;
-    private readonly object _lock = new();
-    private static readonly string PathCollation = OperatingSystem.IsWindows() ? "COLLATE NOCASE" : "";
+    private static readonly string PathCollation = AppDatabase.PathCollation;
+    private int _upsertsSincePrune;
+
+    internal int MaxCachedCovers { get; set; } = DefaultMaxCachedCovers;
+    internal int PruneBatchInterval { get; set; } = 64;
 
     public ExplorerRepository(AppDatabase db)
     {
@@ -27,7 +32,7 @@ public sealed class ExplorerRepository
 
     public byte[]? GetCover(string filePath, long fileSize, long modifiedTicks)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -49,7 +54,7 @@ public sealed class ExplorerRepository
         string normalizedFolder = NormalizeFolder(folderPath);
         string now = DateTime.UtcNow.ToString("O");
 
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var tx = conn.BeginTransaction();
@@ -93,8 +98,59 @@ public sealed class ExplorerRepository
                 insertCmd.ExecuteNonQuery();
             }
 
+            if (++_upsertsSincePrune >= Math.Max(1, PruneBatchInterval))
+            {
+                _upsertsSincePrune = 0;
+                PruneExcessCoversCore(conn, tx, MaxCachedCovers);
+            }
+
             tx.Commit();
         }
+    }
+
+    public int PruneExcessCovers(int? maxEntries = null)
+    {
+        int limit = Math.Max(0, maxEntries ?? MaxCachedCovers);
+        lock (_db.SyncRoot)
+        {
+            using var conn = _db.CreateConnection();
+            using var tx = conn.BeginTransaction();
+            int removed = PruneExcessCoversCore(conn, tx, limit);
+            tx.Commit();
+            return removed;
+        }
+    }
+
+    private static int PruneExcessCoversCore(SqliteConnection conn, SqliteTransaction tx, int maxEntries)
+    {
+        if (maxEntries <= 0)
+        {
+            using var clearCmd = conn.CreateCommand();
+            clearCmd.Transaction = tx;
+            clearCmd.CommandText = "DELETE FROM ExplorerCovers;";
+            return clearCmd.ExecuteNonQuery();
+        }
+
+        using var countCmd = conn.CreateCommand();
+        countCmd.Transaction = tx;
+        countCmd.CommandText = "SELECT COUNT(*) FROM ExplorerCovers;";
+        long total = Convert.ToInt64(countCmd.ExecuteScalar());
+        long excess = total - maxEntries;
+        if (excess <= 0)
+            return 0;
+
+        using var deleteCmd = conn.CreateCommand();
+        deleteCmd.Transaction = tx;
+        deleteCmd.CommandText = """
+            DELETE FROM ExplorerCovers
+            WHERE FilePath IN (
+                SELECT FilePath FROM ExplorerCovers
+                ORDER BY UpdatedUtc ASC, rowid ASC
+                LIMIT @excess
+            );
+            """;
+        deleteCmd.Parameters.AddWithValue("@excess", excess);
+        return deleteCmd.ExecuteNonQuery();
     }
 
     public int DeleteCoversInFolder(string folderPath)
@@ -106,7 +162,7 @@ public sealed class ExplorerRepository
             ? escaped + "%"
             : escaped + escapedSep + "%";
 
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -123,7 +179,7 @@ public sealed class ExplorerRepository
 
     public int ClearAllCovers()
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -134,7 +190,7 @@ public sealed class ExplorerRepository
 
     public List<ExplorerBookmark> GetAllBookmarks()
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             var list = new List<ExplorerBookmark>();
             using var conn = _db.CreateConnection();
@@ -160,7 +216,7 @@ public sealed class ExplorerRepository
     public bool IsBookmarked(string folderPath)
     {
         string normalized = NormalizeFolder(folderPath);
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -174,7 +230,7 @@ public sealed class ExplorerRepository
     {
         string normalized = NormalizeFolder(folderPath);
         string now = DateTime.UtcNow.ToString("O");
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -198,7 +254,7 @@ public sealed class ExplorerRepository
 
     public void UpdateBookmarkComment(long id, string comment)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -211,7 +267,7 @@ public sealed class ExplorerRepository
 
     public void DeleteBookmark(long id)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -224,7 +280,7 @@ public sealed class ExplorerRepository
     public void DeleteBookmarkByPath(string folderPath)
     {
         string normalized = NormalizeFolder(folderPath);
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();

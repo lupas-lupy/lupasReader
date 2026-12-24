@@ -44,12 +44,12 @@
         <!-- Buscador, Ordenación y Acciones -->
         <WrapPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
           <TextBox x:Name="LibrarySearchBox"
+                   Classes="search-filter"
+                   Classes.filter-active="{Binding Library.HasSearchQuery}"
                    Text="{Binding Library.SearchQuery}"
                    Watermark="{Binding Loc[library.search]}"
                    Width="220" Margin="0,0,8,0"
-                   Background="{DynamicResource BgInputBrush}"
                    Foreground="{DynamicResource TextPrimaryBrush}"
-                   BorderBrush="{DynamicResource BorderSubtleBrush}"
                    CornerRadius="6" Padding="10,6" />
 
           <ComboBox SelectedIndex="{Binding Library.SortIndex}"
@@ -624,7 +624,7 @@
               <ItemsControl ItemsSource="{Binding Library.TagChoices}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:LibraryTagChoiceViewModel">
-                    <CheckBox IsChecked="{Binding IsChecked}" Content="{Binding Name}" Margin="0,2" />
+                    <CheckBox IsChecked="{Binding IsChecked}" IsThreeState="{Binding IsThreeState}" Content="{Binding Name}" Margin="0,2" />
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>

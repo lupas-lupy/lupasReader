@@ -36,7 +36,7 @@ public sealed partial class StarDictDictionary
     private readonly int _offsetBits;
     private readonly string _sameTypeSequence;
 
-    private List<StarDictEntry>? _entries;
+    private volatile List<StarDictEntry>? _entries;
     private DictZipHeader? _dzHeader;
 
     public string BookName { get; }
@@ -136,11 +136,12 @@ public sealed partial class StarDictDictionary
 
         if (matches.Count == 0)
         {
-            // Folded accent-insensitive scan as fallback
-            string folded = RemoveDiacritics(clean);
-            foreach (var entry in _entries)
+            // O(1) folded accent-insensitive index lookup (built lazily on first miss).
+            var foldedIndex = EnsureFoldedIndex();
+            string folded = RemoveDiacritics(clean).ToLowerInvariant();
+            if (foldedIndex.TryGetValue(folded, out var foldedMatches))
             {
-                if (string.Equals(RemoveDiacritics(entry.Word), folded, StringComparison.OrdinalIgnoreCase))
+                foreach (var entry in foldedMatches)
                 {
                     if (seenOffsets.Add(entry.Offset))
                         matches.Add(entry);
@@ -193,6 +194,26 @@ public sealed partial class StarDictDictionary
         }
     }
 
+    private const long MaxIdxBytes = 128L * 1024 * 1024;
+    private const int MaxEntrySizeBytes = 16 * 1024 * 1024;
+    private const int MaxInitialEntryCapacity = 1_000_000;
+
+    private static byte[] ReadStreamBounded(Stream stream, long maxBytes)
+    {
+        using var ms = new MemoryStream();
+        byte[] buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+                throw new InvalidDataException("StarDict compressed stream exceeds maximum allowed size.");
+            ms.Write(buffer, 0, read);
+        }
+        return ms.ToArray();
+    }
+
     private void EnsureLoaded()
     {
         lock (_sync)
@@ -204,16 +225,19 @@ public sealed partial class StarDictDictionary
             {
                 using var fs = new FileStream(_idxPath, FileMode.Open, FileAccess.Read, FileShare.Read);
                 using var gz = new GZipStream(fs, CompressionMode.Decompress);
-                using var ms = new MemoryStream();
-                gz.CopyTo(ms);
-                idxBytes = ms.ToArray();
+                idxBytes = ReadStreamBounded(gz, MaxIdxBytes);
             }
             else
             {
+                var info = new FileInfo(_idxPath);
+                if (info.Length > MaxIdxBytes)
+                    throw new InvalidDataException("StarDict index file exceeds maximum allowed size.");
                 idxBytes = File.ReadAllBytes(_idxPath);
             }
 
-            var list = new List<StarDictEntry>(Math.Max(16, WordCount));
+            int maxFromIdx = idxBytes.Length / 6 + 16;
+            int initialCap = Math.Clamp(WordCount, 16, Math.Min(MaxInitialEntryCapacity, maxFromIdx));
+            var list = new List<StarDictEntry>(initialCap);
             int pos = 0;
             int offsetLen = _offsetBits == 64 ? 8 : 4;
 
@@ -231,23 +255,55 @@ public sealed partial class StarDictDictionary
                     : BinaryPrimitives.ReadUInt32BigEndian(idxBytes.AsSpan(pos, 4));
                 pos += offsetLen;
 
-                int size = (int)BinaryPrimitives.ReadUInt32BigEndian(idxBytes.AsSpan(pos, 4));
+                uint rawSize = BinaryPrimitives.ReadUInt32BigEndian(idxBytes.AsSpan(pos, 4));
                 pos += 4;
 
-                if (!string.IsNullOrEmpty(word) && size > 0)
-                    list.Add(new StarDictEntry { Word = word, Offset = offset, Size = size });
+                if (!string.IsNullOrEmpty(word) && offset >= 0 && rawSize > 0 && rawSize <= MaxEntrySizeBytes)
+                    list.Add(new StarDictEntry { Word = word, Offset = offset, Size = (int)rawSize });
             }
 
             list.Sort((a, b) => string.Compare(a.Word, b.Word, StringComparison.OrdinalIgnoreCase));
-            _entries = list;
 
             if (_isDictDz)
                 _dzHeader = DictZipHeader.TryRead(_dictPath);
+
+            _entries = list;
+        }
+    }
+
+    private Dictionary<string, List<StarDictEntry>>? _foldedIndex;
+
+    private Dictionary<string, List<StarDictEntry>> EnsureFoldedIndex()
+    {
+        var existing = Volatile.Read(ref _foldedIndex);
+        if (existing is not null) return existing;
+
+        lock (_sync)
+        {
+            if (_foldedIndex is not null) return _foldedIndex;
+            var entries = _entries ?? [];
+            var map = new Dictionary<string, List<StarDictEntry>>(StringComparer.Ordinal);
+            foreach (var entry in entries)
+            {
+                string key = RemoveDiacritics(entry.Word).ToLowerInvariant();
+                if (!map.TryGetValue(key, out var list))
+                {
+                    list = [];
+                    map[key] = list;
+                }
+                if (list.Count < 4)
+                    list.Add(entry);
+            }
+            Volatile.Write(ref _foldedIndex, map);
+            return map;
         }
     }
 
     private string? ReadDefinition(StarDictEntry entry)
     {
+        if (entry.Offset < 0 || entry.Size <= 0 || entry.Size > MaxEntrySizeBytes)
+            return null;
+
         try
         {
             byte[] raw;
@@ -260,10 +316,18 @@ public sealed partial class StarDictDictionary
             else
             {
                 using var fs = new FileStream(_dictPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (entry.Offset >= fs.Length) return null;
                 fs.Seek(entry.Offset, SeekOrigin.Begin);
-                raw = new byte[entry.Size];
-                int read = fs.Read(raw, 0, raw.Length);
-                if (read < raw.Length) Array.Resize(ref raw, read);
+                int toRead = (int)Math.Min(entry.Size, fs.Length - entry.Offset);
+                raw = new byte[toRead];
+                int total = 0;
+                while (total < toRead)
+                {
+                    int read = fs.Read(raw, total, toRead - total);
+                    if (read <= 0) break;
+                    total += read;
+                }
+                if (total < raw.Length) Array.Resize(ref raw, total);
             }
 
             return FormatEntryBytes(raw);
@@ -278,40 +342,118 @@ public sealed partial class StarDictDictionary
     {
         if (raw.Length == 0) return "";
 
-        char typeChar = !string.IsNullOrEmpty(_sameTypeSequence) ? _sameTypeSequence[0] : (char)raw[0];
-        int startOffset = string.IsNullOrEmpty(_sameTypeSequence) ? 1 : 0;
-        if (startOffset >= raw.Length) return "";
+        var parts = new List<string>();
+        int pos = 0;
 
-        string text = Encoding.UTF8.GetString(raw, startOffset, raw.Length - startOffset);
-        if (typeChar is 'h' or 'g' or 'x')
+        if (!string.IsNullOrEmpty(_sameTypeSequence))
         {
-            text = HtmlBreakRegex().Replace(text, "\n");
-            text = HtmlLineEndRegex().Replace(text, "\n");
-            text = HtmlBlockEndRegex().Replace(text, "\n\n");
-            text = HtmlTagRegex().Replace(text, "");
-            text = WebUtility.HtmlDecode(text);
+            for (int i = 0; i < _sameTypeSequence.Length && pos < raw.Length; i++)
+            {
+                char typeChar = _sameTypeSequence[i];
+                bool isLast = i == _sameTypeSequence.Length - 1;
+                if (!ReadAndFormatField(raw, ref pos, typeChar, isLast, parts))
+                    break;
+            }
+        }
+        else
+        {
+            while (pos < raw.Length)
+            {
+                char typeChar = (char)raw[pos++];
+                if (!ReadAndFormatField(raw, ref pos, typeChar, isLast: false, parts))
+                    break;
+            }
         }
 
-        text = text.Replace("\r\n", "\n");
-        text = InlineSenseBreakRegex().Replace(text, "\n");
-        text = SectionHeaderRegex().Replace(text, "\n\n");
-        text = MultiBlankLinesRegex().Replace(text, "\n\n").Trim();
-        text = NumberedSenseRegex().Replace(text, "${n} - ");
-        return text;
+        if (parts.Count == 0) return "";
+        string combined = string.Join("\n\n", parts);
+        combined = combined.Replace("\r\n", "\n");
+        combined = InlineSenseBreakRegex().Replace(combined, "\n");
+        combined = SectionHeaderRegex().Replace(combined, "\n\n");
+        combined = MultiBlankLinesRegex().Replace(combined, "\n\n").Trim();
+        combined = NumberedSenseRegex().Replace(combined, "${n} - ");
+        return combined;
+    }
+
+    private static bool ReadAndFormatField(byte[] raw, ref int pos, char typeChar, bool isLast, List<string> parts)
+    {
+        if (pos >= raw.Length) return false;
+        bool isBinary = char.IsUpper(typeChar);
+        if (isBinary)
+        {
+            if (isLast)
+            {
+                pos = raw.Length;
+                return false;
+            }
+            if (pos + 4 > raw.Length) return false;
+            uint len = BinaryPrimitives.ReadUInt32BigEndian(raw.AsSpan(pos, 4));
+            pos += 4;
+            if (len > (uint)(raw.Length - pos)) return false;
+            pos += (int)len;
+            return true;
+        }
+
+        int end;
+        if (isLast)
+        {
+            end = raw.Length;
+            while (end > pos && raw[end - 1] == 0)
+                end--;
+        }
+        else
+        {
+            int zero = Array.IndexOf(raw, (byte)0, pos);
+            end = zero >= 0 ? zero : raw.Length;
+        }
+
+        if (end > pos)
+        {
+            string text = Encoding.UTF8.GetString(raw, pos, end - pos);
+            if (typeChar is 'h' or 'g' or 'x' or 'k')
+            {
+                text = HtmlBreakRegex().Replace(text, "\n");
+                text = HtmlLineEndRegex().Replace(text, "\n");
+                text = HtmlBlockEndRegex().Replace(text, "\n\n");
+                text = HtmlTagRegex().Replace(text, "");
+                text = WebUtility.HtmlDecode(text);
+            }
+            text = text.Trim();
+            if (!string.IsNullOrEmpty(text))
+                parts.Add(text);
+        }
+
+        pos = end < raw.Length && raw[end] == 0 ? end + 1 : end;
+        return true;
     }
 
     private static byte[] ReadDictZipRange(string path, DictZipHeader hdr, long offset, int size)
     {
+        if (offset < 0 || size <= 0 || size > MaxEntrySizeBytes || hdr.ChunkLength <= 0)
+            return [];
+        if (offset > long.MaxValue - (size - 1))
+            return [];
+
+        long startChunkL = offset / hdr.ChunkLength;
+        long endChunkL = (offset + size - 1) / hdr.ChunkLength;
+        if (startChunkL < 0 || startChunkL >= hdr.ChunkOffsets.Length || endChunkL < startChunkL)
+            return [];
+
+        int startChunk = (int)startChunkL;
+        int endChunk = (int)Math.Min(endChunkL, hdr.ChunkOffsets.Length - 1);
+        long maxChunkDecomp = Math.Max((long)hdr.ChunkLength * 2, 1024L * 1024);
+
         var output = new byte[size];
         int written = 0;
-        int startChunk = (int)(offset / hdr.ChunkLength);
-        int endChunk = (int)((offset + size - 1) / hdr.ChunkLength);
 
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        for (int c = startChunk; c <= endChunk && c < hdr.ChunkOffsets.Length; c++)
+        for (int c = startChunk; c <= endChunk; c++)
         {
             long chunkFileStart = hdr.DataStart + hdr.ChunkOffsets[c];
             int compressedLen = hdr.ChunkSizes[c];
+            if (compressedLen <= 0 || compressedLen > MaxEntrySizeBytes || chunkFileStart < 0 || chunkFileStart >= fs.Length)
+                break;
+
             fs.Seek(chunkFileStart, SeekOrigin.Begin);
             byte[] comp = new byte[compressedLen];
             int got = 0;
@@ -324,9 +466,7 @@ public sealed partial class StarDictDictionary
 
             using var compMs = new MemoryStream(comp, 0, got);
             using var deflate = new DeflateStream(compMs, CompressionMode.Decompress);
-            using var decompMs = new MemoryStream();
-            deflate.CopyTo(decompMs);
-            byte[] chunkData = decompMs.ToArray();
+            byte[] chunkData = ReadStreamBounded(deflate, maxChunkDecomp);
 
             long chunkLogicalStart = (long)c * hdr.ChunkLength;
             int copyFrom = (int)Math.Max(0, offset - chunkLogicalStart);
@@ -345,10 +485,16 @@ public sealed partial class StarDictDictionary
 
     private static byte[] ReadGZipSequentialRange(string path, long offset, int size)
     {
+        if (offset < 0 || size <= 0 || size > MaxEntrySizeBytes)
+            return [];
+
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var gz = new GZipStream(fs, CompressionMode.Decompress);
         byte[] skip = new byte[8192];
         long remaining = offset;
+        long maxSkip = 512L * 1024 * 1024;
+        if (remaining > maxSkip) return [];
+
         while (remaining > 0)
         {
             int r = gz.Read(skip, 0, (int)Math.Min(skip.Length, remaining));
@@ -447,6 +593,8 @@ public sealed partial class StarDictDictionary
                         {
                             chunkLength = br.ReadUInt16();
                             ushort chunkCount = br.ReadUInt16();
+                            if (slen < 6 + chunkCount * 2 || fs.Position + chunkCount * 2 > extraEnd || fs.Position + chunkCount * 2 > fs.Length)
+                                return null;
                             chunkSizes = new int[chunkCount];
                             for (int i = 0; i < chunkCount; i++)
                                 chunkSizes[i] = br.ReadUInt16();
@@ -585,7 +733,16 @@ public sealed class DictionaryService
 
         var results = new List<DictionaryLookupResult>();
         foreach (var dict in snapshot)
-            results.AddRange(dict.Lookup(word));
+        {
+            try
+            {
+                results.AddRange(dict.Lookup(word));
+            }
+            catch
+            {
+                // Keep searching other dictionaries if one dictionary file is corrupt.
+            }
+        }
         return results;
     }
 }

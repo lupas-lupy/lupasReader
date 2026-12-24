@@ -83,8 +83,9 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
     public bool ShowSkipExistingCheckbox => IsWholeBook && !IsM4bSelected && !MergeIntoSingleFile;
     public bool IsFileTargetMode => !IsWholeBook || MergeIntoSingleFile || IsM4bSelected;
     public bool ShowDualProgress => IsWholeBook && !IsFileTargetMode;
-    public bool ShowSingleProgressOnly => !ShowDualProgress;
+    public bool ShowDownloadFfmpegButton => OperatingSystem.IsWindows();
     public bool NeedsFfmpeg => !IsFfmpegAvailable && (IsMp3Selected || IsM4bSelected || (IsWholeBook && MergeIntoSingleFile));
+    private CancellationTokenSource? _ffmpegDownloadCts;
     public bool CanStartExport => !IsExporting && !IsDownloadingFfmpeg && !NeedsFfmpeg && !string.IsNullOrWhiteSpace(OutputPath);
     public bool CanClickPrimaryButton => !IsExporting && !IsDownloadingFfmpeg && (IsCompleted || CanStartExport);
     public string PrimaryButtonText => IsCompleted ? _loc["common.close"] : _loc["epub.audioExportStart"];
@@ -189,7 +190,6 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         OnPropertyChanged(nameof(ShowSkipExistingCheckbox));
         OnPropertyChanged(nameof(IsFileTargetMode));
         OnPropertyChanged(nameof(ShowDualProgress));
-        OnPropertyChanged(nameof(ShowSingleProgressOnly));
         OnPropertyChanged(nameof(TargetPathLabel));
         OnPropertyChanged(nameof(NeedsFfmpeg));
         OnPropertyChanged(nameof(CanStartExport));
@@ -213,7 +213,6 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsFileTargetMode));
         OnPropertyChanged(nameof(ShowSkipExistingCheckbox));
         OnPropertyChanged(nameof(ShowDualProgress));
-        OnPropertyChanged(nameof(ShowSingleProgressOnly));
         OnPropertyChanged(nameof(NeedsFfmpeg));
         OnPropertyChanged(nameof(CanStartExport));
         OnPropertyChanged(nameof(CanClickPrimaryButton));
@@ -338,20 +337,26 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
     [RelayCommand]
     private async Task DownloadFfmpegAsync()
     {
-        if (IsDownloadingFfmpeg) return;
+        if (IsDownloadingFfmpeg || !OperatingSystem.IsWindows()) return;
         IsDownloadingFfmpeg = true;
         HasError = false;
         StatusMessage = _loc["epub.audioDownloadingFfmpeg"];
         FfmpegDownloadPercent = 0;
 
-        using var cts = new CancellationTokenSource();
+        var localCts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _ffmpegDownloadCts, localCts)?.Cancel();
         try
         {
             var prog = new Progress<double>(p => FfmpegDownloadPercent = p);
-            string? path = await FfmpegHelper.DownloadWindowsFfmpegAsync(prog, cts.Token);
+            string? path = await FfmpegHelper.DownloadWindowsFfmpegAsync(prog, localCts.Token);
             IsFfmpegAvailable = !string.IsNullOrEmpty(path);
             StatusMessage = IsFfmpegAvailable ? "" : _loc["epub.audioFfmpegError"];
             HasError = !IsFfmpegAvailable;
+        }
+        catch (OperationCanceledException)
+        {
+            HasError = false;
+            StatusMessage = _loc["epub.audioExportCancelled"];
         }
         catch (Exception ex)
         {
@@ -360,6 +365,8 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         }
         finally
         {
+            Interlocked.CompareExchange(ref _ffmpegDownloadCts, null, localCts);
+            localCts.Dispose();
             IsDownloadingFfmpeg = false;
         }
     }
@@ -430,7 +437,8 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         ChapterProgressText = "";
         TotalProgressText = "";
 
-        _cts = new CancellationTokenSource();
+        var localCts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _cts, localCts)?.Cancel();
         var progress = new Progress<AudioExportProgress>(p =>
         {
             ChapterProgressPercent = p.ChapterPercent;
@@ -445,11 +453,28 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
                 p.TotalPercent);
         });
 
-        var result = await AudioExportService.ExportAsync(_book, _tts, options, progress, _cts.Token);
-
-        _cts.Dispose();
-        _cts = null;
-        IsExporting = false;
+        AudioExportResult result;
+        try
+        {
+            result = await AudioExportService.ExportAsync(_book, _tts, options, progress, localCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = _loc["epub.audioExportCancelled"];
+            return;
+        }
+        catch (Exception ex)
+        {
+            HasError = true;
+            StatusMessage = ex.Message;
+            return;
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _cts, null, localCts);
+            localCts.Dispose();
+            IsExporting = false;
+        }
 
         if (result.Cancelled)
         {
@@ -471,6 +496,11 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
     [RelayCommand]
     private void CancelOrClose()
     {
+        if (IsDownloadingFfmpeg)
+        {
+            _ffmpegDownloadCts?.Cancel();
+            return;
+        }
         if (IsExporting)
         {
             _cts?.Cancel();

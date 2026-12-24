@@ -193,7 +193,7 @@ public sealed class ImageProcessingService
     // EXPORTACIÓN A CBZ (SkiaSharp + C# puro)
     // ═══════════════════════════════════════════════════════════════
 
-    public byte[] ProcessForExport(byte[] rawBytes, ExportOptions options)
+    public byte[] ProcessForExport(byte[] rawBytes, ExportOptions options, int? pageIndex = null)
     {
         using var decoded = SKBitmap.Decode(rawBytes)
             ?? throw new InvalidOperationException("No se pudo decodificar la imagen.");
@@ -224,8 +224,9 @@ public sealed class ImageProcessingService
                 current = next;
             }
 
-            // 3. Rotación por cómic (90 / 180 / 270)
-            int rot = ((filters.Rotation % 360) + 360) % 360;
+            // 3. Rotación efectiva (por página si existe override, o global del cómic)
+            int rawRot = pageIndex.HasValue ? filters.GetEffectiveRotation(pageIndex.Value) : filters.Rotation;
+            int rot = ((rawRot % 360) + 360) % 360;
             if (rot != 0)
             {
                 var rotated = ApplyRotation(current, rot);

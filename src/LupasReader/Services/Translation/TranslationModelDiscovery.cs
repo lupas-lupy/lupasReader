@@ -105,19 +105,33 @@ public static class TranslationModelDiscovery
         if (decoderPath is null)
             return false;
 
-        if (!File.Exists(Path.Combine(modelDir, "config.json")))
+        if (!FileExistsNonEmpty(Path.Combine(modelDir, "config.json")))
             return false;
 
         if (descriptor.Kind == TranslationModelKind.OpusMt)
         {
-            if (!File.Exists(Path.Combine(modelDir, "source.spm")) ||
-                !File.Exists(Path.Combine(modelDir, "vocab.json")))
+            if (!FileExistsNonEmpty(Path.Combine(modelDir, "source.spm")) ||
+                !FileExistsNonEmpty(Path.Combine(modelDir, "vocab.json")))
                 return false;
         }
         else
         {
-            if (!File.Exists(Path.Combine(modelDir, "sentencepiece.bpe.model")) ||
-                !File.Exists(Path.Combine(modelDir, "tokenizer.json")))
+            if (!FileExistsNonEmpty(Path.Combine(modelDir, "sentencepiece.bpe.model")) ||
+                !FileExistsNonEmpty(Path.Combine(modelDir, "tokenizer.json")))
+                return false;
+        }
+
+        // Verify all additional required files declared by the descriptor (e.g. .onnx_data external weights).
+        foreach (var file in descriptor.Files)
+        {
+            if (file.Optional)
+                continue;
+
+            string local = file.LocalFileName;
+            if (local.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (!FileExistsNonEmpty(Path.Combine(modelDir, local)))
                 return false;
         }
 
@@ -130,12 +144,19 @@ public static class TranslationModelDiscovery
         return true;
     }
 
+    private static bool FileExistsNonEmpty(string fullPath)
+    {
+        if (!File.Exists(fullPath))
+            return false;
+        return new FileInfo(fullPath).Length > 0;
+    }
+
     private static string? FindFirstExisting(string dir, params string[] names)
     {
         foreach (var name in names)
         {
             string full = Path.Combine(dir, name);
-            if (File.Exists(full) && new FileInfo(full).Length > 0)
+            if (FileExistsNonEmpty(full))
                 return full;
         }
         return null;

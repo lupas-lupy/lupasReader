@@ -90,7 +90,7 @@ public sealed class PdfExportService
                     byte[] converted;
                     try
                     {
-                        converted = _imgProc.ProcessForExport(rawBytes!, options);
+                        converted = _imgProc.ProcessForExport(rawBytes!, options, pageIndexes[i]);
                     }
                     catch
                     {

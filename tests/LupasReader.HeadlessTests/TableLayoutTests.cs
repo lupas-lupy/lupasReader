@@ -14,18 +14,7 @@ using LupasReader.ViewModels;
 using LupasReader.Views;
 using Xunit;
 
-[assembly: AvaloniaTestApplication(typeof(LupasReader.Tests.TableLayoutTestAppBuilder))]
-
-namespace LupasReader.Tests;
-
-public class TableLayoutTestAppBuilder
-{
-    public static AppBuilder BuildAvaloniaApp() =>
-        AppBuilder.Configure<App>()
-            .UseSkia()
-            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
-            .WithInterFont();
-}
+namespace LupasReader.HeadlessTests;
 
 public class TableLayoutTests
 {

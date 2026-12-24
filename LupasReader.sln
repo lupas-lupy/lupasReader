@@ -11,6 +11,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0EE4AE67
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LupasReader.Tests", "tests\LupasReader.Tests\LupasReader.Tests.csproj", "{D61D52DD-2559-494B-AD28-31DD8FB1BC98}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LupasReader.HeadlessTests", "tests\LupasReader.HeadlessTests\LupasReader.HeadlessTests.csproj", "{7F3A1E9C-4B2D-4C8A-9E61-5D8B2A4F0C3E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -28,9 +30,14 @@ Global
 		{D61D52DD-2559-494B-AD28-31DD8FB1BC98}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{D61D52DD-2559-494B-AD28-31DD8FB1BC98}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{D61D52DD-2559-494B-AD28-31DD8FB1BC98}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7F3A1E9C-4B2D-4C8A-9E61-5D8B2A4F0C3E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7F3A1E9C-4B2D-4C8A-9E61-5D8B2A4F0C3E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7F3A1E9C-4B2D-4C8A-9E61-5D8B2A4F0C3E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7F3A1E9C-4B2D-4C8A-9E61-5D8B2A4F0C3E}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{B8DA8BDE-49D3-4940-ADCD-ECDB0015899D} = {222DB0D4-9E3E-480C-A7D5-2ADB24684579}
 		{D61D52DD-2559-494B-AD28-31DD8FB1BC98} = {0EE4AE67-A8DF-43AD-BE8C-BAC6CA0733DF}
+		{7F3A1E9C-4B2D-4C8A-9E61-5D8B2A4F0C3E} = {0EE4AE67-A8DF-43AD-BE8C-BAC6CA0733DF}
 	EndGlobalSection
 EndGlobal

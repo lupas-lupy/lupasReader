@@ -28,7 +28,7 @@ public partial class AudioExportWindow : Window
 
     private void OnWindowClosing(object? sender, WindowClosingEventArgs e)
     {
-        if (DataContext is AudioExportDialogViewModel vm && vm.IsExporting)
+        if (DataContext is AudioExportDialogViewModel vm && (vm.IsExporting || vm.IsDownloadingFfmpeg))
         {
             vm.CancelOrCloseCommand.Execute(null);
             e.Cancel = true;

@@ -19,7 +19,7 @@
           <TextBlock Text="{Binding Loc[toolbar.export]}" FontSize="17" FontWeight="Bold"
                      Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
           <Button Grid.Column="1" Classes="tb-icon" Command="{Binding CancelOrCloseCommand}"
-                  IsEnabled="{Binding !IsExporting}" Content="✕" />
+                  Content="✕" />
         </Grid>
 
         <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="6" Padding="10,8">

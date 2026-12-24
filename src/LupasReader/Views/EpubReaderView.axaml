@@ -17,6 +17,9 @@
     <Style Selector="#TocTree /template/ ItemsPresenter">
       <Setter Property="Margin" Value="4,4,4,20" />
     </Style>
+    <Style Selector="#TocTree TextBlock.active">
+      <Setter Property="FontWeight" Value="Bold" />
+    </Style>
   </UserControl.Styles>
 
   <Grid x:Name="RootGrid">
@@ -25,6 +28,7 @@
       <!-- BARRA SUPERIOR -->
       <Border x:Name="TopToolbar"
               Grid.Row="0"
+              ZIndex="30"
               Height="44"
               Background="{DynamicResource BgToolbarBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}"
@@ -126,7 +130,7 @@
       </Border>
 
       <!-- ÁREA PRINCIPAL: TOC + LECTURA -->
-      <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*">
+      <Grid x:Name="MainReadingGrid" Grid.Row="1" ColumnDefinitions="Auto,Auto,*">
         <!-- PANEL LATERAL: ÍNDICE / MARCADORES Y NOTAS -->
         <Border Grid.Column="0"
                 IsVisible="{Binding IsTocVisible}"
@@ -161,7 +165,7 @@
                 <TreeDataTemplate x:DataType="epub:EpubTocItem" ItemsSource="{Binding Children}">
                   <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"
                              FontSize="12.5" Padding="2,3"
-                             FontWeight="{Binding IsActive, Converter={x:Static ObjectConverters.IsNotNull}}"
+                             Classes.active="{Binding IsActive}"
                              Foreground="{DynamicResource TextPrimaryBrush}" />
                 </TreeDataTemplate>
               </TreeView.ItemTemplate>
@@ -315,6 +319,7 @@
       <!-- BARRA INFERIOR -->
       <Border x:Name="BottomBar"
               Grid.Row="2"
+              ZIndex="30"
               Background="{DynamicResource BgToolbarBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}"
               BorderThickness="0,1,0,0"
@@ -437,10 +442,10 @@
                   ToolTip.Tip="{Binding Loc[epub.ttsPlayPause]}">
             <Panel>
               <PathIcon Width="22" Height="22"
-                        IsVisible="{Binding !IsTtsPlaying}"
+                        IsVisible="{Binding !IsTtsActivelySpeaking}"
                         Data="M8,5.5 L19,12 L8,18.5 Z" />
               <PathIcon Width="20" Height="20"
-                        IsVisible="{Binding IsTtsPlaying}"
+                        IsVisible="{Binding IsTtsActivelySpeaking}"
                         Data="M7,5.5 H10.5 V18.5 H7 Z M13.5,5.5 H17 V18.5 H13.5 Z" />
             </Panel>
           </Button>

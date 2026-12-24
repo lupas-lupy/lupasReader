@@ -87,7 +87,7 @@ public partial class ReaderView : UserControl
         {
             _cursorHideTimer.Stop();
             if (_vm is { IsFullscreen: true, IsEffectsOpen: false, IsMetadataOpen: false, ThumbsVisible: false })
-                Cursor = new Cursor(StandardCursorType.None);
+                Cursor = NoneCursor;
         };
 
         AddHandler(PointerMovedEvent, OnRootPointerMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -103,9 +103,35 @@ public partial class ReaderView : UserControl
         OcrDialogPanel.RenderTransform = _ocrDialogTransform;
     }
 
+    private static Cursor? _noneCursor;
+    private static Cursor? _waitCursor;
+    private static Cursor NoneCursor => _noneCursor ??= new(StandardCursorType.None);
+    private static Cursor WaitCursor => _waitCursor ??= new(StandardCursorType.Wait);
+    private bool _vmSubscribed;
+
+    private void SubscribeVmEvents()
+    {
+        if (_vm is null || _vmSubscribed) return;
+        _vm.PropertyChanged += OnVmPropertyChanged;
+        _vm.WebtoonPageJumpRequested += ScrollWebtoonToPage;
+        _vmSubscribed = true;
+    }
+
+    private void UnsubscribeVmEvents()
+    {
+        if (_vm is null || !_vmSubscribed) return;
+        _vm.PropertyChanged -= OnVmPropertyChanged;
+        _vm.WebtoonPageJumpRequested -= ScrollWebtoonToPage;
+        _vmSubscribed = false;
+    }
+
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        SubscribeVmEvents();
+        ApplyBarsLayoutMode();
+        ApplyThumbsCursor();
+        UpdateBusyCursor();
         if (_shiftTrackingWindow is not null) return;
         var top = TopLevel.GetTopLevel(this);
         if (top is null) return;
@@ -118,6 +144,12 @@ public partial class ReaderView : UserControl
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        _topHideTimer.Stop();
+        _bottomHideTimer.Stop();
+        _cursorHideTimer.Stop();
+        _hasSmoothWebtoonTarget = false;
+        Cursor = Cursor.Default;
+        UnsubscribeVmEvents();
         if (_shiftTrackingWindow is null) return;
         _shiftTrackingWindow.KeyDown -= OnWindowKeyDownForShift;
         _shiftTrackingWindow.KeyUp -= OnWindowKeyUpForShift;
@@ -148,20 +180,12 @@ public partial class ReaderView : UserControl
 
     protected override void OnDataContextChanged(EventArgs e)
     {
-        if (_vm is not null)
-        {
-            _vm.PropertyChanged -= OnVmPropertyChanged;
-            _vm.WebtoonPageJumpRequested -= ScrollWebtoonToPage;
-        }
+        UnsubscribeVmEvents();
 
         base.OnDataContextChanged(e);
         _vm = DataContext as ReaderViewModel;
 
-        if (_vm is not null)
-        {
-            _vm.PropertyChanged += OnVmPropertyChanged;
-            _vm.WebtoonPageJumpRequested += ScrollWebtoonToPage;
-        }
+        SubscribeVmEvents();
 
         ApplyBarsLayoutMode();
         ApplyThumbsCursor();
@@ -253,7 +277,7 @@ public partial class ReaderView : UserControl
     private void ApplyThumbsCursor()
     {
         var cursor = _vm is { IsLoadingThumbnails: true }
-            ? new Cursor(StandardCursorType.Wait)
+            ? WaitCursor
             : Cursor.Default;
         ThumbsPanel.Cursor = cursor;
         ThumbsScroll.Cursor = cursor;
@@ -382,12 +406,12 @@ public partial class ReaderView : UserControl
                 }
             }
 
-            _vm.CurrentIndex = targetIndex;
+            _vm.NotifyWebtoonCurrentPage(targetIndex);
             Dispatcher.UIThread.Post(() =>
             {
                 if (seq != _webtoonSyncSeq) return;
                 if (_vm is not null && _vm.IsWebtoonMode)
-                    _vm.CurrentIndex = targetIndex;
+                    _vm.NotifyWebtoonCurrentPage(targetIndex);
                 _isSyncingWebtoonPage = false;
             }, DispatcherPriority.Background);
         }, DispatcherPriority.Loaded);
@@ -674,7 +698,7 @@ public partial class ReaderView : UserControl
         {
             _vm.EnsureWebtoonRangeLoaded(page.Index, ahead: 2);
             if (!_isSyncingWebtoonPage && e.EffectiveViewport.Y >= -100 && e.EffectiveViewport.Y < 400)
-                _vm.CurrentIndex = page.Index;
+                _vm.NotifyWebtoonCurrentPage(page.Index);
         }
     }
 
@@ -969,6 +993,15 @@ public partial class ReaderView : UserControl
         return new Rect(x, y, w, h);
     }
 
+    internal static Rect ComputeProjectedRect(Point topLeft, Point bottomRight)
+    {
+        double left = Math.Min(topLeft.X, bottomRight.X);
+        double top = Math.Min(topLeft.Y, bottomRight.Y);
+        double right = Math.Max(topLeft.X, bottomRight.X);
+        double bottom = Math.Max(topLeft.Y, bottomRight.Y);
+        return new Rect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
+    }
+
     private async Task<SkiaSharp.SKBitmap?> CaptureWebtoonRegionAsync(Rect overlayRect)
     {
         if (_vm is null) return null;
@@ -981,9 +1014,12 @@ public partial class ReaderView : UserControl
             if (img is null || img.Bounds.Width <= 0 || img.Bounds.Height <= 0) continue;
 
             var topLeft = img.TranslatePoint(new Point(0, 0), OcrSelectionOverlay);
-            if (!topLeft.HasValue) continue;
+            var bottomRight = img.TranslatePoint(new Point(img.Bounds.Width, img.Bounds.Height), OcrSelectionOverlay);
+            if (!topLeft.HasValue || !bottomRight.HasValue) continue;
 
-            var imgRectInOverlay = new Rect(topLeft.Value, img.Bounds.Size);
+            var imgRectInOverlay = ComputeProjectedRect(topLeft.Value, bottomRight.Value);
+            if (imgRectInOverlay.Width <= 0 || imgRectInOverlay.Height <= 0) continue;
+
             var inter = imgRectInOverlay.Intersect(overlayRect);
             if (inter.Width >= 2 && inter.Height >= 2)
                 hits.Add((page.Index, inter, imgRectInOverlay));
@@ -1003,16 +1039,15 @@ public partial class ReaderView : UserControl
             int destW = Math.Clamp((int)Math.Ceiling(overlayRect.Width / scale), 1, 8192);
             int destH = Math.Clamp((int)Math.Ceiling(overlayRect.Height / scale), 1, 8192);
             var result = new SkiaSharp.SKBitmap(new SkiaSharp.SKImageInfo(destW, destH, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul));
-            using var canvas = new SkiaSharp.SKCanvas(result);
-            canvas.Clear(SkiaSharp.SKColors.White);
-
-            var ownedFilters = new List<SkiaSharp.SKColorFilter>();
-            using var paint = Controls.ComicCanvasControl.CreateFilteredPaintStatic(
-                CanvasControl.PreviewOriginal, _vm.Brightness, _vm.Contrast, _vm.Sharp, _vm.Gamma,
-                _vm.BlackLevel, _vm.Exposure, _vm.TempOriginal, _vm.TempIntended, _vm.Saturation,
-                _vm.GrayscaleCleanFilter, _vm.WarmPaperFilter, _vm.InvertColorsFilter, ownedFilters);
             try
             {
+                using var canvas = new SkiaSharp.SKCanvas(result);
+                canvas.Clear(SkiaSharp.SKColors.White);
+
+                using var paintScope = Controls.ComicCanvasControl.CreateFilteredPaintScope(
+                    _vm.IsPreviewOriginal, _vm.Brightness, _vm.Contrast, _vm.Sharp, _vm.Gamma,
+                    _vm.BlackLevel, _vm.Exposure, _vm.TempOriginal, _vm.TempIntended, _vm.Saturation,
+                    _vm.GrayscaleCleanFilter, _vm.WarmPaperFilter, _vm.InvertColorsFilter);
                 var sampling = new SkiaSharp.SKSamplingOptions(SkiaSharp.SKFilterMode.Linear, SkiaSharp.SKMipmapMode.Linear);
                 foreach (var hit in hits)
                 {
@@ -1041,22 +1076,22 @@ public partial class ReaderView : UserControl
 
                         using var skImg = SkiaSharp.SKImage.FromBitmap(bmp);
                         if (skImg is not null)
-                            canvas.DrawImage(skImg, srcRect, dstRect, sampling, paint);
+                            canvas.DrawImage(skImg, srcRect, dstRect, sampling, paintScope.Paint);
                     }
                     finally
                     {
                         shared?.Release();
                     }
                 }
-            }
-            finally
-            {
-                foreach (var f in ownedFilters)
-                    f.Dispose();
-            }
 
-            canvas.Flush();
-            return result;
+                canvas.Flush();
+                return result;
+            }
+            catch
+            {
+                result.Dispose();
+                throw;
+            }
         }
         finally
         {
@@ -1076,11 +1111,20 @@ public partial class ReaderView : UserControl
 
     private async void OcrCopyBtn_Click(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null || string.IsNullOrWhiteSpace(_vm.OcrResultText)) return;
-        if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+        var vm = _vm;
+        if (vm is null || string.IsNullOrWhiteSpace(vm.OcrResultText)) return;
+        try
         {
-            await cb.SetTextAsync(_vm.OcrResultText);
-            _vm.ShowHud(_vm.Loc["ocr.copied"], force: true);
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+            {
+                await cb.SetTextAsync(vm.OcrResultText);
+                vm.ShowHud(vm.Loc["ocr.copied"], force: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            vm.LogService?.Warn("Clipboard", "Failed copying OCR text", ex);
+            vm.ShowHud(ex.Message, force: true);
         }
     }
 
@@ -1319,10 +1363,10 @@ public partial class ReaderView : UserControl
     private void UpdateBusyCursor()
     {
         OcrDialogPanel.Cursor = _vm is { IsOcrTranslating: true }
-            ? new Cursor(StandardCursorType.Wait)
+            ? WaitCursor
             : Cursor.Default;
         GuidedPanelTextPanel.Cursor = _vm is { IsGuidedPanelTextLoading: true }
-            ? new Cursor(StandardCursorType.Wait)
+            ? WaitCursor
             : Cursor.Default;
     }
 
@@ -1423,21 +1467,39 @@ public partial class ReaderView : UserControl
 
     private async void GuidedPanelCopyOriginal_Click(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null || string.IsNullOrWhiteSpace(_vm.GuidedPanelOcrText)) return;
-        if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+        var vm = _vm;
+        if (vm is null || string.IsNullOrWhiteSpace(vm.GuidedPanelOcrText)) return;
+        try
         {
-            await cb.SetTextAsync(_vm.GuidedPanelOcrText);
-            _vm.ShowHud(_vm.Loc["ocr.copied"], force: true);
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+            {
+                await cb.SetTextAsync(vm.GuidedPanelOcrText);
+                vm.ShowHud(vm.Loc["ocr.copied"], force: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            vm.LogService?.Warn("Clipboard", "Failed copying guided OCR text", ex);
+            vm.ShowHud(ex.Message, force: true);
         }
     }
 
     private async void GuidedPanelCopyTranslated_Click(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null || string.IsNullOrWhiteSpace(_vm.GuidedPanelTranslatedText)) return;
-        if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+        var vm = _vm;
+        if (vm is null || string.IsNullOrWhiteSpace(vm.GuidedPanelTranslatedText)) return;
+        try
         {
-            await cb.SetTextAsync(_vm.GuidedPanelTranslatedText);
-            _vm.ShowHud(_vm.Loc["translation.copied"], force: true);
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+            {
+                await cb.SetTextAsync(vm.GuidedPanelTranslatedText);
+                vm.ShowHud(vm.Loc["translation.copied"], force: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            vm.LogService?.Warn("Clipboard", "Failed copying guided translated text", ex);
+            vm.ShowHud(ex.Message, force: true);
         }
     }
 

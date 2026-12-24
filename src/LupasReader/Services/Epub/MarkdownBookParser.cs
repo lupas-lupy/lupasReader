@@ -45,7 +45,7 @@ public static partial class MarkdownBookParser
         else
         {
             var currentBlocks = new List<EpubContentBlock>();
-            string currentTitle = docTitle ?? fallbackTitle;
+            string currentTitle = splitLevel == 1 ? fallbackTitle : (docTitle ?? fallbackTitle);
             EpubTocItem? currentToc = null;
 
             void FlushChapter()
@@ -442,13 +442,15 @@ public static partial class MarkdownBookParser
         var htmlBuf = new List<string> { lines[startIndex] };
         int i = startIndex + 1;
 
-        if (!selfClosing && !firstTrimmed.Contains(closeMarker, StringComparison.OrdinalIgnoreCase))
+        if (!selfClosing)
         {
-            int depth = 1;
             string openPrefix = $"<{tag}";
+            int depth = CountTagOccurrences(firstTrimmed, openPrefix) - CountTagOccurrences(firstTrimmed, closeMarker);
             while (i < lines.Length && depth > 0)
             {
                 string cur = lines[i];
+                if (string.IsNullOrWhiteSpace(cur))
+                    break;
                 htmlBuf.Add(cur);
                 depth += CountTagOccurrences(cur, openPrefix) - CountTagOccurrences(cur, closeMarker);
                 i++;
@@ -457,7 +459,7 @@ public static partial class MarkdownBookParser
 
         string rawHtml = NormalizeHtmlVoidTags(string.Join("\n", htmlBuf));
         string wrapped = $"<html><body>{rawHtml}</body></html>";
-        var parsedBlocks = EpubHtmlParser.Parse(wrapped, "md://html");
+        var parsedBlocks = EpubHtmlParser.Parse(wrapped, "");
         foreach (var blk in parsedBlocks)
         {
             int level = blk.Kind switch
@@ -485,11 +487,18 @@ public static partial class MarkdownBookParser
         while ((idx = line.IndexOf(token, idx, StringComparison.OrdinalIgnoreCase)) >= 0)
         {
             int after = idx + token.Length;
-            if (token.StartsWith("</", StringComparison.Ordinal) ||
-                after >= line.Length ||
-                line[after] is ' ' or '\t' or '>' or '/')
+            if (token.StartsWith("</", StringComparison.Ordinal))
             {
                 count++;
+                idx = after;
+                continue;
+            }
+            if (after >= line.Length || line[after] is ' ' or '\t' or '>' or '/')
+            {
+                int gt = line.IndexOf('>', after);
+                bool isSelfClosed = gt > idx && line[gt - 1] == '/';
+                if (!isSelfClosed)
+                    count++;
             }
             idx = after;
         }
@@ -515,6 +524,12 @@ public static partial class MarkdownBookParser
 
             if (m.Groups["code"].Success)
                 result.Add(new EpubInlineSpan(m.Groups["code"].Value, Code: true));
+            else if (m.Groups["imgAlt"].Success || m.Groups["imgSrc"].Success)
+            {
+                string alt = m.Groups["imgAlt"].Value;
+                if (!string.IsNullOrEmpty(alt))
+                    result.Add(new EpubInlineSpan(DecodeEntitiesIfAny(alt), Italic: true));
+            }
             else if (m.Groups["bi"].Success)
                 AppendHtmlInlineSegment(result, m.Groups["bi"].Value, bold: true, italic: true, underline: false);
             else if (m.Groups["bold"].Success)
@@ -526,7 +541,10 @@ public static partial class MarkdownBookParser
             else if (m.Groups["italic2"].Success)
                 AppendHtmlInlineSegment(result, m.Groups["italic2"].Value, bold: false, italic: true, underline: false);
             else if (m.Groups["link"].Success)
-                AppendHtmlInlineSegment(result, m.Groups["link"].Value, bold: false, italic: false, underline: true);
+            {
+                string? url = m.Groups["linkUrl"].Success ? m.Groups["linkUrl"].Value : null;
+                AppendHtmlInlineSegment(result, m.Groups["link"].Value, bold: false, italic: false, underline: true, linkHref: url);
+            }
 
             pos = m.Index + m.Length;
         }
@@ -542,7 +560,8 @@ public static partial class MarkdownBookParser
         string segment,
         bool bold,
         bool italic,
-        bool underline)
+        bool underline,
+        string? linkHref = null)
     {
         if (string.IsNullOrEmpty(segment)) return;
 
@@ -550,7 +569,7 @@ public static partial class MarkdownBookParser
         {
             string decoded = DecodeEntitiesIfAny(segment);
             if (!string.IsNullOrEmpty(decoded))
-                output.Add(new EpubInlineSpan(decoded, Bold: bold, Italic: italic, Underline: underline));
+                output.Add(new EpubInlineSpan(decoded, Bold: bold, Italic: italic, Underline: underline, LinkHref: linkHref));
             return;
         }
 
@@ -559,6 +578,7 @@ public static partial class MarkdownBookParser
         bool it = italic;
         bool u = underline;
         bool c = false;
+        string? activeHref = linkHref;
 
         foreach (Match m in InlineHtmlTagRegex().Matches(segment))
         {
@@ -566,7 +586,7 @@ public static partial class MarkdownBookParser
             {
                 string plain = DecodeEntitiesIfAny(segment[pos..m.Index]);
                 if (!string.IsNullOrEmpty(plain))
-                    output.Add(new EpubInlineSpan(plain, Bold: b, Italic: it, Code: c, Underline: u));
+                    output.Add(new EpubInlineSpan(plain, Bold: b, Italic: it, Code: c, Underline: u, LinkHref: activeHref));
             }
 
             bool isClosing = m.Groups["close"].Success;
@@ -589,10 +609,21 @@ public static partial class MarkdownBookParser
                     c = !isClosing;
                     break;
                 case "a":
-                    u = !isClosing || underline;
+                    if (isClosing)
+                    {
+                        u = underline;
+                        activeHref = linkHref;
+                    }
+                    else
+                    {
+                        u = true;
+                        var hm = HtmlHrefAttrRegex().Match(m.Value);
+                        if (hm.Success)
+                            activeHref = DecodeEntitiesIfAny(hm.Groups[1].Success ? hm.Groups[1].Value : hm.Groups[2].Value);
+                    }
                     break;
                 case "br":
-                    output.Add(new EpubInlineSpan("\n", Bold: b, Italic: it, Code: c, Underline: u));
+                    output.Add(new EpubInlineSpan("\n", Bold: b, Italic: it, Code: c, Underline: u, LinkHref: activeHref));
                     break;
             }
 
@@ -603,7 +634,7 @@ public static partial class MarkdownBookParser
         {
             string tail = DecodeEntitiesIfAny(segment[pos..]);
             if (!string.IsNullOrEmpty(tail))
-                output.Add(new EpubInlineSpan(tail, Bold: b, Italic: it, Code: c, Underline: u));
+                output.Add(new EpubInlineSpan(tail, Bold: b, Italic: it, Code: c, Underline: u, LinkHref: activeHref));
         }
     }
 
@@ -613,18 +644,64 @@ public static partial class MarkdownBookParser
     private static string StripInlineMarkers(string text)
         => string.Concat(ParseInlines(text).Select(s => s.Text)).Trim();
 
-    private static byte[]? ResolveLocalImage(string baseDir, string relPath)
+    private const long MaxLocalImageBytes = 50L * 1024 * 1024;
+
+    private static readonly HashSet<string> AllowedLocalImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"
+    };
+
+    internal static byte[]? ResolveLocalImage(string baseDir, string relPath)
     {
         if (string.IsNullOrWhiteSpace(baseDir) || string.IsNullOrWhiteSpace(relPath))
             return null;
         try
         {
-            var decoded = Uri.UnescapeDataString(relPath).Trim().Trim('<', '>');
-            if (Path.IsPathRooted(decoded))
-                return File.Exists(decoded) ? File.ReadAllBytes(decoded) : null;
+            string decoded = Uri.UnescapeDataString(relPath).Trim().Trim('<', '>');
+            if (string.IsNullOrWhiteSpace(decoded))
+                return null;
 
-            var full = Path.GetFullPath(Path.Combine(baseDir, decoded));
-            return File.Exists(full) ? File.ReadAllBytes(full) : null;
+            // Reject URL schemes, UNC paths, rooted paths, and Windows drive-relative paths (e.g. "C:foo.png").
+            if (decoded.Contains("://", StringComparison.Ordinal) ||
+                decoded.StartsWith(@"\\", StringComparison.Ordinal) ||
+                decoded.StartsWith("//", StringComparison.Ordinal) ||
+                Path.IsPathRooted(decoded) ||
+                (decoded.Length >= 2 && decoded[1] == ':'))
+                return null;
+
+            string baseFull = Path.GetFullPath(baseDir);
+            string baseWithSep = baseFull.EndsWith(Path.DirectorySeparatorChar)
+                ? baseFull
+                : baseFull + Path.DirectorySeparatorChar;
+
+            string full = Path.GetFullPath(Path.Combine(baseFull, decoded));
+            var comparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            if (!full.StartsWith(baseWithSep, comparison))
+                return null;
+
+            string ext = Path.GetExtension(full);
+            if (!AllowedLocalImageExtensions.Contains(ext) || !File.Exists(full))
+                return null;
+
+            var info = new FileInfo(full);
+            if (info.Length <= 0 || info.Length > MaxLocalImageBytes)
+                return null;
+
+            using var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var ms = new MemoryStream((int)Math.Min(info.Length, 1024 * 1024));
+            byte[] buffer = new byte[81920];
+            long total = 0;
+            int read;
+            while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                total += read;
+                if (total > MaxLocalImageBytes)
+                    return null;
+                ms.Write(buffer, 0, read);
+            }
+            return ms.ToArray();
         }
         catch
         {
@@ -650,8 +727,11 @@ public static partial class MarkdownBookParser
     [GeneratedRegex(@"^\s*(?:[-*+]|\d+\.)\s+(?<text>.+)$")]
     private static partial Regex ListItemRegex();
 
-    [GeneratedRegex(@"`(?<code>[^`]+)`|\*\*\*(?<bi>[^*]+)\*\*\*|\*\*(?<bold>[^*]+)\*\*|__(?<bold2>[^_]+)__|\*(?<italic>[^*]+)\*|_(?<italic2>[^_]+)_|\[(?<link>[^\]]+)\]\([^)]+\)")]
+    [GeneratedRegex(@"`(?<code>[^`]+)`|!\[(?<imgAlt>[^\]]*)\]\((?<imgSrc>[^)\s]+)(?:\s+""[^""]*"")?\)|\*\*\*(?<bi>[^*]+)\*\*\*|\*\*(?<bold>[^*]+)\*\*|(?<!\w)__(?<bold2>[^_]+)__(?!\w)|\*(?<italic>[^*]+)\*|(?<!\w)_(?<italic2>[^_]+)_(?!\w)|\[(?<link>[^\]]+)\]\((?<linkUrl>[^\s)]+)(?:\s+""[^""]*"")?\)")]
     private static partial Regex InlineTokenRegex();
+
+    [GeneratedRegex(@"href\s*=\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlHrefAttrRegex();
 
     [GeneratedRegex(@"^<(?<tag>[a-zA-Z][a-zA-Z0-9]*)(?:\s|>|/>|$)")]
     private static partial Regex HtmlBlockStartRegex();

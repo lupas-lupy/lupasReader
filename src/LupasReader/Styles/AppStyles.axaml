@@ -195,4 +195,25 @@
     <Setter Property="IsHitTestVisible" Value="False" />
   </Style>
 
+  <Style Selector="TextBox.search-filter">
+    <Setter Property="Background" Value="{DynamicResource BgInputBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
+  </Style>
+  <Style Selector="TextBox.search-filter.filter-active">
+    <Setter Property="Background" Value="{DynamicResource FilterActiveBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource FilterActiveBorderBrush}" />
+  </Style>
+  <Style Selector="TextBox.search-filter.filter-active /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource FilterActiveBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource FilterActiveBorderBrush}" />
+  </Style>
+  <Style Selector="TextBox.search-filter.filter-active:pointerover /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource FilterActiveHoverBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource FilterActiveBorderBrush}" />
+  </Style>
+  <Style Selector="TextBox.search-filter.filter-active:focus /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource FilterActiveBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource FilterActiveBorderBrush}" />
+  </Style>
+
 </Styles>

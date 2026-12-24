@@ -5,7 +5,26 @@ namespace LupasReader.Data;
 public sealed class AppDatabase
 {
     public string DatabasePath { get; }
+    public object SyncRoot { get; } = new();
+    internal string ConnectionString => _connectionString;
     private readonly string _connectionString;
+
+    internal static readonly string PathCollation = OperatingSystem.IsWindows() ? "COLLATE NOCASE" : "";
+    internal static readonly string PathWhereClause = OperatingSystem.IsWindows()
+        ? "WHERE FilePath = $fp COLLATE NOCASE"
+        : "WHERE FilePath = $fp";
+
+    internal static string ResolveCanonicalLibraryPath(SqliteConnection conn, SqliteTransaction? tx, string filePath)
+    {
+        if (!OperatingSystem.IsWindows())
+            return filePath;
+
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT FilePath FROM Library WHERE FilePath = $fp COLLATE NOCASE LIMIT 1;";
+        cmd.Parameters.AddWithValue("$fp", filePath);
+        return cmd.ExecuteScalar() as string ?? filePath;
+    }
 
     public AppDatabase(string? customDbPath = null)
     {
@@ -27,7 +46,7 @@ public sealed class AppDatabase
         {
             DataSource = DatabasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared
+            Cache = SqliteCacheMode.Default
         }.ToString();
 
         Initialize();
@@ -83,18 +102,22 @@ public sealed class AppDatabase
 
     public void CompactDatabase()
     {
-        using var conn = CreateConnection();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;";
-        cmd.ExecuteNonQuery();
+        lock (SyncRoot)
+        {
+            using var conn = CreateConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;";
+            cmd.ExecuteNonQuery();
+        }
     }
 
     private void Initialize()
     {
+        string bookmarkPathCollation = string.IsNullOrEmpty(PathCollation) ? "" : " " + PathCollation;
         using var conn = CreateConnection();
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 PRAGMA journal_mode=WAL;
 
                 CREATE TABLE IF NOT EXISTS Settings (
@@ -116,6 +139,8 @@ public sealed class AppDatabase
                     LastOpenedUtc     TEXT NOT NULL
                 );
 
+                CREATE INDEX IF NOT EXISTS IX_Library_CollectionId ON Library (CollectionId);
+
                 CREATE TABLE IF NOT EXISTS LibraryCollections (
                     Id                 INTEGER PRIMARY KEY AUTOINCREMENT,
                     Name               TEXT NOT NULL COLLATE NOCASE,
@@ -124,6 +149,8 @@ public sealed class AppDatabase
                     CreatedUtc         TEXT NOT NULL,
                     UpdatedUtc         TEXT NOT NULL
                 );
+
+                CREATE INDEX IF NOT EXISTS IX_LibraryCollections_ParentCollectionId ON LibraryCollections (ParentCollectionId);
 
                 CREATE TABLE IF NOT EXISTS LibraryTags (
                     Id   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -135,6 +162,8 @@ public sealed class AppDatabase
                     TagId    INTEGER NOT NULL,
                     PRIMARY KEY (FilePath, TagId)
                 );
+
+                CREATE INDEX IF NOT EXISTS IX_LibraryItemTags_TagId ON LibraryItemTags (TagId);
 
                 CREATE TABLE IF NOT EXISTS SessionTabs (
                     Id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -161,6 +190,8 @@ public sealed class AppDatabase
                     CreatedUtc    TEXT NOT NULL
                 );
 
+                CREATE INDEX IF NOT EXISTS IX_EbookBookmarks_FilePath ON EbookBookmarks (FilePath);
+
                 CREATE TABLE IF NOT EXISTS ComicBookmarks (
                     Id         INTEGER PRIMARY KEY AUTOINCREMENT,
                     FilePath   TEXT NOT NULL,
@@ -168,6 +199,8 @@ public sealed class AppDatabase
                     Title      TEXT NOT NULL,
                     CreatedUtc TEXT NOT NULL
                 );
+
+                CREATE INDEX IF NOT EXISTS IX_ComicBookmarks_FilePath ON ComicBookmarks (FilePath);
 
                 CREATE TABLE IF NOT EXISTS EffectPresets (
                     Id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -189,6 +222,8 @@ public sealed class AppDatabase
                     CreatedUtc   TEXT NOT NULL
                 );
 
+                CREATE INDEX IF NOT EXISTS IX_EbookHighlights_FilePath ON EbookHighlights (FilePath);
+
                 CREATE TABLE IF NOT EXISTS ExplorerCovers (
                     FilePath      TEXT PRIMARY KEY,
                     FolderPath    TEXT NOT NULL,
@@ -199,10 +234,11 @@ public sealed class AppDatabase
                 );
 
                 CREATE INDEX IF NOT EXISTS IX_ExplorerCovers_Folder ON ExplorerCovers (FolderPath);
+                CREATE INDEX IF NOT EXISTS IX_ExplorerCovers_UpdatedUtc ON ExplorerCovers (UpdatedUtc);
 
                 CREATE TABLE IF NOT EXISTS ExplorerBookmarks (
                     Id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                    FolderPath TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    FolderPath TEXT NOT NULL UNIQUE{bookmarkPathCollation},
                     Comment    TEXT NOT NULL DEFAULT '',
                     CreatedUtc TEXT NOT NULL
                 );
@@ -225,6 +261,28 @@ public sealed class AppDatabase
         EnsureColumnExists(conn, "Library", "CollectionId", "INTEGER NULL");
         EnsureColumnExists(conn, "SessionTabs", "AddToLibrary", "INTEGER NOT NULL DEFAULT 1");
         MigrateLibraryCollectionsIfNeeded(conn);
+        EnsurePathIndexes(conn);
+    }
+
+    private static void EnsurePathIndexes(SqliteConnection conn)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = OperatingSystem.IsWindows()
+            ? """
+                CREATE INDEX IF NOT EXISTS IX_Library_FilePath_NoCase ON Library (FilePath COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS IX_LibraryItemTags_FilePath_NoCase ON LibraryItemTags (FilePath COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS IX_ThumbnailCache_FilePath_NoCase ON ThumbnailCache (FilePath COLLATE NOCASE, PageIndex);
+                CREATE INDEX IF NOT EXISTS IX_EbookBookmarks_FilePath_NoCase ON EbookBookmarks (FilePath COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS IX_ComicBookmarks_FilePath_NoCase ON ComicBookmarks (FilePath COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS IX_EbookHighlights_FilePath_NoCase ON EbookHighlights (FilePath COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS IX_ExplorerCovers_FilePath_NoCase ON ExplorerCovers (FilePath COLLATE NOCASE);
+                """
+            : """
+                CREATE INDEX IF NOT EXISTS IX_EbookBookmarks_FilePath ON EbookBookmarks (FilePath);
+                CREATE INDEX IF NOT EXISTS IX_ComicBookmarks_FilePath ON ComicBookmarks (FilePath);
+                CREATE INDEX IF NOT EXISTS IX_EbookHighlights_FilePath ON EbookHighlights (FilePath);
+                """;
+        cmd.ExecuteNonQuery();
     }
 
     private static void MigrateLibraryCollectionsIfNeeded(SqliteConnection conn)

@@ -52,6 +52,7 @@ public sealed class ComicPanelDetectorService
 
         // Respaldo híbrido: si una sola caja cubre casi toda la página (viñetas sin marco cerrado),
         // intentar dividirla mediante cortes por valles de proyección sobre isContent.
+        bool usedFallback = false;
         if (valid.Count == 1 && (double)valid[0].Width * valid[0].Height > aw * ah * 0.72)
         {
             var splitFallback = new List<SKRectI>();
@@ -60,7 +61,10 @@ public sealed class ComicPanelDetectorService
                 .Where(r => r.Width >= minW && r.Height >= minH && (double)r.Width * r.Height >= minArea)
                 .ToList();
             if (filteredFallback.Count >= 2)
+            {
                 valid = filteredFallback;
+                usedFallback = true;
+            }
         }
         else if (valid.Count == 0)
         {
@@ -69,10 +73,13 @@ public sealed class ComicPanelDetectorService
             valid = splitFallback
                 .Where(r => r.Width >= minW && r.Height >= minH && (double)r.Width * r.Height >= minArea)
                 .ToList();
+            usedFallback = valid.Count > 0;
         }
 
         // Dividir componentes puenteados por bocadillos que cruzan el gutter
-        valid = SplitBridgedComponents(panelMask, aw, ah, valid, minW, minH, minArea);
+        // usando la máscara correspondiente (isContent cuando vino del fallback por proyección).
+        bool[] activeMask = usedFallback ? isContent : panelMask;
+        valid = SplitBridgedComponents(activeMask, aw, ah, valid, minW, minH, minArea);
 
         // Fusionar cajas contenidas o con solapamiento alto
         valid = MergeContainedAndOverlapping(valid);

@@ -13,7 +13,7 @@ using SkiaSharp;
 
 namespace LupasReader.ViewModels;
 
-public sealed partial class MainWindowViewModel : ViewModelBase
+public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
 {
     private readonly SettingsRepository _settingsRepo;
     private readonly LibraryRepository _libraryRepo;
@@ -74,6 +74,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     [ObservableProperty] private bool _isClearLibraryDialogOpen;
 
+    [ObservableProperty] private bool _isDisableMultiExplorerDialogOpen;
+    [ObservableProperty] private string _disableMultiExplorerPromptText = "";
+
     [ObservableProperty] private bool _isImportLibraryDialogOpen;
 
     [ObservableProperty] private bool _isMissingFileDialogOpen;
@@ -86,6 +89,23 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private EpubReaderViewModel? _observedEpubVm;
     private bool _libraryLoadedOnce;
     private readonly HashSet<TabViewModel> _materializingTabs = [];
+
+    private sealed record ExplorerEventSubscription(
+        System.ComponentModel.PropertyChangedEventHandler PropertyChanged,
+        Action<string> FileOpenRequested,
+        Action<IReadOnlyList<string>> SendToBatchExportRequested,
+        Action<IReadOnlyList<string>> SendFoldersToBatchExportRequested,
+        Action LibraryChanged,
+        Action BookmarksChanged,
+        Action<string> AlertRequested,
+        Action<string> CopyTextRequested,
+        Action SettingsRequested,
+        Action BatchExportRequested);
+
+    private readonly Dictionary<ExplorerViewModel, ExplorerEventSubscription> _attachedExplorers =
+        new(ReferenceEqualityComparer.Instance);
+
+    public ExplorerViewModel ActiveExplorer => ActiveTab?.Explorer ?? Explorer;
 
     public string WindowTitle
     {
@@ -101,8 +121,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             }
             if (ActiveTab?.IsExplorerMode == true)
             {
-                string path = !string.IsNullOrWhiteSpace(Explorer.CurrentPath)
-                    ? Explorer.CurrentPath
+                var exp = ActiveTab.Explorer ?? Explorer;
+                string path = !string.IsNullOrWhiteSpace(exp.CurrentPath)
+                    ? exp.CurrentPath
                     : _loc["tabs.explorer"];
                 return $"LupasReader - {path}";
             }
@@ -112,6 +133,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     public bool IsReaderActive => ActiveTab?.IsReaderMode == true;
     public bool IsEpubActive => ActiveTab?.IsEpubMode == true;
+    public bool IsDocumentReaderActive => IsReaderActive || IsEpubActive;
     public bool IsExplorerActive => ActiveTab?.IsExplorerMode == true;
     public bool IsAnyReaderActive => ActiveTab?.IsAnyReaderMode == true;
     public bool ShowTabsBar => !IsFullscreen;
@@ -182,14 +204,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         _loc.SetLanguage(_settings.Language);
         _loc.PropertyChanged += (_, _) => OnPropertyChanged(nameof(WindowTitle));
-        Explorer.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(ExplorerViewModel.CurrentPath) && ActiveTab?.IsExplorerMode == true)
-                OnPropertyChanged(nameof(WindowTitle));
-        };
+        AttachExplorer(Explorer);
         UpdateNightOverlay();
 
-        Library.ComicOpenRequested += fp => _ = OpenComicAsync(fp);
+        Library.ComicOpenRequested += fp => FireAndForget(OpenComicAsync(fp), "OpenComicFromLibrary", alertOnError: true);
         Library.ToastRequested += ShowToast;
         Library.OpenInExplorerRequested += ShowFolderInExplorer;
         Library.CopyPathRequested += fp => CopyTextToClipboard?.Invoke(fp);
@@ -199,39 +217,83 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             BatchExportVm.Open();
             BatchExportVm.AddFiles(paths);
         };
-        Explorer.FileOpenRequested += fp => _ = OpenComicAsync(fp, openInNewTabIfReading: true, addToLibrary: _settings.AddToLibraryFromExplorer);
-        Explorer.SendToBatchExportRequested += paths =>
+        Library.LibraryRefreshed += () =>
         {
-            if (BatchExportVm.IsProgressModalOpen || BatchExportVm.IsConverting) return;
-            BatchExportVm.Open();
-            BatchExportVm.AddFiles(paths);
+            foreach (var exp in GetAllExplorers())
+                exp.InvalidateLibraryCache();
         };
-        Explorer.SendFoldersToBatchExportRequested += folders =>
-        {
-            if (BatchExportVm.IsProgressModalOpen || BatchExportVm.IsConverting) return;
-            BatchExportVm.Open();
-            BatchExportVm.AddFolders(folders, recursive: true);
-        };
-        Explorer.LibraryChanged += () => Library.Refresh();
-        Library.LibraryRefreshed += () => Explorer.InvalidateLibraryCache();
-        Explorer.AlertRequested += ShowAlert;
-        Explorer.CopyTextRequested += text => CopyTextToClipboard?.Invoke(text);
-        Explorer.SettingsRequested += () => SettingsVm.Toggle();
-        Explorer.BatchExportRequested += OpenBatchExport;
         BatchExportVm.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(BatchExportViewModel.IsProgressModalOpen))
-                Explorer.IsBatchExportBusy = BatchExportVm.IsProgressModalOpen;
+            {
+                foreach (var exp in GetAllExplorers())
+                    exp.IsBatchExportBusy = BatchExportVm.IsProgressModalOpen;
+            }
+        };
+        SettingsVm.ShouldConfirmDisableMultipleExplorers = () =>
+            Tabs.Count(t => t.IsExplorerMode || t.IsPendingExplorer) > 1;
+        SettingsVm.DisableMultipleExplorersRequested += () =>
+        {
+            int count = Tabs.Count(t => t.IsExplorerMode || t.IsPendingExplorer);
+            DisableMultiExplorerPromptText = _loc.Translate("settings.explorerDisableMultiConfirm", ("count", count));
+            IsDisableMultiExplorerDialogOpen = true;
         };
 
         SettingsVm.ThemeChanged += theme =>
         {
             ThemeApplyRequested?.Invoke(theme);
-            ActiveTab?.Reader?.ApplyReaderBackground();
+            foreach (var t in Tabs)
+                t.Reader?.ApplyReaderBackground();
+        };
+        SettingsVm.ReaderBackgroundChanged += () =>
+        {
+            foreach (var t in Tabs)
+                t.Reader?.ApplyReaderBackground();
         };
         SettingsVm.LibraryCardScaleChanged += idx => Library.SetCardScaleIndex(idx, persist: false);
         Library.CardScaleChanged += () => SettingsVm.LoadFromAppSettings();
-        SettingsVm.NightFilterChanged += UpdateNightOverlay;
+        SettingsVm.NightFilterChanged += () =>
+        {
+            UpdateNightOverlay();
+            foreach (var t in Tabs)
+            {
+                if (t.Reader is { } r)
+                    r.NightFilter = _settings.NightFilter;
+            }
+        };
+        SettingsVm.MangaModeChanged += manga =>
+        {
+            foreach (var t in Tabs)
+            {
+                if (t.Reader is { } r)
+                {
+                    r.MangaMode = manga;
+                    if (ReferenceEquals(t, ActiveTab))
+                        FireAndForget(r.RenderCurrentPageAsync(), "RenderMangaMode");
+                }
+            }
+        };
+        SettingsVm.DoubleCoverOffsetChanged += () =>
+        {
+            if (ActiveTab?.Reader is { } r)
+                FireAndForget(r.RenderCurrentPageAsync(), "RenderDoubleCoverOffset");
+        };
+        SettingsVm.ThumbSizeChanged += () =>
+        {
+            foreach (var t in Tabs)
+                t.Reader?.ApplyThumbSizeLayout(adaptFromCurrentWidth: true);
+        };
+        SettingsVm.MagnifierSettingsChanged += () =>
+        {
+            foreach (var t in Tabs)
+            {
+                if (t.Reader is { } r)
+                {
+                    r.MagnifierSize = _settings.MagnifierSize;
+                    r.MagnifierZoom = _settings.MagnifierZoom;
+                }
+            }
+        };
         SettingsVm.ShowThumbFoldersChanged += () =>
         {
             foreach (var t in Tabs)
@@ -260,12 +322,67 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         NightOverlayOpacity = Math.Clamp(_settings.NightFilterIntensity / 100.0 * 0.65, 0.03, 0.55);
     }
 
+    private int _loadingCount;
+
+    internal void FireAndForget(Task? task, string context, bool alertOnError = false)
+    {
+        if (task is null) return;
+        _ = ObserveAsync(task, context, alertOnError);
+    }
+
+    private async Task ObserveAsync(Task task, string context, bool alertOnError)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _logService.Error(context, ex.Message, ex);
+            if (alertOnError && !_disposed)
+                ShowAlert(_loc.Translate("err.open", ("error", ex.Message)));
+        }
+    }
+
+    private void BeginLoading(string message)
+    {
+        LoadingMessage = message;
+        if (Interlocked.Increment(ref _loadingCount) >= 1)
+            IsLoading = true;
+    }
+
+    private void EndLoading()
+    {
+        if (Interlocked.Decrement(ref _loadingCount) <= 0)
+        {
+            Interlocked.Exchange(ref _loadingCount, 0);
+            IsLoading = false;
+        }
+    }
+
     public async Task InitializeSessionAsync(string? initialCliFile)
     {
         bool hasCliFile = !string.IsNullOrWhiteSpace(initialCliFile) &&
                           (File.Exists(initialCliFile) || Directory.Exists(initialCliFile));
 
-        var savedTabs = _sessionRepo.GetTabs();
+        var savedTabs = await Task.Run(() =>
+        {
+            var raw = _sessionRepo.GetTabs();
+            var valid = new List<SessionTabEntry>(raw.Count);
+            foreach (var st in raw)
+            {
+                if (string.Equals(st.FilePath, "library://", StringComparison.OrdinalIgnoreCase) ||
+                    st.FilePath.StartsWith("explorer://", StringComparison.OrdinalIgnoreCase) ||
+                    File.Exists(st.FilePath) ||
+                    Directory.Exists(st.FilePath))
+                {
+                    valid.Add(st);
+                }
+            }
+            return valid;
+        });
+
         if (savedTabs.Count > 0)
         {
             _isRestoringSession = true;
@@ -273,6 +390,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             try
             {
                 bool firstUsed = false;
+                bool explorerTabRestored = false;
 
                 foreach (var st in savedTabs)
                 {
@@ -287,6 +405,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
                     if (st.FilePath.StartsWith("explorer://", StringComparison.OrdinalIgnoreCase))
                     {
+                        if (!_settings.ExplorerAllowMultipleTabs && explorerTabRestored)
+                            continue;
+                        explorerTabRestored = true;
                         var expTab = AcquireInitTab(ref firstUsed);
                         expTab.SetPending(st.FilePath, 0);
                         if (st.IsActive)
@@ -294,7 +415,6 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                         continue;
                     }
 
-                    if (!File.Exists(st.FilePath) && !Directory.Exists(st.FilePath)) continue;
                     var tab = AcquireInitTab(ref firstUsed);
                     tab.SetPending(st.FilePath, st.CurrentPage, st.AddToLibrary);
                     if (st.IsActive)
@@ -323,7 +443,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         {
             _libraryLoadedOnce = true;
             Avalonia.Threading.Dispatcher.UIThread.Post(
-                () => Library.Refresh(),
+                () => { if (!_disposed) Library.Refresh(); },
                 Avalonia.Threading.DispatcherPriority.Background);
         }
 
@@ -356,9 +476,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             if (tab.IsPendingExplorer)
             {
                 string targetDir = tab.PendingPath!["explorer://".Length..];
-                tab.SetExplorer(Explorer);
-                if (!Explorer.RestoreSessionFolder(targetDir) && !string.IsNullOrWhiteSpace(targetDir))
+                var (exp, owns) = AcquireExplorerForTab();
+                tab.SetExplorer(exp, owns);
+                if (!exp.RestoreSessionFolder(targetDir) && !string.IsNullOrWhiteSpace(targetDir))
                     ShowAlert(_loc.Translate("explorer.sessionDirUnavailable", ("path", targetDir)));
+                tab.ToolTipText = string.IsNullOrWhiteSpace(exp.CurrentPath) ? _loc["tabs.explorer"] : exp.CurrentPath;
                 if (ReferenceEquals(ActiveTab, tab))
                     RefreshActiveTabView();
                 PersistSession();
@@ -396,12 +518,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             _observedEpubVm = null;
         }
 
-        SettingsVm.AttachReader(value?.Reader);
         if (value?.Reader is not null)
         {
             value.Reader.SetWindowVisualState(IsFullscreen, BarsHidden);
             if (renderComic)
-                _ = value.Reader.RenderCurrentPageAsync();
+                FireAndForget(value.Reader.RenderCurrentPageAsync(), "RenderActiveComic");
         }
         else if (value?.EpubReader is not null)
         {
@@ -410,17 +531,19 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             value.EpubReader.SetWindowVisualState(IsFullscreen, BarsHidden);
         }
         OnPropertyChanged(nameof(WindowTitle));
+        OnPropertyChanged(nameof(ActiveExplorer));
         OnPropertyChanged(nameof(IsReaderActive));
         OnPropertyChanged(nameof(IsEpubActive));
+        OnPropertyChanged(nameof(IsDocumentReaderActive));
         OnPropertyChanged(nameof(IsExplorerActive));
         OnPropertyChanged(nameof(IsAnyReaderActive));
         if (value?.IsExplorerMode == true)
-            Explorer.RefreshLibraryBadges();
+            (value.Explorer ?? Explorer).RefreshLibraryBadges();
         else if (value is not null && !value.IsAnyReaderMode && !_libraryLoadedOnce && !_isRestoringSession)
         {
             _libraryLoadedOnce = true;
             Avalonia.Threading.Dispatcher.UIThread.Post(
-                () => Library.Refresh(),
+                () => { if (!_disposed) Library.Refresh(); },
                 Avalonia.Threading.DispatcherPriority.Background);
         }
     }
@@ -439,14 +562,14 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (ReferenceEquals(ActiveTab, tab))
         {
             if (tab.IsPending && !_isRestoringSession)
-                _ = MaterializePendingTabAsync(tab);
+                FireAndForget(MaterializePendingTabAsync(tab), "MaterializePendingTab", alertOnError: true);
             return;
         }
         ActiveTab?.Reader?.SaveProgressNow();
         ActiveTab?.EpubReader?.SaveProgressNow();
         ActiveTab = tab;
         if (tab.IsPending && !_isRestoringSession)
-            _ = MaterializePendingTabAsync(tab);
+            FireAndForget(MaterializePendingTabAsync(tab), "MaterializePendingTab", alertOnError: true);
         PersistSession();
     }
 
@@ -464,14 +587,15 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     public void SelectTab(TabViewModel tab) => ActivateTab(tab);
 
-    public void MoveTab(TabViewModel tab, int targetIndex)
+    public void MoveTab(TabViewModel tab, int targetIndex, bool persist = true)
     {
         int oldIndex = Tabs.IndexOf(tab);
         if (oldIndex < 0) return;
         int clamped = Math.Clamp(targetIndex, 0, Tabs.Count - 1);
         if (oldIndex == clamped) return;
         Tabs.Move(oldIndex, clamped);
-        PersistSession();
+        if (persist)
+            PersistSession();
     }
 
     [RelayCommand]
@@ -484,6 +608,20 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (idx < 0) return;
 
         bool closingActive = ReferenceEquals(tab, ActiveTab);
+        if (tab.Reader is not null && ReferenceEquals(_pendingContinueReader, tab.Reader))
+        {
+            _pendingContinueReader = null;
+            IsContinueDialogOpen = false;
+        }
+        if (tab.EpubReader is not null && ReferenceEquals(_pendingContinueEpub, tab.EpubReader))
+        {
+            _pendingContinueEpub = null;
+            IsContinueDialogOpen = false;
+        }
+
+        if (tab.Explorer is { } closingExp && !ReferenceEquals(closingExp, Explorer))
+            DetachExplorer(closingExp);
+
         Tabs.Remove(tab);
         _tabHistory.Remove(tab);
         tab.Dispose();
@@ -637,7 +775,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     {
         if (ActiveTab?.Reader is not { } reader) return;
         if (reader.IsFromClipboard) return;
-        var nextPath = ComicSourceHelpers.FindSiblingComic(reader.ComicPath, delta);
+        string comicPath = reader.ComicPath;
+        var nextPath = await Task.Run(() => ComicSourceHelpers.FindSiblingComic(comicPath, delta));
         if (string.IsNullOrEmpty(nextPath))
         {
             reader.ShowHud(_loc[delta > 0 ? "hud.noNextComic" : "hud.noPrevComic"], force: true);
@@ -768,8 +907,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             return false;
         }
 
-        LoadingMessage = _loc["loading.extracting"];
-        IsLoading = true;
+        BeginLoading(_loc["loading.extracting"]);
 
         IComicSource? source = null;
         EpubBook? epubBook = null;
@@ -799,14 +937,15 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         {
             source?.Dispose();
             epubBook?.Dispose();
-            IsLoading = false;
             _logService.Error("OpenFile", $"Error al abrir '{filePath}'", ex);
             if (!silentErrors)
                 ShowAlert(_loc.Translate("err.open", ("error", ex.Message)));
             return false;
         }
-
-        IsLoading = false;
+        finally
+        {
+            EndLoading();
+        }
 
         if (!Tabs.Contains(targetTab))
         {
@@ -816,7 +955,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         }
 
         if (epubBook is not null)
-            return OpenEpubInTab(epubBook, filePath, targetTab, forcePage, activate, addToLibrary);
+            return await OpenEpubInTabAsync(epubBook, filePath, targetTab, forcePage, activate, addToLibrary);
 
         var existingLib = _libraryRepo.GetByPath(filePath);
         bool isNotInLibrary = !addToLibrary && existingLib is null;
@@ -857,7 +996,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         targetTab.SetReader(reader);
         PersistSession();
         if (!isNotInLibrary)
-            _ = reader.EnsureCoverIfMissingAsync();
+            FireAndForget(reader.EnsureCoverIfMissingAsync(), "EnsureComicCover");
 
         if (!activate)
             return true;
@@ -884,7 +1023,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         return true;
     }
 
-    private bool OpenEpubInTab(
+    private async Task<bool> OpenEpubInTabAsync(
         EpubBook book,
         string filePath,
         TabViewModel targetTab,
@@ -892,26 +1031,43 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         bool activate,
         bool addToLibrary = true)
     {
-        var existingLib = _libraryRepo.GetByPath(filePath);
-        bool isNotInLibrary = !addToLibrary && existingLib is null;
-        string dbFilePath = existingLib?.FilePath ?? filePath;
-        int savedChapter = forceChapter ?? existingLib?.CurrentPage ?? 0;
-        var comicImg = existingLib?.ImageSettings?.Clone() ?? ComicImageSettings.FromDefaults(_settings);
-        var ebookSettings = existingLib?.EbookSettings?.Clone() ?? EbookReaderSettings.FromDefaults(_settings);
-
-        if (!isNotInLibrary)
+        var prep = await Task.Run(() =>
         {
-            _libraryRepo.TouchOpened(dbFilePath, book.Chapters.Count, comicImg, book.Metadata);
-            if (existingLib?.EbookSettings is null)
-                _libraryRepo.SaveEbookSettings(dbFilePath, ebookSettings);
-            if (existingLib?.CoverBytes is not { Length: > 0 })
+            var existingLib = _libraryRepo.GetByPath(filePath);
+            bool isNotInLibrary = !addToLibrary && existingLib is null;
+            string dbFilePath = existingLib?.FilePath ?? filePath;
+            int savedChapter = forceChapter ?? existingLib?.CurrentPage ?? 0;
+            var comicImg = existingLib?.ImageSettings?.Clone() ?? ComicImageSettings.FromDefaults(_settings);
+            var ebookSettings = existingLib?.EbookSettings?.Clone() ?? EbookReaderSettings.FromDefaults(_settings);
+
+            if (!isNotInLibrary)
             {
-                var cover = book.GetOrRenderCoverBytes();
-                if (cover is { Length: > 0 })
-                    _libraryRepo.UpdateCoverIfMissing(dbFilePath, cover);
+                _libraryRepo.TouchOpened(dbFilePath, book.Chapters.Count, comicImg, book.Metadata);
+                if (existingLib?.EbookSettings is null)
+                    _libraryRepo.SaveEbookSettings(dbFilePath, ebookSettings);
+                if (existingLib?.CoverBytes is not { Length: > 0 })
+                {
+                    var cover = book.GetOrRenderCoverBytes();
+                    if (cover is { Length: > 0 })
+                        _libraryRepo.UpdateCoverIfMissing(dbFilePath, cover);
+                }
             }
-            if (_libraryLoadedOnce) Library.Refresh();
+
+            return (isNotInLibrary, savedChapter, ebookSettings);
+        });
+
+        if (!Tabs.Contains(targetTab))
+        {
+            book.Dispose();
+            return false;
         }
+
+        bool isNotInLibrary = prep.isNotInLibrary;
+        int savedChapter = prep.savedChapter;
+        var ebookSettings = prep.ebookSettings;
+
+        if (!isNotInLibrary && _libraryLoadedOnce)
+            Library.Refresh();
 
         int initialIdx = forceChapter.HasValue
             ? Math.Clamp(savedChapter, 0, Math.Max(0, book.Chapters.Count - 1))
@@ -931,7 +1087,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             _ttsService,
             _dictionaryService,
             ebookSettings,
-            isNotInLibrary);
+            isNotInLibrary,
+            _logService);
 
         epubVm.SettingsRequested += () => SettingsVm.Toggle();
         epubVm.HelpRequested += () => HelpVm.Open();
@@ -991,6 +1148,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     }
 
     private void HandleComicBoundary(ReaderViewModel reader, int delta)
+        => FireAndForget(HandleComicBoundaryAsync(reader, delta), "HandleComicBoundary");
+
+    private async Task HandleComicBoundaryAsync(ReaderViewModel reader, int delta)
     {
         if (reader.IsFromClipboard) return;
         if (_settings.EndOfComicAction == EndOfComicBehavior.None)
@@ -998,7 +1158,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (IsAdjacentComicDialogOpen || IsContinueDialogOpen || IsAlertOpen || IsLoading)
             return;
 
-        var sibling = ComicSourceHelpers.FindSiblingComic(reader.ComicPath, delta);
+        string comicPath = reader.ComicPath;
+        bool isNotInLibrary = reader.IsNotInLibrary;
+        var sibling = await Task.Run(() => ComicSourceHelpers.FindSiblingComic(comicPath, delta));
+        if (_disposed || !ReferenceEquals(ActiveTab?.Reader, reader)) return;
+        if (IsAdjacentComicDialogOpen || IsContinueDialogOpen || IsAlertOpen || IsLoading) return;
+
         if (sibling is null)
         {
             reader.ShowHud(_loc[delta > 0 ? "hud.noNextComic" : "hud.noPrevComic"], force: true);
@@ -1007,7 +1172,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         if (_settings.EndOfComicAction == EndOfComicBehavior.Auto)
         {
-            _ = OpenComicAsync(sibling, openInNewTabIfReading: false, addToLibrary: !reader.IsNotInLibrary);
+            await OpenComicAsync(sibling, openInNewTabIfReading: false, addToLibrary: !isNotInLibrary);
             return;
         }
 
@@ -1042,7 +1207,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         _settingsRepo.Set(nameof(AppSettings.Theme), next);
         SettingsVm.LoadFromAppSettings();
         ThemeApplyRequested?.Invoke(next);
-        ActiveTab?.Reader?.ApplyReaderBackground();
+        foreach (var t in Tabs)
+            t.Reader?.ApplyReaderBackground();
     }
 
     [RelayCommand]
@@ -1050,7 +1216,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     {
         _settings.NightFilter = !_settings.NightFilter;
         _settingsRepo.Set(nameof(AppSettings.NightFilter), _settings.NightFilter);
-        if (ActiveTab?.Reader is { } r) r.NightFilter = _settings.NightFilter;
+        foreach (var t in Tabs)
+        {
+            if (t.Reader is { } r)
+                r.NightFilter = _settings.NightFilter;
+        }
         SettingsVm.LoadFromAppSettings();
         UpdateNightOverlay();
     }
@@ -1083,30 +1253,154 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (ActiveTab is null || !ActiveTab.IsAnyReaderMode) return;
         BarsHidden = false;
         ActiveTab.ResetToLibrary();
-        SettingsVm.AttachReader(null);
-        OnPropertyChanged(nameof(IsReaderActive));
-        OnPropertyChanged(nameof(IsEpubActive));
-        OnPropertyChanged(nameof(IsExplorerActive));
-        OnPropertyChanged(nameof(IsAnyReaderActive));
+        RefreshActiveTabView(renderComic: false);
         Library.Refresh();
-        Explorer.RefreshLibraryBadges();
+        foreach (var exp in GetAllExplorers())
+            exp.RefreshLibraryBadges();
         PersistSession();
+    }
+
+    private IEnumerable<ExplorerViewModel> GetAllExplorers()
+    {
+        var seen = new HashSet<ExplorerViewModel>(ReferenceEqualityComparer.Instance) { Explorer };
+        yield return Explorer;
+        foreach (var t in Tabs)
+        {
+            if (t.Explorer is { } exp && seen.Add(exp))
+                yield return exp;
+        }
+    }
+
+    private void AttachExplorer(ExplorerViewModel exp)
+    {
+        if (_attachedExplorers.ContainsKey(exp))
+            return;
+
+        System.ComponentModel.PropertyChangedEventHandler onPropChanged = (_, e) =>
+        {
+            if (e.PropertyName != nameof(ExplorerViewModel.CurrentPath))
+                return;
+
+            bool hostedInTab = false;
+            foreach (var t in Tabs)
+            {
+                if (ReferenceEquals(t.Explorer, exp))
+                {
+                    hostedInTab = true;
+                    t.ToolTipText = string.IsNullOrWhiteSpace(exp.CurrentPath) ? _loc["tabs.explorer"] : exp.CurrentPath;
+                }
+            }
+
+            if (ActiveTab?.IsExplorerMode == true && ReferenceEquals(ActiveTab.Explorer ?? Explorer, exp))
+                OnPropertyChanged(nameof(WindowTitle));
+
+            if (hostedInTab && !_isRestoringSession)
+                PersistSession();
+        };
+
+        Action<string> onFileOpen = fp =>
+            FireAndForget(OpenComicAsync(fp, openInNewTabIfReading: true, addToLibrary: _settings.AddToLibraryFromExplorer), "OpenComicFromExplorer", alertOnError: true);
+
+        Action<IReadOnlyList<string>> onSendToBatch = paths =>
+        {
+            if (BatchExportVm.IsProgressModalOpen || BatchExportVm.IsConverting) return;
+            BatchExportVm.Open();
+            BatchExportVm.AddFiles(paths);
+        };
+
+        Action<IReadOnlyList<string>> onSendFoldersToBatch = folders =>
+        {
+            if (BatchExportVm.IsProgressModalOpen || BatchExportVm.IsConverting) return;
+            BatchExportVm.Open();
+            BatchExportVm.AddFolders(folders, recursive: true);
+        };
+
+        Action onLibraryChanged = () => Library.Refresh();
+
+        Action onBookmarksChanged = () =>
+        {
+            foreach (var other in GetAllExplorers())
+            {
+                if (!ReferenceEquals(other, exp))
+                    other.RefreshBookmarks();
+            }
+        };
+
+        Action<string> onAlert = ShowAlert;
+        Action<string> onCopyText = text => CopyTextToClipboard?.Invoke(text);
+        Action onSettings = () => SettingsVm.Toggle();
+        Action onBatchExport = OpenBatchExport;
+
+        exp.PropertyChanged += onPropChanged;
+        exp.FileOpenRequested += onFileOpen;
+        exp.SendToBatchExportRequested += onSendToBatch;
+        exp.SendFoldersToBatchExportRequested += onSendFoldersToBatch;
+        exp.LibraryChanged += onLibraryChanged;
+        exp.BookmarksChanged += onBookmarksChanged;
+        exp.AlertRequested += onAlert;
+        exp.CopyTextRequested += onCopyText;
+        exp.SettingsRequested += onSettings;
+        exp.BatchExportRequested += onBatchExport;
+        exp.IsBatchExportBusy = BatchExportVm.IsProgressModalOpen;
+
+        _attachedExplorers[exp] = new ExplorerEventSubscription(
+            onPropChanged,
+            onFileOpen,
+            onSendToBatch,
+            onSendFoldersToBatch,
+            onLibraryChanged,
+            onBookmarksChanged,
+            onAlert,
+            onCopyText,
+            onSettings,
+            onBatchExport);
+    }
+
+    private void DetachExplorer(ExplorerViewModel exp)
+    {
+        if (!_attachedExplorers.Remove(exp, out var sub))
+            return;
+
+        exp.PropertyChanged -= sub.PropertyChanged;
+        exp.FileOpenRequested -= sub.FileOpenRequested;
+        exp.SendToBatchExportRequested -= sub.SendToBatchExportRequested;
+        exp.SendFoldersToBatchExportRequested -= sub.SendFoldersToBatchExportRequested;
+        exp.LibraryChanged -= sub.LibraryChanged;
+        exp.BookmarksChanged -= sub.BookmarksChanged;
+        exp.AlertRequested -= sub.AlertRequested;
+        exp.CopyTextRequested -= sub.CopyTextRequested;
+        exp.SettingsRequested -= sub.SettingsRequested;
+        exp.BatchExportRequested -= sub.BatchExportRequested;
+    }
+
+    private (ExplorerViewModel Explorer, bool OwnsInstance) AcquireExplorerForTab()
+    {
+        if (!Tabs.Any(t => ReferenceEquals(t.Explorer, Explorer)))
+            return (Explorer, false);
+
+        var extra = Explorer.CreateNewInstance();
+        AttachExplorer(extra);
+        return (extra, true);
     }
 
     [RelayCommand]
     public void OpenExplorerTab()
     {
-        var existing = Tabs.FirstOrDefault(t => t.IsExplorerMode || t.IsPendingExplorer);
-        if (existing is not null)
+        if (!_settings.ExplorerAllowMultipleTabs)
         {
-            ActivateTab(existing);
-            return;
+            var existing = Tabs.FirstOrDefault(t => t.IsExplorerMode || t.IsPendingExplorer);
+            if (existing is not null)
+            {
+                ActivateTab(existing);
+                return;
+            }
         }
 
         ActiveTab?.Reader?.SaveProgressNow();
         ActiveTab?.EpubReader?.SaveProgressNow();
+        var (exp, owns) = AcquireExplorerForTab();
         var tab = new TabViewModel(_loc);
-        tab.SetExplorer(Explorer);
+        tab.SetExplorer(exp, owns);
         Tabs.Add(tab);
         ActivateTab(tab);
         PersistSession();
@@ -1121,8 +1415,67 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 : Path.GetDirectoryName(path));
         if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
             return;
+
+        if (!_settings.ExplorerAllowMultipleTabs)
+        {
+            var existing = Tabs.FirstOrDefault(t => t.IsExplorerMode || t.IsPendingExplorer);
+            if (existing is not null)
+            {
+                if (existing.IsPendingExplorer)
+                {
+                    var (exp, owns) = AcquireExplorerForTab();
+                    existing.SetExplorer(exp, owns);
+                }
+                ActivateTab(existing);
+                (existing.Explorer ?? Explorer).NavigateTo(folder);
+                PersistSession();
+                return;
+            }
+        }
+
         OpenExplorerTab();
-        Explorer.NavigateTo(folder);
+        ActiveExplorer.NavigateTo(folder);
+        PersistSession();
+    }
+
+    [RelayCommand]
+    private void ConfirmDisableMultiExplorer()
+    {
+        IsDisableMultiExplorerDialogOpen = false;
+        SettingsVm.ApplyExplorerAllowMultipleTabsFromHost(false, persist: true);
+
+        var explorerTabs = Tabs.Where(t => t.IsExplorerMode || t.IsPendingExplorer).ToList();
+        if (explorerTabs.Count > 1)
+        {
+            var keep = ActiveTab is not null && (ActiveTab.IsExplorerMode || ActiveTab.IsPendingExplorer)
+                ? ActiveTab
+                : explorerTabs[0];
+
+            foreach (var tab in explorerTabs)
+            {
+                if (ReferenceEquals(tab, keep))
+                    continue;
+                if (tab.Explorer is { } exp && !ReferenceEquals(exp, Explorer))
+                    DetachExplorer(exp);
+                Tabs.Remove(tab);
+                _tabHistory.Remove(tab);
+                tab.Dispose();
+            }
+
+            if (!ReferenceEquals(ActiveTab, keep) && ActiveTab is not null && !Tabs.Contains(ActiveTab))
+                ActiveTab = keep;
+            else
+                RefreshActiveTabView(renderComic: false);
+        }
+
+        PersistSession();
+    }
+
+    [RelayCommand]
+    private void CancelDisableMultiExplorer()
+    {
+        IsDisableMultiExplorerDialogOpen = false;
+        SettingsVm.ApplyExplorerAllowMultipleTabsFromHost(true, persist: false);
     }
 
     [RelayCommand]
@@ -1325,15 +1678,20 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
             _toastCts?.Cancel();
             _toastCts?.Dispose();
-            _toastCts = new CancellationTokenSource();
-            var ct = _toastCts.Token;
+            var localCts = new CancellationTokenSource();
+            _toastCts = localCts;
+            var ct = localCts.Token;
 
             _ = Task.Run(async () =>
             {
                 try
                 {
                     await Task.Delay(3000, ct).ConfigureAwait(false);
-                    Dispatcher.UIThread.Post(() => IsToastVisible = false);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!_disposed && ReferenceEquals(_toastCts, localCts) && !ct.IsCancellationRequested)
+                            IsToastVisible = false;
+                    });
                 }
                 catch (OperationCanceledException) { }
             }, ct);
@@ -1342,12 +1700,17 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     public void PersistSession()
     {
-        if (_isRestoringSession) return;
+        if (_isRestoringSession || _disposed || _shutdownSaved) return;
         if (!Dispatcher.UIThread.CheckAccess())
         {
             Dispatcher.UIThread.Post(PersistSession);
             return;
         }
+        PersistSessionCore();
+    }
+
+    private void PersistSessionCore()
+    {
         var list = new List<SessionTabEntry>();
         int order = 0;
         bool savedLibrary = false;
@@ -1419,14 +1782,62 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         _sessionRepo.SaveTabs(list);
     }
 
+    private bool _disposed;
+    private bool _shutdownSaved;
+
     public void SaveAllOnShutdown()
     {
+        if (_disposed || _shutdownSaved) return;
+        _shutdownSaved = true;
         foreach (var t in Tabs)
         {
             t.Reader?.SaveProgressNow();
             t.EpubReader?.SaveProgressNow();
         }
-        PersistSession();
+        PersistSessionCore();
         _settingsRepo.SaveAll(_settings);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        var toastCts = _toastCts;
+        _toastCts = null;
+        if (toastCts is not null)
+        {
+            try { toastCts.Cancel(); } catch { }
+            try { toastCts.Dispose(); } catch { }
+        }
+
+        _pendingContinueReader = null;
+        _pendingContinueEpub = null;
+        _observedEpubVm = null;
+
+        try { BatchExportVm.Dispose(); } catch { }
+        try { ExportVm.Dispose(); } catch { }
+        try { SettingsVm.Dispose(); } catch { }
+
+        var tabsSnapshot = Tabs.ToList();
+        Tabs.Clear();
+        _tabHistory.Clear();
+        ActiveTab = null;
+
+        foreach (var tab in tabsSnapshot)
+        {
+            try
+            {
+                if (tab.Explorer is { } exp && !ReferenceEquals(exp, Explorer))
+                    DetachExplorer(exp);
+                tab.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _logService.Warn("Shutdown", "Error disposing tab", ex);
+            }
+        }
+
+        DetachExplorer(Explorer);
     }
 }

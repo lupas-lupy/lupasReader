@@ -219,11 +219,12 @@ public sealed class ShortcutService
         return false;
     }
 
-    public ShortcutConflict? FindConflict(ShortcutAction targetAction, int targetSlot, ShortcutBinding candidate)
+    public IReadOnlyList<ShortcutConflict> FindConflicts(ShortcutAction targetAction, int targetSlot, ShortcutBinding candidate)
     {
         var norm = candidate.Normalized();
-        if (norm.IsEmpty) return null;
+        if (norm.IsEmpty) return [];
 
+        var conflicts = new List<ShortcutConflict>();
         var targetDef = _definitionsByAction[targetAction];
         foreach (var def in Definitions)
         {
@@ -235,10 +236,53 @@ public sealed class ShortcutService
                 if (def.Action == targetAction && slot == targetSlot) continue;
                 var existing = GetBinding(def.Action, slot);
                 if (!existing.IsEmpty && existing.Key == norm.Key && existing.Modifiers == norm.Modifiers)
-                    return new ShortcutConflict(def.Action, slot, def.LocKey);
+                    conflicts.Add(new ShortcutConflict(def.Action, slot, def.LocKey));
             }
         }
-        return null;
+        return conflicts;
+    }
+
+    public ShortcutConflict? FindConflict(ShortcutAction targetAction, int targetSlot, ShortcutBinding candidate)
+        => FindConflicts(targetAction, targetSlot, candidate).FirstOrDefault();
+
+    public bool CanSwapConflict(ShortcutAction targetAction, int targetSlot, ShortcutBinding newBinding, ShortcutConflict conflict)
+    {
+        var oldTarget = GetBinding(targetAction, targetSlot).Normalized();
+        if (HasOtherConflict(conflict.Action, conflict.Slot, oldTarget, targetAction, targetSlot))
+            return false;
+
+        var normNew = newBinding.Normalized();
+        if (HasOtherConflict(targetAction, targetSlot, normNew, conflict.Action, conflict.Slot))
+            return false;
+
+        return true;
+    }
+
+    public bool CanSwapConflict(ShortcutAction targetAction, int targetSlot, ShortcutConflict conflict)
+        => CanSwapConflict(targetAction, targetSlot, GetBinding(conflict.Action, conflict.Slot), conflict);
+
+    private bool HasOtherConflict(
+        ShortcutAction dstAction,
+        int dstSlot,
+        ShortcutBinding candidate,
+        ShortcutAction excludedAction,
+        int excludedSlot)
+    {
+        if (candidate.IsEmpty) return false;
+        var dstDef = _definitionsByAction[dstAction];
+        foreach (var def in Definitions)
+        {
+            if ((def.Scope & dstDef.Scope) == 0) continue;
+            for (int slot = 0; slot < def.Defaults.Length; slot++)
+            {
+                if (def.Action == dstAction && slot == dstSlot) continue;
+                if (def.Action == excludedAction && slot == excludedSlot) continue;
+                var existing = GetBinding(def.Action, slot);
+                if (!existing.IsEmpty && existing.Key == candidate.Key && existing.Modifiers == candidate.Modifiers)
+                    return true;
+            }
+        }
+        return false;
     }
 
     public void SetBinding(ShortcutAction action, int slot, ShortcutBinding binding)
@@ -249,20 +293,53 @@ public sealed class ShortcutService
     }
 
     public void ReplaceConflict(ShortcutAction targetAction, int targetSlot, ShortcutBinding newBinding, ShortcutConflict conflict)
+        => ReplaceConflicts(targetAction, targetSlot, newBinding, [conflict]);
+
+    public void ReplaceConflicts(ShortcutAction targetAction, int targetSlot, ShortcutBinding newBinding, IReadOnlyList<ShortcutConflict> conflicts)
     {
         var norm = newBinding.Normalized();
-        SetBindingInternal(conflict.Action, conflict.Slot, ShortcutBinding.Empty);
-        SetBindingInternal(targetAction, targetSlot, norm);
+        var updates = new List<(ShortcutAction Action, int Slot, ShortcutBinding Binding)>(conflicts.Count + 1);
+        foreach (var conflict in conflicts)
+            updates.Add((conflict.Action, conflict.Slot, ShortcutBinding.Empty));
+        updates.Add((targetAction, targetSlot, norm));
+        ApplyBindingsTransaction(updates);
         ShortcutsChanged?.Invoke();
+    }
+
+    public bool TrySwapConflict(ShortcutAction targetAction, int targetSlot, ShortcutBinding newBinding, ShortcutConflict conflict)
+    {
+        if (!CanSwapConflict(targetAction, targetSlot, conflict))
+            return false;
+
+        var norm = newBinding.Normalized();
+        var oldTarget = GetBinding(targetAction, targetSlot);
+        ApplyBindingsTransaction([
+            (conflict.Action, conflict.Slot, oldTarget),
+            (targetAction, targetSlot, norm)
+        ]);
+        ShortcutsChanged?.Invoke();
+        return true;
     }
 
     public void SwapConflict(ShortcutAction targetAction, int targetSlot, ShortcutBinding newBinding, ShortcutConflict conflict)
     {
-        var norm = newBinding.Normalized();
-        var oldTarget = GetBinding(targetAction, targetSlot);
-        SetBindingInternal(conflict.Action, conflict.Slot, oldTarget);
-        SetBindingInternal(targetAction, targetSlot, norm);
-        ShortcutsChanged?.Invoke();
+        if (!TrySwapConflict(targetAction, targetSlot, newBinding, conflict))
+            ReplaceConflict(targetAction, targetSlot, newBinding, conflict);
+    }
+
+    private void ApplyBindingsTransaction(IReadOnlyList<(ShortcutAction Action, int Slot, ShortcutBinding Binding)> updates)
+    {
+        var repoChanges = new List<(ShortcutAction Action, int Slot, ShortcutBinding? BindingOrDelete)>(updates.Count);
+        foreach (var (action, slot, rawBinding) in updates)
+        {
+            var def = _definitionsByAction[action];
+            if (slot < 0 || slot >= def.Defaults.Length) continue;
+            var norm = rawBinding.Normalized();
+            _activeBindings[(action, slot)] = norm;
+            var defaultBinding = def.Defaults[slot].Normalized();
+            repoChanges.Add((action, slot, norm == defaultBinding ? null : norm));
+        }
+        _repo.ApplyChanges(repoChanges);
     }
 
     private void SetBindingInternal(ShortcutAction action, int slot, ShortcutBinding norm)

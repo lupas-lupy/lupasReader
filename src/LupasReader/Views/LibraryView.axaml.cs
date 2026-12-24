@@ -49,7 +49,12 @@ public partial class LibraryView : UserControl
         PointerMoved += OnLibraryPointerMoved;
         PointerReleased += OnLibraryPointerReleased;
         PointerCaptureLost += OnLibraryPointerCaptureLost;
-        DetachedFromVisualTree += (_, _) => CancelDrag();
+        AttachedToVisualTree += (_, _) => AttachLibraryEvents();
+        DetachedFromVisualTree += (_, _) =>
+        {
+            CancelDrag();
+            DetachLibraryEvents();
+        };
         DataContextChanged += (_, _) => AttachLibraryEvents();
     }
 
@@ -63,7 +68,7 @@ public partial class LibraryView : UserControl
         }
     }
 
-    private void AttachLibraryEvents()
+    private void DetachLibraryEvents()
     {
         if (_attachedLibraryVm is not null)
         {
@@ -72,6 +77,11 @@ public partial class LibraryView : UserControl
             LibraryScroll.SizeChanged -= OnLibraryScrollSizeChanged;
             _attachedLibraryVm = null;
         }
+    }
+
+    private void AttachLibraryEvents()
+    {
+        DetachLibraryEvents();
 
         if (DataContext is MainWindowViewModel vm)
         {
@@ -133,49 +143,64 @@ public partial class LibraryView : UserControl
 
     private async void OnPickCollectionCoverFileRequested(long collectionId)
     {
-        if (_attachedLibraryVm is null) return;
+        var libVm = _attachedLibraryVm;
+        var mainVm = DataContext as MainWindowViewModel;
+        if (libVm is null) return;
         var topLevel = TopLevel.GetTopLevel(this);
         if (topLevel is null) return;
 
-        var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-        {
-            AllowMultiple = false,
-            FileTypeFilter =
-            [
-                new FilePickerFileType("Images")
-                {
-                    Patterns = ["*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp", "*.gif"]
-                }
-            ]
-        });
-
-        var file = files.FirstOrDefault();
-        if (file is null) return;
-        string? localPath = file.TryGetLocalPath();
-        if (string.IsNullOrWhiteSpace(localPath) || !File.Exists(localPath)) return;
-
+        string reportedPath = "";
         try
         {
-            byte[] raw = await File.ReadAllBytesAsync(localPath);
-            using var bmp = ComicSourceHelpers.DecodeBitmap(raw);
-            if (bmp is null)
+            var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                ReportCoverImportFailure(localPath, null);
+                AllowMultiple = false,
+                FileTypeFilter =
+                [
+                    new FilePickerFileType("Images")
+                    {
+                        Patterns = ["*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp", "*.gif"]
+                    }
+                ]
+            });
+
+            var file = files.FirstOrDefault();
+            if (file is null) return;
+            string? localPath = file.TryGetLocalPath();
+            reportedPath = localPath ?? file.Name ?? "";
+            if (string.IsNullOrWhiteSpace(localPath) || !File.Exists(localPath))
+            {
+                ReportCoverImportFailure(mainVm, reportedPath, null);
                 return;
             }
-            var imgProc = new ImageProcessingService();
-            byte[] jpeg = imgProc.CreateCoverJpeg(bmp, maxW: 540, maxH: 720, quality: 88);
-            _attachedLibraryVm.SetCollectionCoverFromBytes(collectionId, jpeg);
+
+            byte[]? jpeg = await Task.Run(() =>
+            {
+                byte[] raw = File.ReadAllBytes(localPath);
+                using var bmp = ComicSourceHelpers.DecodeBitmap(raw);
+                if (bmp is null) return null;
+                var imgProc = new ImageProcessingService();
+                return imgProc.CreateCoverJpeg(bmp, maxW: 540, maxH: 720, quality: 88);
+            });
+
+            if (jpeg is null || jpeg.Length == 0)
+            {
+                ReportCoverImportFailure(mainVm, localPath, null);
+                return;
+            }
+
+            libVm.SetCollectionCoverFromBytes(collectionId, jpeg);
         }
         catch (Exception ex)
         {
-            ReportCoverImportFailure(localPath, ex);
+            ReportCoverImportFailure(mainVm, reportedPath, ex);
         }
     }
 
-    private void ReportCoverImportFailure(string path, Exception? ex)
+    private void ReportCoverImportFailure(MainWindowViewModel? vm, string path, Exception? ex)
     {
-        if (DataContext is not MainWindowViewModel vm) return;
+        vm ??= DataContext as MainWindowViewModel;
+        if (vm is null) return;
         vm.Log.Warn("LibraryCover", $"No se pudo importar la portada desde '{path}'", ex);
         vm.ShowToast(vm.Loc["toast.coverSetFailed"]);
     }
@@ -871,31 +896,46 @@ public partial class LibraryView : UserControl
         }
 
         // Modales abiertos en Biblioteca
+        if (lib.IsDeleteWithItemsFinalDialogOpen)
+        {
+            if (e.Key == Key.Escape) lib.CancelDeleteWithItemsFinal();
+            e.Handled = true;
+            return true;
+        }
+        if (lib.IsDeleteWithItemsDialogOpen)
+        {
+            if (e.Key == Key.Escape) lib.CancelDeleteWithItems();
+            e.Handled = true;
+            return true;
+        }
         if (lib.IsCollectionNameDialogOpen)
         {
-            if (e.Key == Key.Escape) { lib.CancelCollectionName(); return true; }
+            if (e.Key == Key.Escape) { lib.CancelCollectionName(); e.Handled = true; return true; }
             return false;
         }
         if (lib.IsDeleteCollectionDialogOpen)
         {
-            if (e.Key == Key.Escape) { lib.CancelDeleteCollection(); return true; }
-            if (e.Key is Key.Enter or Key.Return) { lib.ConfirmDeleteCollection(); return true; }
+            if (e.Key == Key.Escape) { lib.CancelDeleteCollection(); e.Handled = true; return true; }
+            if (e.Key is Key.Enter or Key.Return) { lib.ConfirmDeleteCollection(); e.Handled = true; return true; }
+            e.Handled = true;
             return true;
         }
         if (lib.IsTagsDialogOpen)
         {
-            if (e.Key == Key.Escape) { lib.CancelTags(); return true; }
+            if (e.Key == Key.Escape) { lib.CancelTags(); e.Handled = true; return true; }
             return false;
         }
         if (lib.IsCoverPickerOpen)
         {
-            if (e.Key == Key.Escape) { lib.CancelCoverPicker(); return true; }
+            if (e.Key == Key.Escape) { lib.CancelCoverPicker(); e.Handled = true; return true; }
+            e.Handled = true;
             return true;
         }
         if (lib.IsMetadataOpen)
         {
-            if (e.Key == Key.Escape) { lib.CloseMetadataCommand.Execute(null); return true; }
-            return false;
+            if (e.Key == Key.Escape) lib.CloseMetadataCommand.Execute(null);
+            e.Handled = true;
+            return true;
         }
 
         // No interceptar teclas de escritura si un TextBox tiene el foco

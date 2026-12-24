@@ -63,10 +63,8 @@ public partial class EpubReaderView : UserControl
     private Point _optionsDragStartPointer;
     private Point _optionsDragStartOffset;
     private readonly DispatcherTimer _bottomHideTimer;
-    private double _topToolbarOriginalHeight = 44;
-    private double _bottomBarOriginalHeight = double.NaN;
-    private bool _barHeightsSaved = false;
     private readonly Dictionary<string, Size?> _imageSizeCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<Bitmap> _renderedBitmaps = [];
 
     private (int ChapterBlockIndex, int StartChar, int EndChar, string SelectedText)? _pendingSelection;
     private EbookHighlightEntry? _editingHighlightNote;
@@ -97,7 +95,11 @@ public partial class EpubReaderView : UserControl
             if (OptionsPanel.IsVisible)
                 PositionOrClampOptionsPanel();
         };
-        DetachedFromVisualTree += (_, _) => _translationVm?.Cancel();
+        AttachedToVisualTree += (_, _) =>
+        {
+            if (_vm is not null && ScrollBlocksPanel.Children.Count == 0 && PaginatedBlocksPanel.Children.Count == 0)
+                RenderBlocks();
+        };
         ChapterScroll.ScrollChanged += (_, _) =>
         {
             if (SelectionToolbar.IsVisible && _activeSelectionControl is not null)
@@ -109,6 +111,18 @@ public partial class EpubReaderView : UserControl
 
         _bottomHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _bottomHideTimer.Tick += (_, _) => OnHideTimerTick(isTop: false);
+
+        DetachedFromVisualTree += (_, _) =>
+        {
+            _topHideTimer.Stop();
+            _bottomHideTimer.Stop();
+            ScrollBlocksPanel.Children.Clear();
+            PaginatedBlocksPanel.Children.Clear();
+            ClearAndDisposeRenderedBitmaps();
+            _translationVm?.Dispose();
+            _translationVm = null;
+            TranslationPanel.DataContext = null;
+        };
 
         DataContextChanged += (_, _) => AttachVm(DataContext as EpubReaderViewModel);
         ReadingHost.SizeChanged += (_, e) =>
@@ -173,6 +187,39 @@ public partial class EpubReaderView : UserControl
         {
             ScrollBlocksPanel.Children.Clear();
             PaginatedBlocksPanel.Children.Clear();
+            ClearAndDisposeRenderedBitmaps();
+        }
+    }
+
+    private void ClearAndDisposeRenderedBitmaps()
+    {
+        if (_renderedBitmaps.Count == 0) return;
+        foreach (var bmp in _renderedBitmaps)
+        {
+            try { bmp.Dispose(); } catch { }
+        }
+        _renderedBitmaps.Clear();
+    }
+
+    private static void DisposeParagraphLayouts(Control root)
+    {
+        if (root is JustifiedParagraphControl jpc)
+            jpc.Dispose();
+        if (root is Panel panel)
+        {
+            foreach (var child in panel.Children)
+            {
+                if (child is Control c)
+                    DisposeParagraphLayouts(c);
+            }
+        }
+        else if (root is Decorator { Child: Control dChild })
+        {
+            DisposeParagraphLayouts(dChild);
+        }
+        else if (root is ContentControl { Content: Control ccChild })
+        {
+            DisposeParagraphLayouts(ccChild);
         }
     }
 
@@ -181,8 +228,11 @@ public partial class EpubReaderView : UserControl
         if (_vm is null) return;
         if (e.PropertyName is nameof(EpubReaderViewModel.ShowBars) or nameof(EpubReaderViewModel.IsFullscreen))
         {
-            Dispatcher.UIThread.Post(UpdateFullscreenBarsOverlay);
+            Dispatcher.UIThread.Post(() =>
+            {
+                UpdateFullscreenBarsOverlay();
                 ApplyBarsLayoutMode();
+            });
         }
         else if (e.PropertyName == nameof(EpubReaderViewModel.IsOptionsOpen))
         {
@@ -462,6 +512,7 @@ public partial class EpubReaderView : UserControl
         var otherPanel = _vm.IsPaginatedMode ? ScrollBlocksPanel : PaginatedBlocksPanel;
         otherPanel.Children.Clear();
         targetPanel.Children.Clear();
+        ClearAndDisposeRenderedBitmaps();
         _activeTtsControl = null;
         _activeTtsParagraph = null;
         _lastTtsLineY = double.NaN;
@@ -651,7 +702,14 @@ public partial class EpubReaderView : UserControl
         };
         copyItem.Click += async (_, _) =>
         {
-            await TryCopySelectedTextAsync();
+            try
+            {
+                await TryCopySelectedTextAsync();
+            }
+            catch (Exception ex)
+            {
+                _vm?.Log?.Warn("EPUB", $"Error copiando selección desde menú contextual: {ex.Message}");
+            }
             HideSelectionToolbar();
         };
 
@@ -750,13 +808,23 @@ public partial class EpubReaderView : UserControl
 
         if (_translationVm is null)
         {
-            _translationVm = new TranslationWindowViewModel(translationService, _vm.Loc)
+            _translationVm = new TranslationWindowViewModel(
+                translationService,
+                _vm.Loc,
+                (Application.Current as App)?.Services?.GetService<LupasReader.Services.LogService>())
             {
                 CopyToClipboardRequested = async copied =>
                 {
-                    var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-                    if (clipboard is not null)
-                        await clipboard.SetTextAsync(copied);
+                    try
+                    {
+                        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+                        if (clipboard is not null)
+                            await clipboard.SetTextAsync(copied);
+                    }
+                    catch (Exception ex)
+                    {
+                        _vm?.Log?.Warn("Translation", $"Error copiando traducción al portapapeles: {ex.Message}");
+                    }
                 }
             };
             TranslationPanel.DataContext = _translationVm;
@@ -899,9 +967,17 @@ public partial class EpubReaderView : UserControl
             Spacing = 12,
             Width = colWidth
         };
-        PopulateBlocksPanel(panel, blocks, vm, forMeasurement: true);
-        panel.Measure(new Size(colWidth, double.PositiveInfinity));
-        return panel.DesiredSize.Height;
+        try
+        {
+            PopulateBlocksPanel(panel, blocks, vm, forMeasurement: true);
+            panel.Measure(new Size(colWidth, double.PositiveInfinity));
+            return panel.DesiredSize.Height;
+        }
+        finally
+        {
+            DisposeParagraphLayouts(panel);
+            panel.Children.Clear();
+        }
     }
 
     private bool TryGetImageSize(EpubReaderViewModel vm, string? imagePath, out Size size)
@@ -1097,6 +1173,7 @@ public partial class EpubReaderView : UserControl
                 {
                     using var ms = new MemoryStream(bytes);
                     var bmp = new Bitmap(ms);
+                    _renderedBitmaps.Add(bmp);
                     if (!_imageSizeCache.ContainsKey(block.ImagePath))
                         _imageSizeCache[block.ImagePath] = bmp.Size;
                     bool fullPageCover = vm.IsFullPageFirstImage;
@@ -1768,10 +1845,8 @@ public partial class EpubReaderView : UserControl
         {
             TopToolbar.Opacity = 1;
             TopToolbar.IsHitTestVisible = true;
-            TopToolbar.Height = _topToolbarOriginalHeight;
             BottomBar.Opacity = 1;
             BottomBar.IsHitTestVisible = true;
-            BottomBar.Height = _bottomBarOriginalHeight;
         }
         else
         {
@@ -1797,7 +1872,6 @@ public partial class EpubReaderView : UserControl
             _topHideTimer.Stop();
             TopToolbar.Opacity = 1;
             TopToolbar.IsHitTestVisible = true;
-            TopToolbar.Height = _topToolbarOriginalHeight;
         }
         else if (TopToolbar.IsHitTestVisible && !_topHideTimer.IsEnabled)
         {
@@ -1809,7 +1883,6 @@ public partial class EpubReaderView : UserControl
             _bottomHideTimer.Stop();
             BottomBar.Opacity = 1;
             BottomBar.IsHitTestVisible = true;
-            BottomBar.Height = _bottomBarOriginalHeight;
         }
         else if (BottomBar.IsHitTestVisible && !_bottomHideTimer.IsEnabled)
         {
@@ -1833,7 +1906,6 @@ public partial class EpubReaderView : UserControl
         var bar = isTop ? TopToolbar : BottomBar;
         bar.Opacity = 0;
         bar.IsHitTestVisible = false;
-        bar.Height = 0;
     }
 
     private void TocTree_SelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -2153,7 +2225,14 @@ public partial class EpubReaderView : UserControl
 
     private async void SelectionCopy_Click(object? sender, RoutedEventArgs e)
     {
-        await TryCopySelectedTextAsync();
+        try
+        {
+            await TryCopySelectedTextAsync();
+        }
+        catch (Exception ex)
+        {
+            _vm?.Log?.Warn("EPUB", $"Error copiando selección: {ex.Message}");
+        }
         RestoreSelectionFocusOrReadingHost();
         SelectionToolbar.IsVisible = false;
         _pendingSelection = null;
@@ -2342,29 +2421,36 @@ public partial class EpubReaderView : UserControl
     private async System.Threading.Tasks.Task OpenAudioExportDialogAsync(bool isWholeBook)
     {
         if (_vm is null) return;
-        _vm.TtsStopCommand.Execute(null);
-        // Cerrar el panel flotante de configuración de voz si está abierto para evitar duplicar ventanas
-        if (_vm.IsTtsSettingsOpen)
-            _vm.IsTtsSettingsOpen = false;
-
-        var dialogVm = _vm.CreateAudioExportViewModel(isWholeBook);
-        if (dialogVm is null) return;
-
-        var owner = TopLevel.GetTopLevel(this) as Window;
-        var win = new AudioExportWindow { DataContext = dialogVm };
-
-        dialogVm.OpenVoiceSettingsAsync = async () =>
+        try
         {
-            var ttsWin = new TtsSettingsWindow { DataContext = _vm };
-            await ttsWin.ShowDialog(win);
-            var snap = _vm.GetCurrentTtsVoiceSnapshot();
-            dialogVm.UpdateVoiceSettings(snap.VoiceId, snap.VoiceDisplayName, snap.Rate, snap.Volume, snap.Pitch, snap.ParagraphPauseMs);
-        };
+            _vm.TtsStopCommand.Execute(null);
+            // Cerrar el panel flotante de configuración de voz si está abierto para evitar duplicar ventanas
+            if (_vm.IsTtsSettingsOpen)
+                _vm.IsTtsSettingsOpen = false;
 
-        if (owner is not null)
-            await win.ShowDialog(owner);
-        else
-            win.Show();
+            var dialogVm = _vm.CreateAudioExportViewModel(isWholeBook);
+            if (dialogVm is null) return;
+
+            var owner = TopLevel.GetTopLevel(this) as Window;
+            var win = new AudioExportWindow { DataContext = dialogVm };
+
+            dialogVm.OpenVoiceSettingsAsync = async () =>
+            {
+                var ttsWin = new TtsSettingsWindow { DataContext = _vm };
+                await ttsWin.ShowDialog(win);
+                var snap = _vm.GetCurrentTtsVoiceSnapshot();
+                dialogVm.UpdateVoiceSettings(snap.VoiceId, snap.VoiceDisplayName, snap.Rate, snap.Volume, snap.Pitch, snap.ParagraphPauseMs);
+            };
+
+            if (owner is not null)
+                await win.ShowDialog(owner);
+            else
+                win.Show();
+        }
+        catch (Exception ex)
+        {
+            _vm.Log?.Error("AudioExport", $"Error abriendo diálogo de exportación de audio: {ex.Message}", ex);
+        }
     }
 
     private void ShowSelectionToolbarNear(Control targetControl)
@@ -2652,22 +2738,15 @@ public partial class EpubReaderView : UserControl
     private void ApplyBarsLayoutMode()
     {
         if (_vm is null) return;
-        if (!_barHeightsSaved)
-        {
-            _barHeightsSaved = true;
-            _topToolbarOriginalHeight = TopToolbar.Height;
-            _bottomBarOriginalHeight = BottomBar.Height;
-        }
-
         if (_vm.ShowBars)
         {
-            TopToolbar.Height = _topToolbarOriginalHeight;
-            BottomBar.Height = _bottomBarOriginalHeight;
+            Grid.SetRow(MainReadingGrid, 1);
+            Grid.SetRowSpan(MainReadingGrid, 1);
         }
         else
         {
-            TopToolbar.Height = 0;
-            BottomBar.Height = 0;
+            Grid.SetRow(MainReadingGrid, 0);
+            Grid.SetRowSpan(MainReadingGrid, 3);
         }
     }
 }

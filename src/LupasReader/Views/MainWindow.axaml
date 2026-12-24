@@ -114,7 +114,7 @@
         </Panel>
         <Panel x:Name="EpubViewsHost" IsVisible="{Binding IsEpubActive}" />
         <Panel IsVisible="{Binding IsExplorerActive}">
-          <v:ExplorerView DataContext="{Binding Explorer}" />
+          <v:ExplorerView DataContext="{Binding ActiveExplorer}" />
         </Panel>
       </Panel>
     </Grid>
@@ -219,7 +219,6 @@
     <!-- PROGRESO FLOTANTE NO MODAL, MOVIBLE Y REDIMENSIONABLE (CONVERSIÓN EN SEGUNDO PLANO) -->
     <Border x:Name="BatchProgressPanel"
             IsVisible="{Binding BatchExportVm.IsProgressModalOpen}"
-            ZIndex="55"
             Width="460"
             Height="320"
             MinWidth="430"
@@ -240,7 +239,8 @@
                 Margin="0,0,0,10"
                 PointerPressed="BatchProgressHeader_PointerPressed"
                 PointerMoved="BatchProgressHeader_PointerMoved"
-                PointerReleased="BatchProgressHeader_PointerReleased">
+                PointerReleased="BatchProgressHeader_PointerReleased"
+                PointerCaptureLost="BatchProgressHeader_PointerCaptureLost">
             <TextBlock Text="{Binding Loc[batch.progressTitle]}" FontSize="14.5" FontWeight="Bold"
                        Foreground="{DynamicResource AccentLightBrush}" VerticalAlignment="Center" />
             <Button Grid.Column="1" Classes="tb-icon"
@@ -305,7 +305,8 @@
                 Tag="H"
                 PointerPressed="BatchProgressResize_PointerPressed"
                 PointerMoved="BatchProgressResize_PointerMoved"
-                PointerReleased="BatchProgressResize_PointerReleased" />
+                PointerReleased="BatchProgressResize_PointerReleased"
+                PointerCaptureLost="BatchProgressResize_PointerCaptureLost" />
 
         <!-- Tirador inferior (vertical) -->
         <Border Grid.Row="1" Grid.Column="0"
@@ -314,7 +315,8 @@
                 Tag="V"
                 PointerPressed="BatchProgressResize_PointerPressed"
                 PointerMoved="BatchProgressResize_PointerMoved"
-                PointerReleased="BatchProgressResize_PointerReleased" />
+                PointerReleased="BatchProgressResize_PointerReleased"
+                PointerCaptureLost="BatchProgressResize_PointerCaptureLost" />
 
         <!-- Tirador esquina inferior derecha (ambos) -->
         <Border Grid.Row="1" Grid.Column="1"
@@ -323,7 +325,8 @@
                 Tag="HV"
                 PointerPressed="BatchProgressResize_PointerPressed"
                 PointerMoved="BatchProgressResize_PointerMoved"
-                PointerReleased="BatchProgressResize_PointerReleased" />
+                PointerReleased="BatchProgressResize_PointerReleased"
+                PointerCaptureLost="BatchProgressResize_PointerCaptureLost" />
       </Grid>
     </Border>
 
@@ -385,6 +388,28 @@
                     Content="{Binding Loc[library.clearAllBtn]}" />
             <Button x:Name="ClearLibCancelBtn" Focusable="True"
                     Classes="secondary-btn" Command="{Binding CancelClearLibraryCommand}"
+                    Content="{Binding Loc[common.cancel]}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- DIÁLOGO: DESACTIVAR MÚLTIPLES EXPLORADORES -->
+    <Grid Background="#99000000" IsVisible="{Binding IsDisableMultiExplorerDialogOpen}">
+      <Border Width="440" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+              CornerRadius="12" Padding="24"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="18">
+          <TextBlock Text="{Binding DisableMultiExplorerPromptText}" TextWrapping="Wrap"
+                     FontSize="14.5" HorizontalAlignment="Center" TextAlignment="Center"
+                     Foreground="{DynamicResource TextPrimaryBrush}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12">
+            <Button x:Name="DisableMultiExplorerConfirmBtn" Focusable="True"
+                    Classes="primary-btn" Command="{Binding ConfirmDisableMultiExplorerCommand}"
+                    Content="{Binding Loc[common.ok]}" />
+            <Button x:Name="DisableMultiExplorerCancelBtn" Focusable="True"
+                    Classes="secondary-btn" Command="{Binding CancelDisableMultiExplorerCommand}"
                     Content="{Binding Loc[common.cancel]}" />
           </StackPanel>
         </StackPanel>

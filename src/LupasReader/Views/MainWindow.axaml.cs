@@ -53,10 +53,20 @@ public partial class MainWindow : Window
         _lastNormalHeight = Height;
         if (settings.WindowX.HasValue && settings.WindowY.HasValue)
         {
-            WindowStartupLocation = WindowStartupLocation.Manual;
-            Position = new PixelPoint(settings.WindowX.Value, settings.WindowY.Value);
-            _lastNormalPosition = Position;
-            _hasNormalBounds = true;
+            var candidate = new PixelPoint(settings.WindowX.Value, settings.WindowY.Value);
+            var workingAreas = Screens?.All.Select(s => s.WorkingArea).ToList();
+            if (workingAreas is null || workingAreas.Count == 0 ||
+                IsPositionOnAnyScreen(candidate, (int)Width, (int)Height, workingAreas))
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                Position = candidate;
+                _lastNormalPosition = Position;
+                _hasNormalBounds = true;
+            }
+            else
+            {
+                WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            }
         }
         if (settings.WindowFullscreen)
         {
@@ -104,7 +114,7 @@ public partial class MainWindow : Window
         _vm.MaximizeRestoreRequested += ToggleMaximizeRestore;
         _vm.CloseWindowRequested += Close;
         _vm.FullscreenToggleRequested += ToggleFullscreen;
-        _vm.CopyTextToClipboard = text => { _ = TopLevel.GetTopLevel(this)?.Clipboard?.SetTextAsync(text); };
+        _vm.CopyTextToClipboard = text => _vm.FireAndForget(TopLevel.GetTopLevel(this)?.Clipboard?.SetTextAsync(text), "CopyTextToClipboard");
         _vm.RequestClipboardImageAsync = () => PlatformService.GetClipboardImagePngAsync(TopLevel.GetTopLevel(this));
 
         PositionChanged += (_, _) => TrackNormalBounds();
@@ -201,6 +211,13 @@ public partial class MainWindow : Window
                 else
                     Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
             }
+            else if (e.PropertyName == nameof(MainWindowViewModel.IsDisableMultiExplorerDialogOpen))
+            {
+                if (_vm.IsDisableMultiExplorerDialogOpen)
+                    Dispatcher.UIThread.Post(() => DisableMultiExplorerCancelBtn.Focus(), DispatcherPriority.Input);
+                else
+                    Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
+            }
             else if (e.PropertyName == nameof(MainWindowViewModel.IsMissingFileDialogOpen))
             {
                 if (_vm.IsMissingFileDialogOpen)
@@ -208,9 +225,12 @@ public partial class MainWindow : Window
                 else
                     Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
             }
-            else if (e.PropertyName == nameof(MainWindowViewModel.IsImportLibraryDialogOpen) && !_vm.IsImportLibraryDialogOpen)
+            else if (e.PropertyName == nameof(MainWindowViewModel.IsImportLibraryDialogOpen))
             {
-                Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
+                if (_vm.IsImportLibraryDialogOpen)
+                    Dispatcher.UIThread.Post(() => ImportCancelBtn.Focus(), DispatcherPriority.Input);
+                else
+                    Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
             }
             else if (e.PropertyName is nameof(MainWindowViewModel.ActiveTab) or nameof(MainWindowViewModel.IsEpubActive))
             {
@@ -226,6 +246,41 @@ public partial class MainWindow : Window
     {
         if (_vm is null) return;
 
+        if (_vm.IsAlertOpen && AlertCloseBtn.IsEffectivelyVisible)
+        {
+            AlertCloseBtn.Focus();
+            return;
+        }
+        if (_vm.IsImportLibraryDialogOpen && ImportCancelBtn.IsEffectivelyVisible)
+        {
+            ImportCancelBtn.Focus();
+            return;
+        }
+        if (_vm.IsContinueDialogOpen && ContinueYesBtn.IsEffectivelyVisible)
+        {
+            ContinueYesBtn.Focus();
+            return;
+        }
+        if (_vm.IsClearLibraryDialogOpen && ClearLibCancelBtn.IsEffectivelyVisible)
+        {
+            ClearLibCancelBtn.Focus();
+            return;
+        }
+        if (_vm.IsDisableMultiExplorerDialogOpen && DisableMultiExplorerCancelBtn.IsEffectivelyVisible)
+        {
+            DisableMultiExplorerCancelBtn.Focus();
+            return;
+        }
+        if (_vm.IsMissingFileDialogOpen && MissingRemoveYesBtn.IsEffectivelyVisible)
+        {
+            MissingRemoveYesBtn.Focus();
+            return;
+        }
+        if (_vm.IsAdjacentComicDialogOpen && AdjacentContinueBtn.IsEffectivelyVisible)
+        {
+            AdjacentContinueBtn.Focus();
+            return;
+        }
         if (_vm.HelpVm.IsOpen && this.FindDescendantOfType<HelpDialog>() is { IsEffectivelyVisible: true } helpDlg)
         {
             helpDlg.Focus();
@@ -514,6 +569,7 @@ public partial class MainWindow : Window
     private TabViewModel? _draggingTab;
     private Point _tabDragStartPoint;
     private bool _isDraggingTab;
+    private bool _tabOrderChanged;
 
     private void Tab_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -554,7 +610,8 @@ public partial class MainWindow : Window
             var container = TabsItemsControl.ContainerFromIndex(i);
             if (container is not null && pos.X < container.Bounds.Center.X)
             {
-                _vm.MoveTab(_draggingTab, i);
+                _vm.MoveTab(_draggingTab, i, persist: false);
+                _tabOrderChanged = true;
                 return;
             }
         }
@@ -564,7 +621,8 @@ public partial class MainWindow : Window
             var container = TabsItemsControl.ContainerFromIndex(i);
             if (container is not null && pos.X > container.Bounds.Center.X)
             {
-                _vm.MoveTab(_draggingTab, i);
+                _vm.MoveTab(_draggingTab, i, persist: false);
+                _tabOrderChanged = true;
                 return;
             }
         }
@@ -575,6 +633,11 @@ public partial class MainWindow : Window
         if (_draggingTab is null) return;
         _draggingTab = null;
         _isDraggingTab = false;
+        if (_tabOrderChanged)
+        {
+            _tabOrderChanged = false;
+            _vm.PersistSession();
+        }
         if (e.Pointer.Captured == TabsItemsControl)
             e.Pointer.Capture(null);
     }
@@ -583,6 +646,11 @@ public partial class MainWindow : Window
     {
         _draggingTab = null;
         _isDraggingTab = false;
+        if (_tabOrderChanged)
+        {
+            _tabOrderChanged = false;
+            _vm.PersistSession();
+        }
     }
 
     private void TabClose_Click(object? sender, RoutedEventArgs e)
@@ -618,17 +686,26 @@ public partial class MainWindow : Window
     {
         if (_vm.BatchExportVm.IsOpen) return;
         if (!e.Data.Contains(DataFormats.Files)) return;
-        var files = e.Data.GetFiles();
-        if (files is null) return;
 
-        foreach (var item in files)
+        try
         {
-            var localPath = item.TryGetLocalPath();
-            if (!string.IsNullOrEmpty(localPath) &&
-                (ComicSourceHelpers.IsSupportedComicFile(localPath) || Directory.Exists(localPath)))
+            var localPaths = e.Data.GetFiles()?
+                .Select(item => item.TryGetLocalPath())
+                .Where(p => !string.IsNullOrEmpty(p) &&
+                            (ComicSourceHelpers.IsSupportedComicFile(p) || Directory.Exists(p)))
+                .Select(p => p!)
+                .ToList();
+            if (localPaths is null || localPaths.Count == 0) return;
+
+            foreach (var localPath in localPaths)
             {
                 await _vm.OpenComicAsync(localPath, openInNewTabIfReading: true, addToLibrary: _vm.AddToLibraryFromExternal);
             }
+        }
+        catch (Exception ex)
+        {
+            _vm?.Log.Error("DragDrop", "Error al procesar archivos soltados", ex);
+            _vm?.ShowAlert(_vm.Loc.Translate("err.open", ("error", ex.Message)));
         }
     }
 
@@ -639,10 +716,27 @@ public partial class MainWindow : Window
             RootPanel.Margin = OffScreenMargin;
     }
 
+    private bool HasBlockingModalOpen()
+        => _vm is not null &&
+           (_vm.IsLoading ||
+            _vm.IsAlertOpen ||
+            _vm.IsContinueDialogOpen ||
+            _vm.IsClearLibraryDialogOpen ||
+            _vm.IsDisableMultiExplorerDialogOpen ||
+            _vm.IsMissingFileDialogOpen ||
+            _vm.IsImportLibraryDialogOpen ||
+            _vm.IsAdjacentComicDialogOpen ||
+            _vm.ExportVm.IsOpen ||
+            _vm.BatchExportVm.IsOpen ||
+            _vm.SettingsVm.IsOpen ||
+            _vm.HelpVm.IsOpen);
+
+    internal void DispatchKeyDownForTest(KeyEventArgs e) => OnKeyDown(e);
+
     protected override void OnTextInput(TextInputEventArgs e)
     {
         base.OnTextInput(e);
-        if (e.Handled || _vm is null) return;
+        if (e.Handled || _vm is null || HasBlockingModalOpen()) return;
         if (FocusManager?.GetFocusedElement() is TextBox) return;
 
         if (_vm.IsExplorerActive &&
@@ -654,8 +748,24 @@ public partial class MainWindow : Window
         }
     }
 
+    internal static bool IsPositionOnAnyScreen(
+        PixelPoint pos,
+        int width,
+        int height,
+        IReadOnlyList<PixelRect> workingAreas)
+    {
+        var titleStrip = new PixelRect(pos.X, pos.Y, Math.Max(100, width), Math.Clamp(height, 40, 40));
+        foreach (var area in workingAreas)
+        {
+            var overlap = titleStrip.Intersect(area);
+            if (overlap.Width >= 50 && overlap.Height >= 20)
+                return true;
+        }
+        return false;
+    }
+
     private void NewTabFlyout_Opening(object? sender, EventArgs e)
-        => _ = _vm?.RefreshClipboardImageStateAsync();
+        => _vm?.FireAndForget(_vm.RefreshClipboardImageStateAsync(), "RefreshClipboardImageState");
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
@@ -680,81 +790,7 @@ public partial class MainWindow : Window
         var sc = _vm.Shortcuts;
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
 
-        if (sc.Matches(ShortcutAction.OpenFile, e))
-        {
-            _ = _vm.OpenFileDialogAsync();
-            e.Handled = true;
-            return;
-        }
-        if (sc.Matches(ShortcutAction.NewTab, e))
-        {
-            _vm.NewTab();
-            e.Handled = true;
-            return;
-        }
-        if (sc.Matches(ShortcutAction.CloseTab, e))
-        {
-            _vm.CloseTab(_vm.ActiveTab);
-            e.Handled = true;
-            return;
-        }
-        if (sc.Matches(ShortcutAction.SwitchTab, e, allowExtraShift: true))
-        {
-            _vm.SwitchRelativeTab(shift ? -1 : 1);
-            e.Handled = true;
-            return;
-        }
-        if (sc.Matches(ShortcutAction.NextComic, e))
-        {
-            _ = _vm.OpenAdjacentComicAsync(1);
-            e.Handled = true;
-            return;
-        }
-        if (sc.Matches(ShortcutAction.PrevComic, e))
-        {
-            _ = _vm.OpenAdjacentComicAsync(-1);
-            e.Handled = true;
-            return;
-        }
-        if (sc.Matches(ShortcutAction.CopyEbookText, e) && _vm.IsEpubActive)
-        {
-            if (GetActiveEpubReaderView() is { } ev)
-                _ = ev.TryCopySelectedTextAsync();
-            e.Handled = true;
-            return;
-        }
-        if (sc.Matches(ShortcutAction.SearchEbook, e) && _vm.IsEpubActive && _vm.ActiveTab?.EpubReader is { } epubSearch)
-        {
-            epubSearch.OpenSearchCommand.Execute(null);
-            e.Handled = true;
-            return;
-        }
-        if (sc.Matches(ShortcutAction.ToggleBookmark, e))
-        {
-            if (_vm.IsEpubActive && _vm.ActiveTab?.EpubReader is { } epubBm)
-            {
-                epubBm.ToggleBookmarkCurrentPageCommand.Execute(null);
-                e.Handled = true;
-                return;
-            }
-            if (_vm.IsReaderActive && _vm.ActiveTab?.Reader is { } comicBm)
-            {
-                comicBm.ToggleBookmarkCurrentPageCommand.Execute(null);
-                e.Handled = true;
-                return;
-            }
-        }
-        if (!_vm.IsAnyReaderActive && !_vm.SettingsVm.IsOpen && !_vm.HelpVm.IsOpen &&
-            (sc.Matches(ShortcutAction.CardScaleUp, e) || sc.Matches(ShortcutAction.CardScaleDown, e)))
-        {
-            if (_vm.IsExplorerActive)
-                _vm.Explorer.StepCardScale(sc.Matches(ShortcutAction.CardScaleUp, e) ? 1 : -1);
-            else
-                _vm.Library.StepCardScale(sc.Matches(ShortcutAction.CardScaleUp, e) ? 1 : -1);
-            e.Handled = true;
-            return;
-        }
-
+        // Prioridad estricta: bloqueantes globales y modales antes de cualquier atajo global o de lectura
         if (_vm.IsLoading)
         {
             e.Handled = true;
@@ -817,6 +853,30 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_vm.IsDisableMultiExplorerDialogOpen)
+        {
+            if (e.Key is Key.Tab or Key.Left or Key.Right)
+            {
+                if (DisableMultiExplorerConfirmBtn.IsFocused)
+                    DisableMultiExplorerCancelBtn.Focus();
+                else
+                    DisableMultiExplorerConfirmBtn.Focus();
+            }
+            else if (e.Key is Key.Enter or Key.Return or Key.Space)
+            {
+                if (DisableMultiExplorerConfirmBtn.IsFocused)
+                    _vm.ConfirmDisableMultiExplorerCommand.Execute(null);
+                else
+                    _vm.CancelDisableMultiExplorerCommand.Execute(null);
+            }
+            else if (e.Key == Key.Escape)
+            {
+                _vm.CancelDisableMultiExplorerCommand.Execute(null);
+            }
+            e.Handled = true;
+            return;
+        }
+
         if (_vm.IsMissingFileDialogOpen)
         {
             if (e.Key is Key.Tab or Key.Left or Key.Right)
@@ -841,10 +901,45 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_vm.IsImportLibraryDialogOpen)
+        {
+            if (e.Key is Key.Tab or Key.Left or Key.Right)
+            {
+                bool backward = e.Key == Key.Left || (e.Key == Key.Tab && shift);
+                if (ImportKeepBtn.IsFocused)
+                    (backward ? ImportCancelBtn : ImportReplaceBtn).Focus();
+                else if (ImportReplaceBtn.IsFocused)
+                    (backward ? ImportKeepBtn : ImportCancelBtn).Focus();
+                else
+                    (backward ? ImportReplaceBtn : ImportKeepBtn).Focus();
+            }
+            else if (e.Key is Key.Enter or Key.Return or Key.Space)
+            {
+                if (ImportKeepBtn.IsFocused)
+                    _vm.ConfirmImportKeepLibraryCommand.Execute(null);
+                else if (ImportReplaceBtn.IsFocused)
+                    _vm.ConfirmImportReplaceLibraryCommand.Execute(null);
+                else
+                    _vm.CancelImportLibraryCommand.Execute(null);
+            }
+            else if (e.Key == Key.Escape)
+            {
+                _vm.CancelImportLibraryCommand.Execute(null);
+            }
+            e.Handled = true;
+            return;
+        }
+
         if (_vm.ExportVm.IsOpen)
         {
-            if (e.Key == Key.Escape && !_vm.ExportVm.IsExporting)
+            if (e.Key == Key.Escape)
+            {
                 _vm.ExportVm.CancelOrCloseCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Tab || FocusManager?.GetFocusedElement() is TextBox)
+                return;
             e.Handled = true;
             return;
         }
@@ -871,7 +966,35 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
-            if (FocusManager?.GetFocusedElement() is TextBox)
+            if (e.Key == Key.Tab || FocusManager?.GetFocusedElement() is TextBox)
+                return;
+            e.Handled = true;
+            return;
+        }
+
+        if (_vm.HelpVm.IsOpen)
+        {
+            if (e.Key == Key.Escape || sc.Matches(ShortcutAction.ToggleHelp, e))
+            {
+                _vm.HelpVm.Close();
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Tab || FocusManager?.GetFocusedElement() is TextBox)
+                return;
+            e.Handled = true;
+            return;
+        }
+
+        if (_vm.SettingsVm.IsOpen)
+        {
+            if (e.Key == Key.Escape || sc.Matches(ShortcutAction.ToggleSettings, e))
+            {
+                _vm.SettingsVm.Close();
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Tab || FocusManager?.GetFocusedElement() is TextBox)
                 return;
             e.Handled = true;
             return;
@@ -957,9 +1080,127 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Ignorar atajos de letra si hay un TextBox con foco
+        // Modales activos en Explorador o Biblioteca: bloquear atajos globales detrás del modal
+        if (_vm.IsExplorerActive &&
+            (_vm.ActiveExplorer.IsNewCollectionDialogOpen ||
+             _vm.ActiveExplorer.IsCollectionExistsDialogOpen ||
+             _vm.ActiveExplorer.IsBookmarkDialogOpen ||
+             _vm.ActiveExplorer.IsMissingBookmarkDialogOpen ||
+             _vm.ActiveExplorer.IsPropertiesDialogOpen))
+        {
+            if (this.FindDescendantOfType<ExplorerView>() is { } evModal)
+            {
+                evModal.HandleExplorerKeyDown(e, sc);
+                return;
+            }
+            if (e.Key != Key.Escape && FocusManager?.GetFocusedElement() is TextBox)
+                return;
+            e.Handled = true;
+            return;
+        }
+
+        if (!_vm.IsAnyReaderActive &&
+            (_vm.Library.IsDeleteWithItemsDialogOpen ||
+             _vm.Library.IsDeleteWithItemsFinalDialogOpen ||
+             _vm.Library.IsDeleteCollectionDialogOpen ||
+             _vm.Library.IsCollectionNameDialogOpen ||
+             _vm.Library.IsTagsDialogOpen ||
+             _vm.Library.IsCoverPickerOpen ||
+             _vm.Library.IsMetadataOpen))
+        {
+            if (this.FindDescendantOfType<LibraryView>() is { } lvModal)
+            {
+                if (lvModal.HandleLibraryKeyDown(e))
+                {
+                    e.Handled = true;
+                    return;
+                }
+                if (FocusManager?.GetFocusedElement() is TextBox)
+                    return;
+            }
+            e.Handled = true;
+            return;
+        }
+
+        // Ignorar atajos globales y de lectura si hay un TextBox con foco
         if (FocusManager?.GetFocusedElement() is TextBox)
             return;
+
+        if (sc.Matches(ShortcutAction.OpenFile, e))
+        {
+            _vm.FireAndForget(_vm.OpenFileDialogAsync(), "OpenFileDialog", alertOnError: true);
+            e.Handled = true;
+            return;
+        }
+        if (sc.Matches(ShortcutAction.NewTab, e))
+        {
+            _vm.NewTab();
+            e.Handled = true;
+            return;
+        }
+        if (sc.Matches(ShortcutAction.CloseTab, e))
+        {
+            _vm.CloseTab(_vm.ActiveTab);
+            e.Handled = true;
+            return;
+        }
+        if (sc.Matches(ShortcutAction.SwitchTab, e, allowExtraShift: true))
+        {
+            _vm.SwitchRelativeTab(shift ? -1 : 1);
+            e.Handled = true;
+            return;
+        }
+        if (sc.Matches(ShortcutAction.NextComic, e))
+        {
+            _vm.FireAndForget(_vm.OpenAdjacentComicAsync(1), "OpenNextComic", alertOnError: true);
+            e.Handled = true;
+            return;
+        }
+        if (sc.Matches(ShortcutAction.PrevComic, e))
+        {
+            _vm.FireAndForget(_vm.OpenAdjacentComicAsync(-1), "OpenPrevComic", alertOnError: true);
+            e.Handled = true;
+            return;
+        }
+        if (sc.Matches(ShortcutAction.CopyEbookText, e) && _vm.IsEpubActive)
+        {
+            if (GetActiveEpubReaderView() is { } ev)
+                _vm.FireAndForget(ev.TryCopySelectedTextAsync(), "CopyEbookText");
+            e.Handled = true;
+            return;
+        }
+        if (sc.Matches(ShortcutAction.SearchEbook, e) && _vm.IsEpubActive && _vm.ActiveTab?.EpubReader is { } epubSearch)
+        {
+            epubSearch.OpenSearchCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (sc.Matches(ShortcutAction.ToggleBookmark, e))
+        {
+            if (_vm.IsEpubActive && _vm.ActiveTab?.EpubReader is { } epubBm)
+            {
+                epubBm.ToggleBookmarkCurrentPageCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+            if (_vm.IsReaderActive && _vm.ActiveTab?.Reader is { } comicBm)
+            {
+                comicBm.ToggleBookmarkCurrentPageCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+        }
+        if (!_vm.IsDocumentReaderActive &&
+            (_vm.IsExplorerActive || !_vm.IsAnyReaderActive) &&
+            (sc.Matches(ShortcutAction.CardScaleUp, e) || sc.Matches(ShortcutAction.CardScaleDown, e)))
+        {
+            if (_vm.IsExplorerActive)
+                _vm.ActiveExplorer.StepCardScale(sc.Matches(ShortcutAction.CardScaleUp, e) ? 1 : -1);
+            else
+                _vm.Library.StepCardScale(sc.Matches(ShortcutAction.CardScaleUp, e) ? 1 : -1);
+            e.Handled = true;
+            return;
+        }
 
         var reader = _vm.ActiveTab?.Reader;
         var epub = _vm.ActiveTab?.EpubReader;
@@ -972,7 +1213,7 @@ public partial class MainWindow : Window
         else if (sc.Matches(ShortcutAction.ToggleHelp, e))
         {
             if (_vm.HelpVm.IsOpen) _vm.HelpVm.Close();
-            else _vm.HelpVm.OpenTab(_vm.IsAnyReaderActive ? 0 : 4);
+            else _vm.HelpVm.OpenTab(_vm.IsDocumentReaderActive ? 0 : 4);
             e.Handled = true;
         }
         else if (sc.Matches(ShortcutAction.ToggleSettings, e) &&
@@ -988,7 +1229,7 @@ public partial class MainWindow : Window
         }
         else if (sc.Matches(ShortcutAction.ExplorerRefresh, e) && _vm.IsExplorerActive)
         {
-            _vm.Explorer.RefreshCommand.Execute(null);
+            _vm.ActiveExplorer.RefreshCommand.Execute(null);
             e.Handled = true;
         }
 
@@ -1000,7 +1241,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!e.Handled && !_vm.IsAnyReaderActive &&
+        if (!e.Handled && !_vm.IsAnyReaderActive && !_vm.IsExplorerActive &&
             !_vm.SettingsVm.IsOpen && !_vm.HelpVm.IsOpen &&
             this.FindDescendantOfType<LibraryView>() is { } libraryView &&
             libraryView.HandleLibraryKeyDown(e))
@@ -1043,25 +1284,25 @@ public partial class MainWindow : Window
         // Atajos con modificadores primero para evitar que coincidan con teclas simples
         if (sc.Matches(ShortcutAction.SelectAll, e) && _vm.IsExplorerActive)
         {
-            _vm.Explorer.SelectAllFiles();
+            _vm.ActiveExplorer.SelectAllFiles();
             e.Handled = true;
             return;
         }
         if (sc.Matches(ShortcutAction.ExplorerUp, e) && _vm.IsExplorerActive)
         {
-            _vm.Explorer.GoUpCommand.Execute(null);
+            _vm.ActiveExplorer.GoUpCommand.Execute(null);
             e.Handled = true;
             return;
         }
         if (sc.Matches(ShortcutAction.ExplorerForward, e) && _vm.IsExplorerActive)
         {
-            _vm.Explorer.GoForwardCommand.Execute(null);
+            _vm.ActiveExplorer.GoForwardCommand.Execute(null);
             e.Handled = true;
             return;
         }
         if (sc.Matches(ShortcutAction.ExplorerBack, e) && _vm.IsExplorerActive)
         {
-            _vm.Explorer.GoBackCommand.Execute(null);
+            _vm.ActiveExplorer.GoBackCommand.Execute(null);
             e.Handled = true;
             return;
         }
@@ -1079,7 +1320,7 @@ public partial class MainWindow : Window
         }
 
         // Resto de atajos configurables
-        if (sc.Matches(ShortcutAction.ToggleBars, e) && _vm.IsAnyReaderActive && !_vm.IsFullscreen)
+        if (sc.Matches(ShortcutAction.ToggleBars, e) && _vm.IsDocumentReaderActive && !_vm.IsFullscreen)
         {
             if (reader is not null) reader.ToggleBarsVisibility();
             else if (epub is not null) epub.ToggleBarsVisibility();
@@ -1175,7 +1416,7 @@ public partial class MainWindow : Window
         }
         else if (sc.Matches(ShortcutAction.ToggleThumbsOrToc, e))
         {
-            if (_vm.IsExplorerActive) { _vm.Explorer.ToggleSidebarCommand.Execute(null); e.Handled = true; }
+            if (_vm.IsExplorerActive) { _vm.ActiveExplorer.ToggleSidebarCommand.Execute(null); e.Handled = true; }
             else if (reader is not null) { reader.ToggleThumbs(); e.Handled = true; }
             else if (epub is not null) { epub.ToggleToc(); e.Handled = true; }
         }
@@ -1288,6 +1529,11 @@ public partial class MainWindow : Window
         e.Pointer.Capture(null);
     }
 
+    private void BatchProgressHeader_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _isDraggingBatchProgress = false;
+    }
+
     private void BatchProgressResize_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
@@ -1327,6 +1573,11 @@ public partial class MainWindow : Window
         if (!_isResizingBatchProgress) return;
         _isResizingBatchProgress = false;
         e.Pointer.Capture(null);
+    }
+
+    private void BatchProgressResize_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _isResizingBatchProgress = false;
     }
 
     private void SetClampedBatchProgressPosition(double x, double y)

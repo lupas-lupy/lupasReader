@@ -101,7 +101,7 @@ public sealed class CbzExportService
                 byte[] converted;
                 try
                 {
-                    converted = _imgProc.ProcessForExport(rawBytes!, options);
+                    converted = _imgProc.ProcessForExport(rawBytes!, options, item.Index);
                 }
                 catch
                 {

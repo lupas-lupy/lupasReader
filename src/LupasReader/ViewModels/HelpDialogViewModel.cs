@@ -81,7 +81,8 @@ public sealed partial class HelpDialogViewModel : ViewModelBase
     private ShortcutAction? _pendingAction;
     private int _pendingSlot;
     private ShortcutBinding _pendingBinding;
-    private ShortcutConflict? _pendingConflict;
+    private IReadOnlyList<ShortcutConflict> _pendingConflicts = [];
+    [ObservableProperty] private bool _canSwapConflict = true;
 
     public LocalizationService Loc { get; }
     public ShortcutService Shortcuts => _shortcuts;
@@ -239,17 +240,18 @@ public sealed partial class HelpDialogViewModel : ViewModelBase
             return true;
         }
 
-        var conflict = _shortcuts.FindConflict(action, slot, candidate);
+        var conflicts = _shortcuts.FindConflicts(action, slot, candidate);
         CancelCapture();
 
-        if (conflict is not null)
+        if (conflicts.Count > 0)
         {
             _pendingAction = action;
             _pendingSlot = slot;
             _pendingBinding = candidate;
-            _pendingConflict = conflict;
+            _pendingConflicts = conflicts;
+            CanSwapConflict = conflicts.Count == 1 && _shortcuts.CanSwapConflict(action, slot, conflicts[0]);
             string keyLabel = ShortcutService.FormatBinding(candidate, Loc);
-            string conflictActionLabel = Loc[conflict.LocKey];
+            string conflictActionLabel = string.Join(", ", conflicts.Select(c => Loc[c.LocKey]).Distinct());
             ConflictMessage = Loc.Translate("help.conflictMessage",
                 ("key", keyLabel),
                 ("action", conflictActionLabel));
@@ -267,9 +269,9 @@ public sealed partial class HelpDialogViewModel : ViewModelBase
     [RelayCommand]
     public void ConfirmReplaceConflict()
     {
-        if (_pendingAction.HasValue && _pendingConflict is not null)
+        if (_pendingAction.HasValue && _pendingConflicts.Count > 0)
         {
-            _shortcuts.ReplaceConflict(_pendingAction.Value, _pendingSlot, _pendingBinding, _pendingConflict);
+            _shortcuts.ReplaceConflicts(_pendingAction.Value, _pendingSlot, _pendingBinding, _pendingConflicts);
         }
         CancelConflict();
     }
@@ -277,9 +279,9 @@ public sealed partial class HelpDialogViewModel : ViewModelBase
     [RelayCommand]
     public void ConfirmSwapConflict()
     {
-        if (_pendingAction.HasValue && _pendingConflict is not null)
+        if (_pendingAction.HasValue && CanSwapConflict && _pendingConflicts.Count == 1)
         {
-            _shortcuts.SwapConflict(_pendingAction.Value, _pendingSlot, _pendingBinding, _pendingConflict);
+            _shortcuts.TrySwapConflict(_pendingAction.Value, _pendingSlot, _pendingBinding, _pendingConflicts[0]);
         }
         CancelConflict();
     }
@@ -290,7 +292,8 @@ public sealed partial class HelpDialogViewModel : ViewModelBase
         _pendingAction = null;
         _pendingSlot = 0;
         _pendingBinding = ShortcutBinding.Empty;
-        _pendingConflict = null;
+        _pendingConflicts = [];
+        CanSwapConflict = true;
         HasConflict = false;
         ConflictMessage = string.Empty;
     }

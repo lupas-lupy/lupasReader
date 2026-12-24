@@ -351,6 +351,8 @@
                           EffectiveViewportChanged="WebtoonPage_ViewportChanged">
                     <Grid>
                       <ctrl:WebtoonPageControl Source="{Binding PageSharedBitmap}"
+                                               KnownWidth="{Binding KnownWidth}"
+                                               KnownHeight="{Binding KnownHeight}"
                                                Effects="{Binding $parent[UserControl].((vm:ReaderViewModel)DataContext).ComicImage}"
                                                PreviewOriginal="{Binding $parent[UserControl].((vm:ReaderViewModel)DataContext).IsPreviewOriginal}"
                                                EffectsRevision="{Binding $parent[UserControl].((vm:ReaderViewModel)DataContext).WebtoonEffectsRevision}"

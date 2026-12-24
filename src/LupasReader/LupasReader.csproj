@@ -49,5 +49,6 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LupasReader.Tests" />
+    <InternalsVisibleTo Include="LupasReader.HeadlessTests" />
   </ItemGroup>
 </Project>

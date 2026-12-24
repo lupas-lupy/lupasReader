@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using LupasReader.Models;
 using SharpCompress.Archives;
 using SharpCompress.Readers;
@@ -15,7 +16,7 @@ public abstract class SharpCompressComicSource : IComicSource
 {
     private const long MaxSolidCacheBytes = 256L * 1024 * 1024;
 
-    private readonly IArchive _archive;
+    private IArchive? _archive;
     private readonly SemaphoreSlim _ioLock = new(1, 1);
     private readonly Dictionary<string, int> _relToIndex;
     private readonly Dictionary<string, IArchiveEntry>? _entriesByKey;
@@ -37,6 +38,7 @@ public abstract class SharpCompressComicSource : IComicSource
     public IReadOnlyList<ChapterInfo> Chapters { get; }
     public ComicMetadata? Metadata { get; }
     public bool IsSolidStream { get; }
+    internal Exception? LastSolidReadError { get; private set; }
     public string? ComicInfoRelativePath => _comicInfoRelPath;
     public byte[]? GetComicInfoXmlBytes() => _comicInfoBytes;
 
@@ -44,70 +46,122 @@ public abstract class SharpCompressComicSource : IComicSource
     {
         FilePath = filePath;
         _archive = archive;
-        IsSolidStream = archive.IsSolid;
-
-        if (!IsSolidStream)
+        try
         {
-            var xmlEntry = archive.Entries.FirstOrDefault(e =>
-                !e.IsDirectory &&
-                !string.IsNullOrEmpty(e.Key) &&
-                string.Equals(Path.GetFileName(e.Key), "ComicInfo.xml", StringComparison.OrdinalIgnoreCase));
-            if (xmlEntry is not null)
+            IsSolidStream = archive.IsSolid;
+
+            if (!IsSolidStream)
             {
-                try
+                var xmlEntry = archive.Entries.FirstOrDefault(e =>
+                    !e.IsDirectory &&
+                    !string.IsNullOrEmpty(e.Key) &&
+                    string.Equals(Path.GetFileName(e.Key), "ComicInfo.xml", StringComparison.OrdinalIgnoreCase));
+                if (xmlEntry is not null)
                 {
-                    using var xs = xmlEntry.OpenEntryStream();
-                    using var ms = new MemoryStream();
-                    xs.CopyTo(ms);
-                    _comicInfoBytes = ms.ToArray();
-                    _comicInfoRelPath = ComicSourceHelpers.NormalizeRelativePath(xmlEntry.Key!);
-                    Metadata = ComicInfoParser.Parse(_comicInfoBytes);
+                    try
+                    {
+                        using var xs = xmlEntry.OpenEntryStream();
+                        using var ms = new MemoryStream();
+                        xs.CopyTo(ms);
+                        _comicInfoBytes = ms.ToArray();
+                        _comicInfoRelPath = ComicSourceHelpers.NormalizeRelativePath(xmlEntry.Key!);
+                        Metadata = ComicInfoParser.Parse(_comicInfoBytes);
+                    }
+                    catch { }
                 }
-                catch { }
+            }
+
+            var rawEntries = archive.Entries
+                .Where(e => !e.IsDirectory && !string.IsNullOrEmpty(e.Key) && ComicSourceHelpers.IsImageFile(e.Key))
+                .Select(e => (Entry: e, Rel: ComicSourceHelpers.NormalizeRelativePath(e.Key!)))
+                .OrderBy(x => x.Rel, NaturalSortComparer.Instance)
+                .ToList();
+
+            var pages = new List<ComicPage>(rawEntries.Count);
+            _relToIndex = new Dictionary<string, int>(rawEntries.Count, StringComparer.OrdinalIgnoreCase);
+            if (!IsSolidStream)
+                _entriesByKey = new Dictionary<string, IArchiveEntry>(rawEntries.Count, StringComparer.Ordinal);
+
+            for (int i = 0; i < rawEntries.Count; i++)
+            {
+                var (entry, rel) = rawEntries[i];
+                pages.Add(new ComicPage(
+                    i,
+                    ComicSourceHelpers.GetFileName(rel),
+                    rel,
+                    ComicSourceHelpers.GetFolder(rel),
+                    entry.Key!));
+                _relToIndex[rel] = i;
+                _entriesByKey?.TryAdd(entry.Key!, entry);
+            }
+
+            Pages = pages;
+            Chapters = ComicSourceHelpers.BuildChapters(pages);
+
+            // Solid archives reopen their own sequential reader stream/archive on demand,
+            // so release the initial archive handle immediately after indexing.
+            if (IsSolidStream)
+            {
+                try { _archive.Dispose(); } catch { }
+                _archive = null;
+
+                if (pages.Count > 0)
+                    _bgTask = Task.Run(() => RunSolidBackgroundReader(_bgCts.Token));
             }
         }
-
-        var rawEntries = archive.Entries
-            .Where(e => !e.IsDirectory && !string.IsNullOrEmpty(e.Key) && ComicSourceHelpers.IsImageFile(e.Key))
-            .Select(e => (Entry: e, Rel: ComicSourceHelpers.NormalizeRelativePath(e.Key!)))
-            .OrderBy(x => x.Rel, NaturalSortComparer.Instance)
-            .ToList();
-
-        var pages = new List<ComicPage>(rawEntries.Count);
-        _relToIndex = new Dictionary<string, int>(rawEntries.Count, StringComparer.OrdinalIgnoreCase);
-        if (!IsSolidStream)
-            _entriesByKey = new Dictionary<string, IArchiveEntry>(rawEntries.Count, StringComparer.Ordinal);
-
-        for (int i = 0; i < rawEntries.Count; i++)
+        catch
         {
-            var (entry, rel) = rawEntries[i];
-            pages.Add(new ComicPage(
-                i,
-                ComicSourceHelpers.GetFileName(rel),
-                rel,
-                ComicSourceHelpers.GetFolder(rel),
-                entry.Key!));
-            _relToIndex[rel] = i;
-            _entriesByKey?.TryAdd(entry.Key!, entry);
-        }
-
-        Pages = pages;
-        Chapters = ComicSourceHelpers.BuildChapters(pages);
-
-        if (IsSolidStream && pages.Count > 0)
-        {
-            _bgTask = Task.Run(() => RunSolidBackgroundReader(_bgCts.Token));
+            try { _archive?.Dispose(); } catch { }
+            _archive = null;
+            try { _ioLock.Dispose(); } catch { }
+            try { _bgCts.Dispose(); } catch { }
+            throw;
         }
     }
 
-    protected abstract IReader OpenSequentialReader(Stream stream);
+    protected sealed class SequentialReaderScope : IDisposable
+    {
+        private readonly IDisposable? _owner;
+
+        public SequentialReaderScope(IReader reader, IDisposable? owner = null)
+        {
+            Reader = reader;
+            _owner = owner;
+        }
+
+        public IReader Reader { get; }
+
+        public void Dispose()
+        {
+            Reader.Dispose();
+            _owner?.Dispose();
+        }
+    }
+
+    protected virtual IReader OpenSequentialReader(Stream stream)
+        => throw new NotSupportedException($"{GetType().Name} must override OpenSequentialReader or OpenSequentialReaderScope.");
+
+    protected virtual SequentialReaderScope OpenSequentialReaderScope()
+    {
+        var fs = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        try
+        {
+            var reader = OpenSequentialReader(fs);
+            return new SequentialReaderScope(reader, fs);
+        }
+        catch
+        {
+            fs.Dispose();
+            throw;
+        }
+    }
 
     private void RunSolidBackgroundReader(CancellationToken ct)
     {
         try
         {
-            using var fs = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var reader = OpenSequentialReader(fs);
+            using var scope = OpenSequentialReaderScope();
+            var reader = scope.Reader;
 
             while (!ct.IsCancellationRequested && reader.MoveToNextEntry())
             {
@@ -118,9 +172,8 @@ public abstract class SharpCompressComicSource : IComicSource
                 if (!_relToIndex.TryGetValue(rel, out int pageIndex))
                     continue;
 
-                using var entryStream = reader.OpenEntryStream();
                 using var ms = new MemoryStream(reader.Entry.Size > 0 && reader.Entry.Size < int.MaxValue ? (int)reader.Entry.Size : 65536);
-                entryStream.CopyTo(ms);
+                reader.WriteEntryTo(ms);
                 var bytes = ms.ToArray();
 
                 StoreSolidPage(pageIndex, bytes);
@@ -132,9 +185,10 @@ public abstract class SharpCompressComicSource : IComicSource
         {
             // Normal al cerrar pestaña o salir
         }
-        catch
+        catch (Exception ex)
         {
-            // Liberar waiters pendientes si el archivo está corrupto o termina antes
+            LastSolidReadError = ex;
+            Trace.TraceWarning($"[SharpCompressComicSource] Error leyendo archivo sólido '{FilePath}': {ex}");
         }
         finally
         {
@@ -191,8 +245,8 @@ public abstract class SharpCompressComicSource : IComicSource
             return await Task.Run(() =>
             {
                 if (_disposed || ct.IsCancellationRequested) return null;
-                using var fs = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                using var reader = OpenSequentialReader(fs);
+                using var scope = OpenSequentialReaderScope();
+                var reader = scope.Reader;
                 while (!ct.IsCancellationRequested && !_disposed && reader.MoveToNextEntry())
                 {
                     if (reader.Entry.IsDirectory || string.IsNullOrEmpty(reader.Entry.Key))
@@ -202,9 +256,8 @@ public abstract class SharpCompressComicSource : IComicSource
                     if (!string.Equals(rel, targetRel, StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    using var entryStream = reader.OpenEntryStream();
                     using var ms = new MemoryStream(reader.Entry.Size > 0 && reader.Entry.Size < int.MaxValue ? (int)reader.Entry.Size : 65536);
-                    entryStream.CopyTo(ms);
+                    reader.WriteEntryTo(ms);
                     return ms.ToArray();
                 }
                 return null;
@@ -369,7 +422,8 @@ public abstract class SharpCompressComicSource : IComicSource
             while (_solidCacheOrder.TryDequeue(out _)) { }
             _evictedSolidPages.Clear();
             Interlocked.Exchange(ref _solidCacheBytes, 0);
-            _archive.Dispose();
+            _archive?.Dispose();
+            _archive = null;
         }
         catch { }
         finally

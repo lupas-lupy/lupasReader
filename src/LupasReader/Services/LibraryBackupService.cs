@@ -137,11 +137,14 @@ public sealed class LibraryBackupService
     {
         var data = new LibraryBackupData { ExportedUtc = DateTime.UtcNow };
 
+        lock (_db.SyncRoot)
         using (var conn = _db.CreateConnection())
+        using (var tx = conn.BeginTransaction())
         {
             // Colecciones
             using (var cmd = conn.CreateCommand())
             {
+                cmd.Transaction = tx;
                 cmd.CommandText = """
                     SELECT Id, Name, ParentCollectionId
                     FROM LibraryCollections
@@ -163,6 +166,7 @@ public sealed class LibraryBackupService
             var items = new Dictionary<string, LibraryBackupItem>(PathComparer);
             using (var cmd = conn.CreateCommand())
             {
+                cmd.Transaction = tx;
                 cmd.CommandText = """
                     SELECT FilePath, CurrentPage, TotalPages, ImageSettingsJson, EbookSettingsJson,
                            MetadataJson, LastOpenedUtc, IsFavorite, ReadingState, CollectionId
@@ -194,6 +198,7 @@ public sealed class LibraryBackupService
             // Etiquetas por elemento
             using (var cmd = conn.CreateCommand())
             {
+                cmd.Transaction = tx;
                 cmd.CommandText = """
                     SELECT it.FilePath, t.Name
                     FROM LibraryItemTags it
@@ -212,6 +217,7 @@ public sealed class LibraryBackupService
             // Marcadores de cómic
             using (var cmd = conn.CreateCommand())
             {
+                cmd.Transaction = tx;
                 cmd.CommandText = """
                     SELECT FilePath, PageIndex, Title, CreatedUtc
                     FROM ComicBookmarks
@@ -233,6 +239,7 @@ public sealed class LibraryBackupService
             // Marcadores de ebook
             using (var cmd = conn.CreateCommand())
             {
+                cmd.Transaction = tx;
                 cmd.CommandText = """
                     SELECT FilePath, ChapterIndex, PageInChapter, Title, CreatedUtc
                     FROM EbookBookmarks
@@ -255,6 +262,7 @@ public sealed class LibraryBackupService
             // Resaltados / notas de ebook
             using (var cmd = conn.CreateCommand())
             {
+                cmd.Transaction = tx;
                 cmd.CommandText = """
                     SELECT FilePath, ChapterIndex, BlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc
                     FROM EbookHighlights
@@ -279,6 +287,7 @@ public sealed class LibraryBackupService
             }
 
             data.Items = items.Values.OrderBy(i => i.FilePath, PathComparer).ToList();
+            tx.Commit();
         }
 
         return data;
@@ -293,7 +302,26 @@ public sealed class LibraryBackupService
         try
         {
             string json = File.ReadAllText(jsonPath);
-            data = JsonSerializer.Deserialize<LibraryBackupData>(json);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return null;
+
+            if (!root.TryGetProperty("Version", out var versionProp) ||
+                versionProp.ValueKind != JsonValueKind.Number ||
+                !versionProp.TryGetInt32(out int version) ||
+                version < 1 || version > BackupVersion)
+                return null;
+
+            if (!root.TryGetProperty("Collections", out var collectionsProp) ||
+                collectionsProp.ValueKind != JsonValueKind.Array)
+                return null;
+
+            if (!root.TryGetProperty("Items", out var itemsProp) ||
+                itemsProp.ValueKind != JsonValueKind.Array)
+                return null;
+
+            data = root.Deserialize<LibraryBackupData>();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -301,19 +329,23 @@ public sealed class LibraryBackupService
             return null;
         }
 
-        if (data is null || data.Version > BackupVersion) return null;
+        if (data is null || data.Version < 1 || data.Version > BackupVersion) return null;
 
-        // El JSON puede traer las listas explícitamente a null; normalizarlas
-        // evita NREs en quien use el resultado (Items.RemoveAll, Import, etc.).
-        data.Items ??= [];
+        // Normalizar listas y descartar elementos null/vacíos para evitar NREs en Import.
         data.Collections ??= [];
+        data.Collections.RemoveAll(c => c is null || string.IsNullOrWhiteSpace(c.Name));
+        data.Items ??= [];
         data.Items.RemoveAll(i => i is null || string.IsNullOrWhiteSpace(i.FilePath));
         foreach (var item in data.Items)
         {
             item.Tags ??= [];
+            item.Tags.RemoveAll(string.IsNullOrWhiteSpace);
             item.ComicBookmarks ??= [];
+            item.ComicBookmarks.RemoveAll(b => b is null);
             item.EbookBookmarks ??= [];
+            item.EbookBookmarks.RemoveAll(b => b is null);
             item.Highlights ??= [];
+            item.Highlights.RemoveAll(h => h is null);
         }
         return data;
     }
@@ -330,9 +362,18 @@ public sealed class LibraryBackupService
     /// </summary>
     public LibraryImportStats Import(LibraryBackupData data, bool replace)
     {
+        ArgumentNullException.ThrowIfNull(data);
+
         int added = 0, skipped = 0;
         var addedPaths = new List<string>();
+        var validCollections = (data.Collections ?? [])
+            .Where(c => c is not null && !string.IsNullOrWhiteSpace(c.Name))
+            .ToList();
+        var validItems = (data.Items ?? [])
+            .Where(i => i is not null && !string.IsNullOrWhiteSpace(i.FilePath))
+            .ToList();
 
+        lock (_db.SyncRoot)
         using (var conn = _db.CreateConnection())
         using (var tx = conn.BeginTransaction())
         {
@@ -371,7 +412,7 @@ public sealed class LibraryBackupService
 
             // ── Colecciones (padres primero) ──
             var collectionMap = new Dictionary<long, long>();
-            var pending = new List<LibraryBackupCollection>(data.Collections);
+            var pending = new List<LibraryBackupCollection>(validCollections);
             while (pending.Count > 0)
             {
                 int before = pending.Count;
@@ -399,13 +440,12 @@ public sealed class LibraryBackupService
             }
 
             // ── Elementos ──
-            foreach (var item in data.Items)
+            foreach (var item in validItems)
             {
-                if (!replace && existingPaths.ContainsKey(item.FilePath))
+                if (existingPaths.TryGetValue(item.FilePath, out var canonical))
                 {
-                    // Ya existe: no se toca el elemento, solo se añaden sus etiquetas
+                    // Ya existe (o duplicado en el mismo respaldo): solo se añaden sus etiquetas
                     // (INSERT OR IGNORE evita duplicados).
-                    string canonical = existingPaths[item.FilePath];
                     foreach (var tag in CleanTags(item.Tags))
                         AddTagToItem(conn, tx, canonical, tag);
                     skipped++;
@@ -418,6 +458,7 @@ public sealed class LibraryBackupService
                     newCollectionId = mapped;
 
                 InsertLibraryItem(conn, tx, item, newCollectionId);
+                existingPaths[item.FilePath] = item.FilePath;
 
                 foreach (var tag in CleanTags(item.Tags))
                     AddTagToItem(conn, tx, item.FilePath, tag);
@@ -592,8 +633,9 @@ public sealed class LibraryBackupService
 
     private static void InsertAnnotations(SqliteConnection conn, SqliteTransaction tx, LibraryBackupItem item)
     {
-        foreach (var b in item.ComicBookmarks)
+        foreach (var b in item.ComicBookmarks ?? [])
         {
+            if (b is null) continue;
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
@@ -607,8 +649,9 @@ public sealed class LibraryBackupService
             cmd.ExecuteNonQuery();
         }
 
-        foreach (var b in item.EbookBookmarks)
+        foreach (var b in item.EbookBookmarks ?? [])
         {
+            if (b is null) continue;
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
@@ -623,8 +666,9 @@ public sealed class LibraryBackupService
             cmd.ExecuteNonQuery();
         }
 
-        foreach (var h in item.Highlights)
+        foreach (var h in item.Highlights ?? [])
         {
+            if (h is null) continue;
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
@@ -649,8 +693,8 @@ public sealed class LibraryBackupService
     // ═══════════════════════════════════════════════════════════════
 
     private static List<string> CleanTags(IEnumerable<string>? tags) => tags?
-        .Select(t => t.Trim())
-        .Where(t => !string.IsNullOrEmpty(t))
+        .Where(t => !string.IsNullOrWhiteSpace(t))
+        .Select(t => t!.Trim())
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .ToList() ?? [];
 

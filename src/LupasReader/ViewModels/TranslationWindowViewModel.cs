@@ -34,14 +34,16 @@ public sealed class TranslationTargetOption
     public override string ToString() => DisplayName;
 }
 
-public sealed partial class TranslationWindowViewModel : ViewModelBase
+public sealed partial class TranslationWindowViewModel : ViewModelBase, IDisposable
 {
     private readonly ITranslationService _translationService;
     private readonly LocalizationService _loc;
+    private readonly LogService? _logService;
     private CancellationTokenSource? _cts;
+    private bool _disposed;
 
     public LocalizationService Loc => _loc;
-    public Action<string>? CopyToClipboardRequested { get; set; }
+    public Func<string, Task>? CopyToClipboardRequested { get; set; }
 
     public ObservableCollection<TranslationTargetOption> Targets { get; } = [];
     public ObservableCollection<NllbLanguageOption> NllbLanguages { get; } = [];
@@ -58,10 +60,14 @@ public sealed partial class TranslationWindowViewModel : ViewModelBase
 
     public bool IsNllbSelected => SelectedTarget?.IsNllb == true;
 
-    public TranslationWindowViewModel(ITranslationService translationService, LocalizationService loc)
+    public TranslationWindowViewModel(
+        ITranslationService translationService,
+        LocalizationService loc,
+        LogService? logService = null)
     {
         _translationService = translationService;
         _loc = loc;
+        _logService = logService;
 
         foreach (var lang in TranslationModelCatalog.NllbLanguages)
             NllbLanguages.Add(lang);
@@ -146,7 +152,14 @@ public sealed partial class TranslationWindowViewModel : ViewModelBase
     [RelayCommand]
     public void Cancel()
     {
-        _cts?.Cancel();
+        try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
     }
 
     [RelayCommand]
@@ -158,22 +171,33 @@ public sealed partial class TranslationWindowViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void CopyTranslation()
+    private async Task CopyTranslationAsync()
     {
-        if (string.IsNullOrWhiteSpace(TranslatedText)) return;
-        CopyToClipboardRequested?.Invoke(TranslatedText);
-        StatusText = _loc["translation.copied"];
+        if (string.IsNullOrWhiteSpace(TranslatedText) || CopyToClipboardRequested is null) return;
+        try
+        {
+            await CopyToClipboardRequested(TranslatedText);
+            StatusText = _loc["translation.copied"];
+        }
+        catch (Exception ex)
+        {
+            _logService?.Warn("Translation", "Failed to copy translation to clipboard", ex);
+            StatusText = _loc.Translate("translation.error", ("msg", ex.Message));
+        }
     }
 
     private async Task RunTranslationAsync()
     {
-        if (SelectedTarget is null || string.IsNullOrWhiteSpace(OriginalText))
+        if (_disposed || SelectedTarget is null || string.IsNullOrWhiteSpace(OriginalText))
             return;
 
-        _cts?.Cancel();
-        _cts?.Dispose();
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
+        var localCts = new CancellationTokenSource();
+        var prevCts = Interlocked.Exchange(ref _cts, localCts);
+        if (prevCts is not null)
+        {
+            try { prevCts.Cancel(); } catch (ObjectDisposedException) { }
+        }
+        var ct = localCts.Token;
 
         IsTranslating = true;
         IsIndeterminate = true;
@@ -194,6 +218,8 @@ public sealed partial class TranslationWindowViewModel : ViewModelBase
             {
                 Dispatcher.UIThread.Post(() =>
                 {
+                    if (_disposed || !ReferenceEquals(_cts, localCts) || ct.IsCancellationRequested)
+                        return;
                     if (p.TotalSegments > 0)
                     {
                         IsIndeterminate = false;
@@ -205,6 +231,9 @@ public sealed partial class TranslationWindowViewModel : ViewModelBase
             });
 
             string result = await _translationService.TranslateAsync(req, progress, ct);
+            if (_disposed || !ReferenceEquals(_cts, localCts) || ct.IsCancellationRequested)
+                return;
+
             TranslatedText = result;
             ProgressValue = 100;
             IsIndeterminate = false;
@@ -212,15 +241,23 @@ public sealed partial class TranslationWindowViewModel : ViewModelBase
         }
         catch (OperationCanceledException)
         {
-            StatusText = _loc["translation.cancelled"];
+            if (!_disposed && ReferenceEquals(_cts, localCts))
+                StatusText = _loc["translation.cancelled"];
         }
         catch (Exception ex)
         {
-            StatusText = _loc.Translate("translation.error", ("msg", ex.Message));
+            _logService?.Error("Translation", "Local translation failed", ex);
+            if (!_disposed && ReferenceEquals(_cts, localCts))
+                StatusText = _loc.Translate("translation.error", ("msg", ex.Message));
         }
         finally
         {
-            IsTranslating = false;
+            if (ReferenceEquals(_cts, localCts))
+            {
+                Interlocked.CompareExchange(ref _cts, null, localCts);
+                IsTranslating = false;
+            }
+            localCts.Dispose();
         }
     }
 }

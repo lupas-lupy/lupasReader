@@ -17,10 +17,12 @@ namespace LupasReader.Services;
 public sealed class EpubExportService
 {
     private readonly ImageProcessingService _imgProc;
+    private readonly LogService? _log;
 
-    public EpubExportService(ImageProcessingService imgProc)
+    public EpubExportService(ImageProcessingService imgProc, LogService? log = null)
     {
         _imgProc = imgProc;
+        _log = log;
     }
 
     private sealed record EpubPage(string ImgHref, string PageHref, int Width, int Height);
@@ -101,7 +103,7 @@ public sealed class EpubExportService
                 byte[] converted;
                 try
                 {
-                    converted = _imgProc.ProcessForExport(rawBytes!, options);
+                    converted = _imgProc.ProcessForExport(rawBytes!, options, pageIndexes[slot]);
                 }
                 catch
                 {
@@ -139,22 +141,9 @@ public sealed class EpubExportService
             byte[]? comicInfoBytes = source.GetComicInfoXmlBytes();
             ComicMetadata? meta = comicInfoBytes is { Length: > 0 } ? ComicInfoParser.Parse(comicInfoBytes) : null;
             meta ??= source.Metadata;
-            string? languageIso = null;
-            bool rightToLeft = false;
-            if (comicInfoBytes is { Length: > 0 })
-            {
-                try
-                {
-                    using var xmlStream = new MemoryStream(comicInfoBytes, writable: false);
-                    var root = XDocument.Load(xmlStream).Root;
-                    string? Get(string name) => root?.Elements()
-                        .FirstOrDefault(e => string.Equals(e.Name.LocalName, name, StringComparison.OrdinalIgnoreCase))
-                        ?.Value?.Trim();
-                    languageIso = Get("LanguageISO");
-                    rightToLeft = string.Equals(Get("Manga"), "YesAndRightToLeft", StringComparison.OrdinalIgnoreCase);
-                }
-                catch { }
-            }
+            var (languageIso, rightToLeft) = ComicInfoParser.ParseReadingHints(
+                comicInfoBytes,
+                ex => _log?.Warn("EpubExport", "ComicInfo.xml inválido o rechazado al exportar EPUB", ex));
 
             string fallbackTitle = Path.GetFileNameWithoutExtension(options.OutputPath);
             string title = !string.IsNullOrWhiteSpace(meta?.Title) ? meta!.Title!

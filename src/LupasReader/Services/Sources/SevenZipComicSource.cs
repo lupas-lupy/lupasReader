@@ -1,5 +1,4 @@
 using SharpCompress.Archives.SevenZip;
-using SharpCompress.Readers;
 
 namespace LupasReader.Services.Sources;
 
@@ -10,6 +9,18 @@ public sealed class SevenZipComicSource : SharpCompressComicSource
     {
     }
 
-    protected override IReader OpenSequentialReader(Stream stream)
-        => ReaderFactory.OpenReader(stream);
+    protected override SequentialReaderScope OpenSequentialReaderScope()
+    {
+        var archive = SevenZipArchive.OpenArchive(FilePath);
+        try
+        {
+            var reader = archive.ExtractAllEntries();
+            return new SequentialReaderScope(reader, archive);
+        }
+        catch
+        {
+            archive.Dispose();
+            throw;
+        }
+    }
 }

@@ -112,17 +112,27 @@ public static class PlatformService
             if (Directory.Exists(filePath))
             {
                 if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-                    Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"\"{filePath}\"", UseShellExecute = true });
+                {
+                    using var _ = Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"\"{filePath}\"", UseShellExecute = true });
+                }
                 else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-                    Process.Start("open", $"\"{filePath}\"");
+                {
+                    var psi = new ProcessStartInfo { FileName = "open", UseShellExecute = false };
+                    psi.ArgumentList.Add(filePath);
+                    using var _ = Process.Start(psi);
+                }
                 else
-                    Process.Start("xdg-open", $"\"{filePath}\"");
+                {
+                    var psi = new ProcessStartInfo { FileName = "xdg-open", UseShellExecute = false };
+                    psi.ArgumentList.Add(filePath);
+                    using var _ = Process.Start(psi);
+                }
                 return;
             }
 
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
-                Process.Start(new ProcessStartInfo
+                using var _ = Process.Start(new ProcessStartInfo
                 {
                     FileName = "explorer.exe",
                     Arguments = $"/select,\"{filePath}\"",
@@ -131,13 +141,20 @@ public static class PlatformService
             }
             else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
             {
-                Process.Start("open", $"-R \"{filePath}\"");
+                var psi = new ProcessStartInfo { FileName = "open", UseShellExecute = false };
+                psi.ArgumentList.Add("-R");
+                psi.ArgumentList.Add(filePath);
+                using var _ = Process.Start(psi);
             }
             else
             {
                 var dir = Path.GetDirectoryName(filePath);
                 if (!string.IsNullOrEmpty(dir))
-                    Process.Start("xdg-open", $"\"{dir}\"");
+                {
+                    var psi = new ProcessStartInfo { FileName = "xdg-open", UseShellExecute = false };
+                    psi.ArgumentList.Add(dir);
+                    using var _ = Process.Start(psi);
+                }
             }
         }
         catch
@@ -261,7 +278,7 @@ public static class PlatformService
         if (string.IsNullOrWhiteSpace(url)) return;
         try
         {
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            using var _ = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
         }
         catch { }
     }
@@ -282,9 +299,19 @@ public static class PlatformService
         if (!OpenClipboard(IntPtr.Zero)) return false;
         try
         {
-            return IsClipboardFormatAvailable(PngClipboardFormat) ||
-                   IsClipboardFormatAvailable(CfDib) ||
-                   IsClipboardFormatAvailable(CfDibV5);
+            if (IsClipboardFormatAvailable(PngClipboardFormat) ||
+                IsClipboardFormatAvailable(CfDib) ||
+                IsClipboardFormatAvailable(CfDibV5))
+                return true;
+
+            if (IsClipboardFormatAvailable(CfHDrop))
+            {
+                byte[]? drop = GetClipboardDataBytes(CfHDrop);
+                return ParseDropFiles(drop)?.Any(f =>
+                    !string.IsNullOrEmpty(f) && IsImageExtension(Path.GetExtension(f))) == true;
+            }
+
+            return false;
         }
         finally
         {
@@ -341,7 +368,7 @@ public static class PlatformService
     }
 
     private static bool IsImageExtension(string? ext)
-        => ext is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp";
+        => ext?.ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp";
 
     /// <summary>
     /// Interpreta los bytes del formato "FileNames" del portapapeles como una
@@ -385,17 +412,41 @@ public static class PlatformService
         }
     }
 
-    /// <summary>Lee PNG/DIB del portapapeles vía Win32 y devuelve los bytes crudos.</summary>
+    /// <summary>Lee PNG/DIB o CF_HDROP del portapapeles vía Win32 y devuelve PNG normalizado.</summary>
     private static async Task<byte[]?> ReadImageFromWindowsClipboardAsync()
     {
-        if (!OpenClipboard(IntPtr.Zero)) return null;
+        if (!TryReadWindowsClipboardPayload(out byte[]? pngBytes, out string? dropImageFile))
+            return null;
+
+        if (pngBytes is not null)
+            return pngBytes;
+
+        if (dropImageFile is not null)
+            return await ReadImageFileAsPngAsync(dropImageFile).ConfigureAwait(false);
+
+        return null;
+    }
+
+    private static bool TryReadWindowsClipboardPayload(out byte[]? pngBytes, out string? dropImageFile)
+    {
+        pngBytes = null;
+        dropImageFile = null;
+
+        if (!OpenClipboard(IntPtr.Zero)) return false;
         try
         {
             if (IsClipboardFormatAvailable(PngClipboardFormat))
             {
                 byte[]? raw = GetClipboardDataBytes(PngClipboardFormat);
-                if (raw is not null && SKBitmap.Decode(raw) is not null)
-                    return raw;
+                if (raw is not null)
+                {
+                    using var check = SKBitmap.Decode(raw);
+                    if (check is { Width: > 0, Height: > 0 })
+                    {
+                        pngBytes = raw;
+                        return true;
+                    }
+                }
             }
 
             foreach (uint fmt in new[] { CfDibV5, CfDib })
@@ -404,10 +455,14 @@ public static class PlatformService
                 byte[]? dib = GetClipboardDataBytes(fmt);
                 if (dib is null) continue;
                 byte[]? png = ConvertToPng(dib, decodeDirect: false);
-                if (png is not null) return png;
+                if (png is not null)
+                {
+                    pngBytes = png;
+                    return true;
+                }
             }
 
-            // Archivos copiados desde el explorador (CF_HDROP): primera imagen.
+            // Archivos copiados desde el explorador (CF_HDROP): solo leer la ruta bajo OpenClipboard.
             if (IsClipboardFormatAvailable(CfHDrop))
             {
                 byte[]? drop = GetClipboardDataBytes(CfHDrop);
@@ -415,17 +470,32 @@ public static class PlatformService
                     !string.IsNullOrEmpty(f) && IsImageExtension(Path.GetExtension(f)));
                 if (imgFile is not null)
                 {
-                    byte[] png = await File.ReadAllBytesAsync(imgFile);
-                    using var check = SKBitmap.Decode(png);
-                    if (check is not null) return png;
+                    dropImageFile = imgFile;
+                    return true;
                 }
             }
 
-            return null;
+            return false;
         }
         finally
         {
             CloseClipboard();
+        }
+    }
+
+    internal static async Task<byte[]?> ReadImageFileAsPngAsync(string filePath)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+                return null;
+
+            byte[] bytes = await File.ReadAllBytesAsync(filePath).ConfigureAwait(false);
+            return ConvertToPng(bytes, decodeDirect: true);
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -485,7 +555,7 @@ public static class PlatformService
         try
         {
             nuint size = GlobalSize(handle);
-            if (size == 0) return null;
+            if (size == 0 || size > int.MaxValue) return null;
             unsafe
             {
                 return new Span<byte>(locked.ToPointer(), (int)size).ToArray();
@@ -502,8 +572,9 @@ public static class PlatformService
     /// Soporta 32 bpp (BGRA/BGRx) y 24 bpp (BGR), BI_RGB y BI_BITFIELDS, y
     /// altura negativa (DIB top-down). Si ningún píxel tiene alfa, se opacifica.
     /// </summary>
-    private static SKBitmap? DibToSKBitmap(byte[] dib)
+    internal static SKBitmap? DibToSKBitmap(byte[] dib)
     {
+        SKBitmap? bmp = null;
         try
         {
             if (dib.Length < 40) return null;
@@ -516,7 +587,7 @@ public static class PlatformService
             short bitCount = BitConverter.ToInt16(dib, 14);
             int compression = BitConverter.ToInt32(dib, 16);
 
-            if (width <= 0 || heightRaw == 0) return null;
+            if (width <= 0 || heightRaw == 0 || heightRaw == int.MinValue) return null;
             bool topDown = heightRaw < 0;
             int height = Math.Abs(heightRaw);
             if ((long)width * height * 4 > int.MaxValue) return null;
@@ -538,17 +609,57 @@ public static class PlatformService
 
             if (dib.Length < pixelOffset) return null;
 
-            int stride = (width * (bitCount / 8) + 3) & ~3;
+            int bytesPerPixel = bitCount / 8;
+            int stride = (width * bytesPerPixel + 3) & ~3;
             long needed = (long)stride * height;
             if (dib.Length - pixelOffset < needed) return null;
 
-            var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
-            var bmp = new SKBitmap(info);
+            var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+            bmp = new SKBitmap(info);
+            IntPtr pixelsPtr = bmp.GetPixels();
+            if (pixelsPtr == IntPtr.Zero)
+            {
+                bmp.Dispose();
+                return null;
+            }
+
+            uint rMask = 0x00FF0000u;
+            uint gMask = 0x0000FF00u;
+            uint bMask = 0x000000FFu;
+            uint aMask = 0xFF000000u;
+            bool useBitfields = compression == 3 && bitCount == 32;
+            if (useBitfields)
+            {
+                int maskOffset = headerSize == 40 ? 40 : 40;
+                if (dib.Length >= maskOffset + 12)
+                {
+                    uint mr = BitConverter.ToUInt32(dib, maskOffset);
+                    uint mg = BitConverter.ToUInt32(dib, maskOffset + 4);
+                    uint mb = BitConverter.ToUInt32(dib, maskOffset + 8);
+                    uint ma = headerSize >= 56 && dib.Length >= 56 ? BitConverter.ToUInt32(dib, 52) : 0u;
+                    if (mr != 0 && mg != 0 && mb != 0)
+                    {
+                        rMask = mr;
+                        gMask = mg;
+                        bMask = mb;
+                        aMask = ma;
+                    }
+                    else
+                    {
+                        useBitfields = false;
+                    }
+                }
+                else
+                {
+                    useBitfields = false;
+                }
+            }
+
             bool anyAlpha = false;
 
             unsafe
             {
-                byte* dstBase = (byte*)bmp.GetPixels().ToPointer();
+                byte* dstBase = (byte*)pixelsPtr.ToPointer();
                 fixed (byte* srcBase = &dib[pixelOffset])
                 {
                     for (int y = 0; y < height; y++)
@@ -558,18 +669,39 @@ public static class PlatformService
                         byte* dst = dstBase + (long)y * bmp.RowBytes;
                         for (int x = 0; x < width; x++)
                         {
-                            byte b = src[x * 4];
-                            byte g = src[x * 4 + 1];
-                            byte r = src[x * 4 + 2];
-                            byte a;
-                            if (bitCount == 32)
+                            int s = x * bytesPerPixel;
+                            byte b, g, r, a;
+                            if (useBitfields)
                             {
-                                a = src[x * 4 + 3];
-                                if (a != 0) anyAlpha = true;
+                                uint px = (uint)(src[s] | (src[s + 1] << 8) | (src[s + 2] << 16) | (src[s + 3] << 24));
+                                r = ExtractMaskedChannel(px, rMask);
+                                g = ExtractMaskedChannel(px, gMask);
+                                b = ExtractMaskedChannel(px, bMask);
+                                if (aMask != 0)
+                                {
+                                    a = ExtractMaskedChannel(px, aMask);
+                                    if (a != 0) anyAlpha = true;
+                                }
+                                else
+                                {
+                                    a = 255;
+                                    anyAlpha = true;
+                                }
                             }
                             else
                             {
-                                a = 255;
+                                b = src[s];
+                                g = src[s + 1];
+                                r = src[s + 2];
+                                if (bitCount == 32)
+                                {
+                                    a = src[s + 3];
+                                    if (a != 0) anyAlpha = true;
+                                }
+                                else
+                                {
+                                    a = 255;
+                                }
                             }
                             dst[x * 4] = b;
                             dst[x * 4 + 1] = g;
@@ -596,8 +728,18 @@ public static class PlatformService
         }
         catch
         {
+            bmp?.Dispose();
             return null;
         }
+    }
+
+    private static byte ExtractMaskedChannel(uint pixel, uint mask)
+    {
+        if (mask == 0) return 0;
+        int shift = System.Numerics.BitOperations.TrailingZeroCount(mask);
+        uint maxVal = mask >> shift;
+        uint raw = (pixel & mask) >> shift;
+        return maxVal == 255 ? (byte)raw : (byte)Math.Round(raw * 255.0 / maxVal);
     }
 
     public static void OpenFolder(string folderPath)
@@ -606,7 +748,7 @@ public static class PlatformService
         try
         {
             Directory.CreateDirectory(folderPath);
-            Process.Start(new ProcessStartInfo(folderPath) { UseShellExecute = true });
+            using var _ = Process.Start(new ProcessStartInfo(folderPath) { UseShellExecute = true });
         }
         catch { }
     }

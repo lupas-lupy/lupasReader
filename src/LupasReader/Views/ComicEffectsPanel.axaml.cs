@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
@@ -7,20 +9,56 @@ namespace LupasReader.Views;
 
 public partial class ComicEffectsPanel : UserControl
 {
+    private ComicEffectsViewModel? _attachedVm;
+
     public ComicEffectsPanel()
     {
         InitializeComponent();
-        DataContextChanged += (_, _) =>
+        DataContextChanged += OnDataContextChanged;
+        AttachedToVisualTree += OnAttachedToVisualTree;
+        DetachedFromVisualTree += OnDetachedFromVisualTree;
+    }
+
+    private void OnDataContextChanged(object? sender, System.EventArgs e)
+    {
+        AttachVm(DataContext as ComicEffectsViewModel);
+    }
+
+    private void OnAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        AttachVm(DataContext as ComicEffectsViewModel);
+    }
+
+    private void OnDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        AttachVm(null);
+    }
+
+    private void AttachVm(ComicEffectsViewModel? vm)
+    {
+        if (ReferenceEquals(_attachedVm, vm)) return;
+        if (_attachedVm is not null)
+            _attachedVm.PropertyChanged -= OnVmPropertyChanged;
+        _attachedVm = vm;
+        if (_attachedVm is not null)
+            _attachedVm.PropertyChanged += OnVmPropertyChanged;
+    }
+
+    private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ComicEffectsViewModel.IsSavePresetOpen) &&
+            sender is ComicEffectsViewModel vm &&
+            vm.IsSavePresetOpen)
         {
-            if (DataContext is ComicEffectsViewModel vm)
+            Dispatcher.UIThread.Post(() =>
             {
-                vm.PropertyChanged += (_, e) =>
+                if (ReferenceEquals(DataContext, vm) && vm.IsSavePresetOpen)
                 {
-                    if (e.PropertyName == nameof(ComicEffectsViewModel.IsSavePresetOpen) && vm.IsSavePresetOpen)
-                        Dispatcher.UIThread.Post(() => { PresetNameBox.Focus(); PresetNameBox.SelectAll(); }, DispatcherPriority.Input);
-                };
-            }
-        };
+                    PresetNameBox.Focus();
+                    PresetNameBox.SelectAll();
+                }
+            }, DispatcherPriority.Input);
+        }
     }
 
     private void PresetNameBox_KeyDown(object? sender, KeyEventArgs e)

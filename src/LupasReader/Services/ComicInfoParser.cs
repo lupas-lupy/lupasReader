@@ -53,7 +53,36 @@ public static class ComicInfoParser
         }
     }
 
-    private static ComicMetadata? ParseValidatedStream(Stream stream)
+    public static (string? LanguageIso, bool RightToLeft) ParseReadingHints(byte[]? xmlBytes, Action<Exception>? onError = null)
+    {
+        if (xmlBytes is null || xmlBytes.Length == 0 || xmlBytes.Length > MaxXmlBytes)
+            return (null, false);
+
+        try
+        {
+            using var ms = new MemoryStream(xmlBytes, writable: false);
+            var doc = LoadValidatedDocument(ms);
+            var root = doc.Root;
+            if (root is null)
+                return (null, false);
+
+            string? Get(string name) =>
+                root.Elements()
+                    .FirstOrDefault(e => string.Equals(e.Name.LocalName, name, StringComparison.OrdinalIgnoreCase))
+                    ?.Value?.Trim();
+
+            string? languageIso = EmptyToNull(Get("LanguageISO"));
+            bool rightToLeft = string.Equals(Get("Manga"), "YesAndRightToLeft", StringComparison.OrdinalIgnoreCase);
+            return (languageIso, rightToLeft);
+        }
+        catch (Exception ex)
+        {
+            onError?.Invoke(ex);
+            return (null, false);
+        }
+    }
+
+    private static XDocument LoadValidatedDocument(Stream stream)
     {
         var settings = new XmlReaderSettings
         {
@@ -63,7 +92,12 @@ public static class ComicInfoParser
         };
 
         using var reader = XmlReader.Create(stream, settings);
-        var doc = XDocument.Load(reader);
+        return XDocument.Load(reader);
+    }
+
+    private static ComicMetadata? ParseValidatedStream(Stream stream)
+    {
+        var doc = LoadValidatedDocument(stream);
         var root = doc.Root;
         if (root is null) return null;
 

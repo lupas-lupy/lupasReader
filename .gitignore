@@ -15,6 +15,7 @@ todo/
 samples/
 src/LupasReader/Assets/Tools/ffmpeg.exe
 ocr/
+exports/
 
 # Test results & coverage
 TestResults/

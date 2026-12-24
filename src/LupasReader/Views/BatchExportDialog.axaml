@@ -125,12 +125,15 @@
 
         <!-- Botones finales -->
         <StackPanel Grid.Row="6" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
-          <Button Classes="secondary-btn" Command="{Binding CloseCommand}"
-                  IsEnabled="{Binding !IsConverting}"
-                  Content="{Binding Loc[common.cancel]}" />
+          <Button Classes="primary-btn" Command="{Binding StartConversionEpubCommand}"
+                  IsEnabled="{Binding HasItems}"
+                  Content="{Binding Loc[batch.convertEpubBtn]}" />
+          <Button Classes="primary-btn" Command="{Binding StartConversionPdfCommand}"
+                  IsEnabled="{Binding HasItems}"
+                  Content="{Binding Loc[batch.convertPdfBtn]}" />
           <Button Classes="primary-btn" Command="{Binding StartConversionCommand}"
                   IsEnabled="{Binding HasItems}"
-                  Content="{Binding Loc[batch.convertBtn]}" />
+                  Content="{Binding Loc[batch.convertCbzBtn]}" />
         </StackPanel>
       </Grid>
     </Border>

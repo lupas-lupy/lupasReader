@@ -18,9 +18,14 @@ public sealed class PageCacheManager : IDisposable
     private readonly ConcurrentDictionary<int, (int W, int H)> _sizeCache = new();
     private readonly ConcurrentDictionary<int, ImageMetadataInfo> _infoCache = new();
     private readonly SemaphoreSlim _loadGate = new(2, 2);
+    private readonly object _precacheLock = new();
 
     private CancellationTokenSource? _precacheCts;
-    private bool _disposed;
+    private int _disposed;
+    private int _activeLoaders;
+    private int _gateDisposed;
+
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     public PageCacheManager(IComicSource source, ImageProcessingService imgProc)
     {
@@ -31,12 +36,38 @@ public sealed class PageCacheManager : IDisposable
     public bool TryGetSize(int index, out (int W, int H) size)
         => _sizeCache.TryGetValue(index, out size);
 
+    private bool TryEnterLoader()
+    {
+        if (IsDisposed) return false;
+        Interlocked.Increment(ref _activeLoaders);
+        if (IsDisposed)
+        {
+            ExitLoader();
+            return false;
+        }
+        return true;
+    }
+
+    private void ExitLoader()
+    {
+        if (Interlocked.Decrement(ref _activeLoaders) == 0 && IsDisposed)
+            TryDisposeGate();
+    }
+
+    private void TryDisposeGate()
+    {
+        if (Interlocked.Exchange(ref _gateDisposed, 1) == 0)
+        {
+            try { _loadGate.Dispose(); } catch (ObjectDisposedException) { }
+        }
+    }
+
     /// <summary>
     /// Devuelve un SharedBitmap con su contador incrementado; el llamador debe invocar Release().
     /// </summary>
     public async Task<SharedBitmap?> GetPageBitmapAsync(int index, bool autoLevels, bool autoCrop, CancellationToken ct = default)
     {
-        if (_disposed || index < 0 || index >= _source.Pages.Count) return null;
+        if (IsDisposed || index < 0 || index >= _source.Pages.Count) return null;
 
         bool needsProcessing = autoLevels || autoCrop;
         if (needsProcessing && _processedBitmaps.TryGetValue(index, out var procBmp) && procBmp.TryAddRef())
@@ -45,26 +76,47 @@ public sealed class PageCacheManager : IDisposable
         if (!needsProcessing && _rawBitmaps.TryGetValue(index, out var rawBmp) && rawBmp.TryAddRef())
             return rawBmp;
 
-        await _loadGate.WaitAsync(ct).ConfigureAwait(false);
+        if (!TryEnterLoader())
+            return null;
+
+        bool gateAcquired = false;
         try
         {
-            if (_disposed || ct.IsCancellationRequested) return null;
+            await _loadGate.WaitAsync(ct).ConfigureAwait(false);
+            gateAcquired = true;
+
+            if (IsDisposed || ct.IsCancellationRequested) return null;
 
             if (!_rawBitmaps.TryGetValue(index, out rawBmp) || !rawBmp.TryAddRef())
             {
                 var decoded = await _source.DecodePageAsync(index, ct).ConfigureAwait(false);
                 if (decoded is null) return null;
-                rawBmp = new SharedBitmap(decoded);
+
+                if (IsDisposed || ct.IsCancellationRequested)
+                {
+                    decoded.Dispose();
+                    return null;
+                }
+
+                // Adquirir ambas referencias antes de publicar: 1 para la caché, 1 para el llamador.
+                rawBmp = new SharedBitmap(decoded, initialRefCount: 2);
                 if (!_rawBitmaps.TryAdd(index, rawBmp))
                 {
                     rawBmp.Release();
-                    if (!_rawBitmaps.TryGetValue(index, out rawBmp) || !rawBmp.TryAddRef())
+                    rawBmp.Release();
+                    if (IsDisposed || !_rawBitmaps.TryGetValue(index, out rawBmp) || !rawBmp.TryAddRef())
                         return null;
                 }
                 else
                 {
                     _sizeCache[index] = (rawBmp.Width, rawBmp.Height);
-                    rawBmp.TryAddRef(); // ref para el llamador (la inicial pertenece al diccionario)
+                    if (IsDisposed)
+                    {
+                        if (_rawBitmaps.TryRemove(new KeyValuePair<int, SharedBitmap>(index, rawBmp)))
+                            rawBmp.Release();
+                        rawBmp.Release();
+                        return null;
+                    }
                 }
             }
 
@@ -81,33 +133,56 @@ public sealed class PageCacheManager : IDisposable
             try
             {
                 var rawSk = rawBmp.Bitmap;
-                if (rawSk is null) return null;
+                if (rawSk is null || IsDisposed || ct.IsCancellationRequested) return null;
 
                 SKBitmap current = rawSk;
                 SKBitmap? step1 = null;
-                if (autoLevels)
+                try
                 {
-                    step1 = _imgProc.ApplyAutoLevels(current);
-                    current = step1;
-                }
+                    if (autoLevels)
+                    {
+                        step1 = _imgProc.ApplyAutoLevels(current);
+                        current = step1;
+                    }
 
-                if (autoCrop)
+                    if (autoCrop)
+                    {
+                        var step2 = _imgProc.ApplyAutoCrop(current);
+                        step1?.Dispose();
+                        step1 = null;
+                        current = step2;
+                    }
+                }
+                catch
                 {
-                    var step2 = _imgProc.ApplyAutoCrop(current);
                     step1?.Dispose();
-                    current = step2;
+                    throw;
                 }
 
-                procBmp = new SharedBitmap(current);
+                if (IsDisposed || ct.IsCancellationRequested)
+                {
+                    current.Dispose();
+                    return null;
+                }
+
+                procBmp = new SharedBitmap(current, initialRefCount: 2);
                 if (!_processedBitmaps.TryAdd(index, procBmp))
                 {
                     procBmp.Release();
-                    if (_processedBitmaps.TryGetValue(index, out procBmp) && procBmp.TryAddRef())
+                    procBmp.Release();
+                    if (!IsDisposed && _processedBitmaps.TryGetValue(index, out procBmp) && procBmp.TryAddRef())
                         return procBmp;
                     return null;
                 }
 
-                procBmp.TryAddRef(); // ref para el llamador
+                if (IsDisposed)
+                {
+                    if (_processedBitmaps.TryRemove(new KeyValuePair<int, SharedBitmap>(index, procBmp)))
+                        procBmp.Release();
+                    procBmp.Release();
+                    return null;
+                }
+
                 return procBmp;
             }
             finally
@@ -115,19 +190,27 @@ public sealed class PageCacheManager : IDisposable
                 rawBmp.Release();
             }
         }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
         finally
         {
-            _loadGate.Release();
+            if (gateAcquired)
+            {
+                try { _loadGate.Release(); } catch (ObjectDisposedException) { }
+            }
+            ExitLoader();
         }
     }
 
     public async Task<ImageMetadataInfo?> GetPageInfoAsync(int index, CancellationToken ct = default)
     {
-        if (_disposed || index < 0 || index >= _source.Pages.Count) return null;
+        if (IsDisposed || index < 0 || index >= _source.Pages.Count) return null;
         if (_infoCache.TryGetValue(index, out var cached)) return cached;
 
         var info = await _source.GetPageInfoAsync(index, ct).ConfigureAwait(false);
-        if (info is not null)
+        if (info is not null && !IsDisposed)
         {
             _infoCache[index] = info;
             _sizeCache.TryAdd(index, (info.Width, info.Height));
@@ -146,12 +229,17 @@ public sealed class PageCacheManager : IDisposable
 
     public void StartPrecache(int currentIndex, int precacheCount, bool autoLevels, bool autoCrop)
     {
-        if (_disposed) return;
+        if (IsDisposed) return;
 
-        _precacheCts?.Cancel();
-        _precacheCts?.Dispose();
-        _precacheCts = new CancellationTokenSource();
-        var ct = _precacheCts.Token;
+        CancellationToken ct;
+        lock (_precacheLock)
+        {
+            if (IsDisposed) return;
+            _precacheCts?.Cancel();
+            _precacheCts?.Dispose();
+            _precacheCts = new CancellationTokenSource();
+            ct = _precacheCts.Token;
+        }
 
         int total = _source.Pages.Count;
         if (total == 0) return;
@@ -174,12 +262,15 @@ public sealed class PageCacheManager : IDisposable
 
                 foreach (int idx in indices)
                 {
-                    if (ct.IsCancellationRequested || _disposed) break;
+                    if (ct.IsCancellationRequested || IsDisposed) break;
                     var bmp = await GetPageBitmapAsync(idx, autoLevels, autoCrop, ct).ConfigureAwait(false);
                     bmp?.Release();
                 }
             }
             catch (OperationCanceledException)
+            {
+            }
+            catch (Exception)
             {
             }
         }, ct);
@@ -207,10 +298,14 @@ public sealed class PageCacheManager : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _precacheCts?.Cancel();
-        _precacheCts?.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+        lock (_precacheLock)
+        {
+            _precacheCts?.Cancel();
+            _precacheCts?.Dispose();
+            _precacheCts = null;
+        }
 
         foreach (var kv in _processedBitmaps)
         {
@@ -224,6 +319,7 @@ public sealed class PageCacheManager : IDisposable
                 bmp.Release();
         }
 
-        _loadGate.Dispose();
+        if (Volatile.Read(ref _activeLoaders) == 0)
+            TryDisposeGate();
     }
 }

@@ -210,13 +210,50 @@ public sealed partial class EpubStylesheet
     {
         var sb = new System.Text.StringBuilder(css.Length);
         int i = 0;
+        char quote = '\0';
         while (i < css.Length)
         {
-            if (css[i] == '@')
+            char ch = css[i];
+            if (quote != '\0')
             {
-                // Skip @import ...; or @media/@font-face/@page { ... }
-                while (i < css.Length && css[i] != '{' && css[i] != ';')
+                sb.Append(ch);
+                if (ch == '\\' && i + 1 < css.Length)
+                {
+                    sb.Append(css[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                if (ch == quote) quote = '\0';
+                i++;
+                continue;
+            }
+
+            if (ch is '"' or '\'')
+            {
+                quote = ch;
+                sb.Append(ch);
+                i++;
+                continue;
+            }
+
+            if (ch == '@')
+            {
+                int ruleStart = i;
+                char q = '\0';
+                while (i < css.Length)
+                {
+                    char c = css[i];
+                    if (q != '\0')
+                    {
+                        if (c == '\\' && i + 1 < css.Length) { i += 2; continue; }
+                        if (c == q) q = '\0';
+                        i++;
+                        continue;
+                    }
+                    if (c is '"' or '\'') { q = c; i++; continue; }
+                    if (c is '{' or ';') break;
                     i++;
+                }
 
                 if (i < css.Length && css[i] == ';')
                 {
@@ -226,24 +263,51 @@ public sealed partial class EpubStylesheet
 
                 if (i < css.Length && css[i] == '{')
                 {
+                    string prelude = css[ruleStart..i].Trim();
+                    int bodyStart = i + 1;
                     int depth = 1;
                     i++;
+                    q = '\0';
                     while (i < css.Length && depth > 0)
                     {
-                        if (css[i] == '{') depth++;
-                        else if (css[i] == '}') depth--;
+                        char c = css[i];
+                        if (q != '\0')
+                        {
+                            if (c == '\\' && i + 1 < css.Length) { i += 2; continue; }
+                            if (c == q) q = '\0';
+                            i++;
+                            continue;
+                        }
+                        if (c is '"' or '\'') { q = c; i++; continue; }
+                        if (c == '{') depth++;
+                        else if (c == '}') depth--;
                         i++;
+                    }
+                    int bodyEnd = Math.Max(bodyStart, i - 1);
+                    if (IsUnwrappableMediaRule(prelude))
+                    {
+                        sb.Append(StripAtRules(css[bodyStart..bodyEnd]));
                     }
                     continue;
                 }
             }
             else
             {
-                sb.Append(css[i]);
+                sb.Append(ch);
                 i++;
             }
         }
         return sb.ToString();
+    }
+
+    private static bool IsUnwrappableMediaRule(string prelude)
+    {
+        if (!prelude.StartsWith("@media", StringComparison.OrdinalIgnoreCase))
+            return false;
+        string query = prelude[6..].Trim();
+        return query.Equals("all", StringComparison.OrdinalIgnoreCase) ||
+               query.Equals("screen", StringComparison.OrdinalIgnoreCase) ||
+               query.Equals("only screen", StringComparison.OrdinalIgnoreCase);
     }
 
     private static (SimpleSelector? Ancestor, SimpleSelector Target)? ParseSelector(string sel)
@@ -401,8 +465,21 @@ public sealed partial class EpubStylesheet
                     break;
 
                 case "background":
-                    if (TryNormalizeColor(val, out var bg2) || TryNormalizeColor(val.Split(' ')[0], out bg2)) { bgHex = bg2; any = true; }
+                {
+                    if (TryNormalizeColor(val, out var bg2))
+                    {
+                        bgHex = bg2; any = true;
+                    }
+                    else
+                    {
+                        var bgTokens = SplitCssTokensRespectingParens(val);
+                        if (bgTokens.Count > 0 && TryNormalizeColor(bgTokens[0], out bg2))
+                        {
+                            bgHex = bg2; any = true;
+                        }
+                    }
                     break;
+                }
 
                 case "margin":
                     if (TryParseBoxLengths(val, out var mt, out var mr, out var mb, out var ml))
@@ -552,25 +629,72 @@ public sealed partial class EpubStylesheet
         _ => EpubTextAlign.Inherit
     };
 
+    private static List<string> SplitCssTokensRespectingParens(string val)
+    {
+        var tokens = new List<string>();
+        int start = -1;
+        int parenDepth = 0;
+        for (int i = 0; i < val.Length; i++)
+        {
+            char c = val[i];
+            if (c == '(') parenDepth++;
+            else if (c == ')' && parenDepth > 0) parenDepth--;
+
+            if (char.IsWhiteSpace(c) && parenDepth == 0)
+            {
+                if (start >= 0)
+                {
+                    tokens.Add(val[start..i]);
+                    start = -1;
+                }
+            }
+            else if (start < 0)
+            {
+                start = i;
+            }
+        }
+        if (start >= 0)
+            tokens.Add(val[start..]);
+        return tokens;
+    }
+
     private static bool TryParseBorderShorthand(string val, out double widthPx, out string? colorHex)
     {
         widthPx = 0;
         colorHex = null;
-        if (val.Contains("none", StringComparison.OrdinalIgnoreCase))
+        if (val.Contains("none", StringComparison.OrdinalIgnoreCase) ||
+            val.Contains("hidden", StringComparison.OrdinalIgnoreCase))
         {
             widthPx = 0;
             return true;
         }
 
-        var parts = val.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var parts = SplitCssTokensRespectingParens(val);
         bool hasWidth = false;
+        bool hasStyle = false;
         foreach (var part in parts)
         {
             if (part.Equals("thin", StringComparison.OrdinalIgnoreCase)) { widthPx = 1; hasWidth = true; }
             else if (part.Equals("medium", StringComparison.OrdinalIgnoreCase)) { widthPx = 2; hasWidth = true; }
             else if (part.Equals("thick", StringComparison.OrdinalIgnoreCase)) { widthPx = 3; hasWidth = true; }
+            else if (part.Equals("solid", StringComparison.OrdinalIgnoreCase) ||
+                     part.Equals("dashed", StringComparison.OrdinalIgnoreCase) ||
+                     part.Equals("dotted", StringComparison.OrdinalIgnoreCase) ||
+                     part.Equals("double", StringComparison.OrdinalIgnoreCase) ||
+                     part.Equals("groove", StringComparison.OrdinalIgnoreCase) ||
+                     part.Equals("ridge", StringComparison.OrdinalIgnoreCase) ||
+                     part.Equals("inset", StringComparison.OrdinalIgnoreCase) ||
+                     part.Equals("outset", StringComparison.OrdinalIgnoreCase))
+            {
+                hasStyle = true;
+            }
             else if (TryParsePx(part, out double px) && px >= 0) { widthPx = Math.Clamp(px, 0, 12); hasWidth = true; }
             else if (TryNormalizeColor(part, out var col)) { colorHex = col; }
+        }
+        if (!hasWidth && hasStyle)
+        {
+            widthPx = 1;
+            hasWidth = true;
         }
         return hasWidth || colorHex is not null;
     }
@@ -584,6 +708,11 @@ public sealed partial class EpubStylesheet
         var vals = new List<double>(parts.Length);
         foreach (var p in parts)
         {
+            if (p.Equals("auto", StringComparison.OrdinalIgnoreCase))
+            {
+                vals.Add(0);
+                continue;
+            }
             if (!TryParsePx(p, out double px)) return false;
             vals.Add(Math.Clamp(px, 0, 120));
         }
@@ -706,6 +835,12 @@ public sealed partial class EpubStylesheet
             int.TryParse(rgb.Groups[2].Value, out int g) &&
             int.TryParse(rgb.Groups[3].Value, out int b))
         {
+            if (rgb.Groups[4].Success &&
+                double.TryParse(rgb.Groups[4].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double alpha) &&
+                alpha <= 0.01)
+            {
+                return false;
+            }
             r = Math.Clamp(r, 0, 255);
             g = Math.Clamp(g, 0, 255);
             b = Math.Clamp(b, 0, 255);
@@ -722,7 +857,7 @@ public sealed partial class EpubStylesheet
     [GeneratedRegex(@"([^{}]+)\{([^{}]+)\}")]
     private static partial Regex RuleBlockRegex();
 
-    [GeneratedRegex(@"^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d*\.?\d+))?\s*\)$", RegexOptions.IgnoreCase)]
     private static partial Regex RgbRegex();
 }
 

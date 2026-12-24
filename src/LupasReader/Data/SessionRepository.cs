@@ -6,7 +6,6 @@ namespace LupasReader.Data;
 public sealed class SessionRepository
 {
     private readonly AppDatabase _db;
-    private readonly object _lock = new();
 
     public SessionRepository(AppDatabase db)
     {
@@ -16,7 +15,7 @@ public sealed class SessionRepository
     public List<SessionTabEntry> GetTabs()
     {
         var list = new List<SessionTabEntry>();
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
@@ -43,7 +42,7 @@ public sealed class SessionRepository
 
     public void SaveTabs(IReadOnlyList<SessionTabEntry> tabs)
     {
-        lock (_lock)
+        lock (_db.SyncRoot)
         {
             using var conn = _db.CreateConnection();
             using var tx = conn.BeginTransaction();

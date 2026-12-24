@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security;
@@ -86,8 +88,8 @@ public sealed class CompositeTtsService : ITtsService
 {
     private readonly ITtsService? _system;
     private readonly SherpaTtsService? _sherpa;
-    private ITtsService? _active;
-    private bool _disposed;
+    private volatile ITtsService? _active;
+    private volatile bool _disposed;
     private readonly Action<int, int> _systemProgressHandler;
     private readonly Action<int, int> _sherpaProgressHandler;
 
@@ -120,12 +122,17 @@ public sealed class CompositeTtsService : ITtsService
 
     public bool SupportsPitch(string? voiceId)
     {
+        if (_disposed) return false;
         if (!string.IsNullOrWhiteSpace(voiceId) &&
             voiceId.StartsWith(PiperVoiceDiscovery.IdPrefix, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
-        return _system is not null || _sherpa?.SupportsPitch(voiceId) == true;
+        if (_system is { IsSupported: true })
+            return _system.SupportsPitch(voiceId);
+        if (_sherpa is { IsSupported: true })
+            return _sherpa.SupportsPitch(voiceId);
+        return false;
     }
 
     public void RefreshVoices() => _sherpa?.RefreshVoices();
@@ -162,7 +169,15 @@ public sealed class CompositeTtsService : ITtsService
         {
             _system?.Stop();
             _active = _sherpa;
-            _sherpa!.Speak(text, voiceName, rate, volume, pitchPercent, audioOutputId);
+            string? resolvedOutput = audioOutputId;
+            if (!string.IsNullOrWhiteSpace(audioOutputId) && _system is { IsSupported: true })
+            {
+                resolvedOutput = OpenAlAudioPlayer.ResolveOpenAlDeviceName(
+                    audioOutputId,
+                    _system.GetAudioOutputs(),
+                    _sherpa!.GetAudioOutputs());
+            }
+            _sherpa!.Speak(text, voiceName, rate, volume, pitchPercent, resolvedOutput);
         }
         else if (_system is { IsSupported: true })
         {
@@ -270,13 +285,19 @@ public sealed class WindowsTtsService : ITtsService
         (RegistryHive.CurrentUser, "HKEY_CURRENT_USER", @"SOFTWARE\Microsoft\Speech\Voices\Tokens")
     ];
 
-    private readonly object _sync = new();
+    private readonly ConcurrentQueue<Action> _commands = new();
+    private readonly AutoResetEvent _wakeEvent = new(false);
+    private readonly Thread _workerThread;
     private readonly Type _spTokenType;
+
+    // Owned exclusively by the dedicated STA worker thread (no cross-apartment COM marshaling).
     private dynamic? _voice;
-    private CancellationTokenSource? _waitCts;
-    private int _speakGeneration;
+    private bool _isSpeaking;
     private bool _paused;
-    private bool _disposed;
+    private int _activeGeneration;
+    private int _speakGeneration;
+    private int _disposed;
+    private volatile bool _shutdownRequested;
 
     // Word-progress tracking: when speaking XML (pitch), SAPI reports positions in the XML
     // string, so we keep a map from XML index → original text index.
@@ -294,17 +315,171 @@ public sealed class WindowsTtsService : ITtsService
             ?? throw new PlatformNotSupportedException("SAPI.SpVoice COM class is not available.");
         _spTokenType = Type.GetTypeFromProgID("SAPI.SpObjectToken")
             ?? throw new PlatformNotSupportedException("SAPI.SpObjectToken COM class is not available.");
-        _voice = Activator.CreateInstance(spVoiceType)
-            ?? throw new PlatformNotSupportedException("Failed to create SAPI.SpVoice instance.");
+
+        using var initDone = new ManualResetEventSlim(false);
+        Exception? initError = null;
+
+        _workerThread = new Thread(() =>
+        {
+            try
+            {
+                _voice = Activator.CreateInstance(spVoiceType)
+                    ?? throw new PlatformNotSupportedException("Failed to create SAPI.SpVoice instance.");
+            }
+            catch (Exception ex)
+            {
+                initError = ex;
+                initDone.Set();
+                return;
+            }
+
+            initDone.Set();
+            WorkerLoop();
+        })
+        {
+            IsBackground = true,
+            Name = "LupasReader.SapiTts"
+        };
+        _workerThread.SetApartmentState(ApartmentState.STA);
+        _workerThread.Start();
+        initDone.Wait();
+
+        if (initError is not null)
+        {
+            _workerThread.Join(TimeSpan.FromSeconds(1));
+            _wakeEvent.Dispose();
+            ExceptionDispatchInfo.Capture(initError).Throw();
+        }
     }
 
-    public bool IsSupported => !_disposed && _voice is not null;
+    public bool IsSupported => Volatile.Read(ref _disposed) == 0;
 
     public event EventHandler? SpeakCompleted;
 
+    private void EnqueueCommand(Action action)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        _commands.Enqueue(action);
+        try
+        {
+            _wakeEvent.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private T InvokeOnWorker<T>(Func<T> func, T fallback)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return fallback;
+
+        if (Thread.CurrentThread == _workerThread)
+            return func();
+
+        using var done = new ManualResetEventSlim(false);
+        T result = fallback;
+        EnqueueCommand(() =>
+        {
+            try
+            {
+                result = func();
+            }
+            catch
+            {
+                result = fallback;
+            }
+            finally
+            {
+                done.Set();
+            }
+        });
+
+        try
+        {
+            if (done.Wait(TimeSpan.FromSeconds(3)))
+                return result;
+        }
+        catch
+        {
+        }
+
+        return fallback;
+    }
+
+    private void WorkerLoop()
+    {
+        try
+        {
+            while (!_shutdownRequested)
+            {
+                while (!_shutdownRequested && _commands.TryDequeue(out var cmd))
+                {
+                    try { cmd(); } catch { }
+                }
+
+                if (_shutdownRequested)
+                    break;
+
+                if (_isSpeaking && !_paused && _voice is not null)
+                {
+                    bool completed = false;
+                    try
+                    {
+                        // Non-blocking poll on the owning STA thread (0 ms).
+                        completed = (bool)_voice.WaitUntilDone(0);
+                    }
+                    catch
+                    {
+                        _isSpeaking = false;
+                    }
+
+                    if (!completed && _isSpeaking)
+                    {
+                        var progress = TryReadWordProgressOnWorker();
+                        if (progress is { } p && _activeGeneration == Volatile.Read(ref _speakGeneration))
+                        {
+                            try { SpeechProgress?.Invoke(p.Pos, p.Len); } catch { }
+                        }
+                    }
+                    else if (completed)
+                    {
+                        _isSpeaking = false;
+                        if (_activeGeneration == Volatile.Read(ref _speakGeneration))
+                        {
+                            try { SpeakCompleted?.Invoke(this, EventArgs.Empty); } catch { }
+                        }
+                    }
+                }
+
+                _wakeEvent.WaitOne(_isSpeaking && !_paused ? 25 : 250);
+            }
+        }
+        finally
+        {
+            if (_voice is not null)
+            {
+                if (_paused)
+                {
+                    try { _voice.Resume(); } catch { }
+                    _paused = false;
+                }
+                try { _voice.Speak(string.Empty, SvsFlagsAsync | SvsfPurgeBeforeSpeak); } catch { }
+                var voiceToRelease = _voice;
+                _voice = null;
+                if (Marshal.IsComObject(voiceToRelease))
+                {
+                    try { Marshal.FinalReleaseComObject(voiceToRelease); } catch { }
+                }
+            }
+        }
+    }
+
     public IReadOnlyList<TtsVoiceChoice> GetVoices()
     {
-        if (_disposed) return Array.Empty<TtsVoiceChoice>();
+        if (Volatile.Read(ref _disposed) != 0) return Array.Empty<TtsVoiceChoice>();
 
         var result = new List<TtsVoiceChoice>();
         var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -346,48 +521,48 @@ public sealed class WindowsTtsService : ITtsService
     }
 
     public IReadOnlyList<TtsAudioOutputChoice> GetAudioOutputs()
+        => InvokeOnWorker(GetAudioOutputsOnWorker, Array.Empty<TtsAudioOutputChoice>());
+
+    private IReadOnlyList<TtsAudioOutputChoice> GetAudioOutputsOnWorker()
     {
         var result = new List<TtsAudioOutputChoice>();
-        lock (_sync)
+        if (_voice is null) return result;
+        object? outputsObj = null;
+        try
         {
-            if (_disposed || _voice is null) return result;
-            object? outputsObj = null;
-            try
+            outputsObj = _voice.GetAudioOutputs();
+            if (outputsObj is null) return result;
+            dynamic outputs = outputsObj;
+            int count = (int)outputs.Count;
+            for (int i = 0; i < count; i++)
             {
-                outputsObj = _voice.GetAudioOutputs();
-                if (outputsObj is null) return result;
-                dynamic outputs = outputsObj;
-                int count = (int)outputs.Count;
-                for (int i = 0; i < count; i++)
+                object? itemObj = null;
+                try
                 {
-                    object? itemObj = null;
-                    try
+                    itemObj = outputs.Item(i);
+                    if (itemObj is null) continue;
+                    dynamic item = itemObj;
+                    string? id = item.Id as string;
+                    string? desc = item.GetDescription(0) as string;
+                    if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(desc))
+                        result.Add(new TtsAudioOutputChoice(id, desc));
+                }
+                catch { }
+                finally
+                {
+                    if (itemObj is not null && Marshal.IsComObject(itemObj))
                     {
-                        itemObj = outputs.Item(i);
-                        if (itemObj is null) continue;
-                        dynamic item = itemObj;
-                        string? id = item.Id as string;
-                        string? desc = item.GetDescription(0) as string;
-                        if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(desc))
-                            result.Add(new TtsAudioOutputChoice(id, desc));
-                    }
-                    catch { }
-                    finally
-                    {
-                        if (itemObj is not null && Marshal.IsComObject(itemObj))
-                        {
-                            try { Marshal.FinalReleaseComObject(itemObj); } catch { }
-                        }
+                        try { Marshal.FinalReleaseComObject(itemObj); } catch { }
                     }
                 }
             }
-            catch { }
-            finally
+        }
+        catch { }
+        finally
+        {
+            if (outputsObj is not null && Marshal.IsComObject(outputsObj))
             {
-                if (outputsObj is not null && Marshal.IsComObject(outputsObj))
-                {
-                    try { Marshal.FinalReleaseComObject(outputsObj); } catch { }
-                }
+                try { Marshal.FinalReleaseComObject(outputsObj); } catch { }
             }
         }
         return result;
@@ -408,141 +583,129 @@ public sealed class WindowsTtsService : ITtsService
 
     public void Speak(string text, string? voiceName, int rate, int volume, int pitchPercent, string? audioOutputId = null)
     {
-        if (_disposed) return;
+        if (Volatile.Read(ref _disposed) != 0) return;
 
-        CancellationToken ct;
-        int generation;
+        int generation = Interlocked.Increment(ref _speakGeneration);
+        EnqueueCommand(() => SpeakOnWorker(text, voiceName, rate, volume, pitchPercent, audioOutputId, generation));
+    }
 
-        lock (_sync)
+    private void SpeakOnWorker(string text, string? voiceName, int rate, int volume, int pitchPercent, string? audioOutputId, int generation)
+    {
+        if (_voice is null || _shutdownRequested || generation != Volatile.Read(ref _speakGeneration))
+            return;
+
+        if (_paused)
         {
-            if (_disposed || _voice is null) return;
-
-            CancelWaitLocked();
-            _speakGeneration++;
-            generation = _speakGeneration;
-
-            if (_paused)
-            {
-                try { _voice.Resume(); } catch { }
-                _paused = false;
-            }
-
-            try { _voice.Speak(string.Empty, SvsFlagsAsync | SvsfPurgeBeforeSpeak); } catch { }
-
-            if (string.IsNullOrWhiteSpace(text)) return;
-
-            ApplyAudioOutputLocked(audioOutputId);
-            ApplyVoiceSelectionLocked(voiceName);
-
-            _voice.Rate = Math.Clamp(rate, -10, 10);
-            _voice.Volume = Math.Clamp(volume, 0, 100);
-
-            int pitch = Math.Clamp((int)Math.Round(pitchPercent / 5.0), -10, 10);
-            bool spoke = false;
-            _spokenTextLength = text.Length;
-            _lastReportedWordPos = -1;
-            _lastReportedWordLen = -1;
-            _xmlToTextMap = null;
-            _xmlPrefixLength = 0;
-            if (pitch != 0)
-            {
-                try
-                {
-                    var (escaped, map) = EscapeXmlWithMap(text);
-                    string prefix = $"<pitch absmiddle=\"{pitch}\">";
-                    var xml = prefix + escaped + "</pitch>";
-                    _xmlToTextMap = map;
-                    _xmlPrefixLength = prefix.Length;
-                    _voice.Speak(xml, SvsFlagsAsync | SvsfIsXml);
-                    spoke = true;
-                }
-                catch
-                {
-                    spoke = false;
-                    _xmlToTextMap = null;
-                    _xmlPrefixLength = 0;
-                }
-            }
-
-            if (!spoke)
-                _voice.Speak(text, SvsFlagsAsync);
-
-            _waitCts = new CancellationTokenSource();
-            ct = _waitCts.Token;
+            try { _voice.Resume(); } catch { }
+            _paused = false;
         }
 
-        _ = Task.Run(() => WaitForCompletionLoop(ct, generation), CancellationToken.None);
+        try { _voice.Speak(string.Empty, SvsFlagsAsync | SvsfPurgeBeforeSpeak); } catch { }
+        _isSpeaking = false;
+
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        ApplyAudioOutputLocked(audioOutputId);
+        ApplyVoiceSelectionLocked(voiceName);
+
+        _voice.Rate = Math.Clamp(rate, -10, 10);
+        _voice.Volume = Math.Clamp(volume, 0, 100);
+
+        int pitch = Math.Clamp((int)Math.Round(pitchPercent / 5.0), -10, 10);
+        bool spoke = false;
+        _spokenTextLength = text.Length;
+        _lastReportedWordPos = -1;
+        _lastReportedWordLen = -1;
+        _xmlToTextMap = null;
+        _xmlPrefixLength = 0;
+        if (pitch != 0)
+        {
+            try
+            {
+                var (escaped, map) = EscapeXmlWithMap(text);
+                string prefix = $"<pitch absmiddle=\"{pitch}\">";
+                var xml = prefix + escaped + "</pitch>";
+                _xmlToTextMap = map;
+                _xmlPrefixLength = prefix.Length;
+                _voice.Speak(xml, SvsFlagsAsync | SvsfIsXml);
+                spoke = true;
+            }
+            catch
+            {
+                spoke = false;
+                _xmlToTextMap = null;
+                _xmlPrefixLength = 0;
+            }
+        }
+
+        if (!spoke)
+            _voice.Speak(text, SvsFlagsAsync);
+
+        _activeGeneration = generation;
+        _isSpeaking = true;
     }
 
     public void Pause()
     {
-        lock (_sync)
+        EnqueueCommand(() =>
         {
-            if (_disposed || _voice is null || _paused) return;
+            if (_voice is null || _paused || !_isSpeaking) return;
             try
             {
                 _voice.Pause();
                 _paused = true;
             }
             catch { }
-        }
+        });
     }
 
     public void Resume()
     {
-        lock (_sync)
+        EnqueueCommand(() =>
         {
-            if (_disposed || _voice is null || !_paused) return;
+            if (_voice is null || !_paused) return;
             try
             {
                 _voice.Resume();
                 _paused = false;
             }
             catch { }
-        }
+        });
     }
 
     public void Stop()
     {
-        lock (_sync)
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        Interlocked.Increment(ref _speakGeneration);
+        EnqueueCommand(() =>
         {
-            if (_disposed || _voice is null) return;
-            CancelWaitLocked();
-            _speakGeneration++;
+            if (_voice is null) return;
+            _isSpeaking = false;
             if (_paused)
             {
                 try { _voice.Resume(); } catch { }
                 _paused = false;
             }
             try { _voice.Speak(string.Empty, SvsFlagsAsync | SvsfPurgeBeforeSpeak); } catch { }
-        }
+        });
     }
 
     public void Dispose()
     {
-        object? voiceToRelease = null;
-        lock (_sync)
-        {
-            if (_disposed) return;
-            _disposed = true;
-            CancelWaitLocked();
-            _speakGeneration++;
-            if (_voice is not null)
-            {
-                if (_paused)
-                {
-                    try { _voice.Resume(); } catch { }
-                    _paused = false;
-                }
-                try { _voice.Speak(string.Empty, SvsFlagsAsync | SvsfPurgeBeforeSpeak); } catch { }
-                voiceToRelease = _voice;
-                _voice = null;
-            }
-        }
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
 
-        if (voiceToRelease is not null && Marshal.IsComObject(voiceToRelease))
+        Interlocked.Increment(ref _speakGeneration);
+        _shutdownRequested = true;
+        try { _wakeEvent.Set(); } catch (ObjectDisposedException) { }
+
+        if (Thread.CurrentThread != _workerThread)
         {
-            try { Marshal.FinalReleaseComObject(voiceToRelease); } catch { }
+            bool exited = _workerThread.Join(TimeSpan.FromSeconds(2));
+            if (exited)
+                _wakeEvent.Dispose();
         }
     }
 
@@ -599,11 +762,14 @@ public sealed class WindowsTtsService : ITtsService
         Action<double>? onProgress,
         CancellationToken ct)
     {
-        if (_disposed || paragraphs.Count == 0) return false;
+        if (Volatile.Read(ref _disposed) != 0 || paragraphs.Count == 0) return false;
 
         object? exportVoiceObj = null;
         object? fileStreamObj = null;
-        object? tokenObj = null;
+        dynamic? exportVoice = null;
+        dynamic? fileStream = null;
+        bool streamOpened = false;
+        bool streamAttached = false;
 
         try
         {
@@ -615,30 +781,19 @@ public sealed class WindowsTtsService : ITtsService
             fileStreamObj = Activator.CreateInstance(spFileStreamType);
             if (exportVoiceObj is null || fileStreamObj is null) return false;
 
-            dynamic exportVoice = exportVoiceObj;
-            dynamic fileStream = fileStreamObj;
+            exportVoice = exportVoiceObj;
+            fileStream = fileStreamObj;
 
-            if (!string.IsNullOrWhiteSpace(voiceName))
-            {
-                try
-                {
-                    tokenObj = Activator.CreateInstance(_spTokenType);
-                    if (tokenObj is not null)
-                    {
-                        dynamic token = tokenObj;
-                        token.SetId(voiceName, null, false);
-                        exportVoice.Voice = token;
-                    }
-                }
-                catch { }
-            }
+            ApplyVoiceSelection(exportVoice, voiceName);
 
             exportVoice.Rate = Math.Clamp(rate, -10, 10);
             exportVoice.Volume = Math.Clamp(volume, 0, 100);
 
             // SSFMCreateForWrite = 3
             fileStream.Open(outputWavPath, 3, false);
+            streamOpened = true;
             exportVoice.AudioOutputStream = fileStream;
+            streamAttached = true;
 
             int clampedPitch = Math.Clamp(pitchPercent, -50, 50);
             int pitchVal = (int)Math.Round(clampedPitch / 5.0);
@@ -646,10 +801,7 @@ public sealed class WindowsTtsService : ITtsService
             for (int i = 0; i < paragraphs.Count; i++)
             {
                 if (ct.IsCancellationRequested)
-                {
-                    fileStream.Close();
                     return false;
-                }
 
                 string text = paragraphs[i];
                 if (string.IsNullOrWhiteSpace(text))
@@ -669,17 +821,31 @@ public sealed class WindowsTtsService : ITtsService
                     string body = pitchVal != 0
                         ? $"<pitch absmiddle=\"{pitchVal}\">{escaped}</pitch>{silenceTag}"
                         : $"{escaped}{silenceTag}";
-                    exportVoice.Speak(body, SvsfIsXml);
+                    exportVoice.Speak(body, SvsFlagsAsync | SvsfIsXml);
                 }
                 else
                 {
-                    exportVoice.Speak(text, 0);
+                    exportVoice.Speak(sanitized, SvsFlagsAsync);
+                }
+
+                while (!(bool)exportVoice.WaitUntilDone(40))
+                {
+                    if (ct.IsCancellationRequested)
+                    {
+                        try { exportVoice.Speak(string.Empty, SvsFlagsAsync | SvsfPurgeBeforeSpeak); } catch { }
+                        return false;
+                    }
                 }
 
                 onProgress?.Invoke((double)(i + 1) / paragraphs.Count);
             }
 
-            fileStream.Close();
+            // Detach AudioOutputStream before closing fileStream so SAPI flushes and releases the file handle.
+            try { exportVoice.AudioOutputStream = null; } catch { }
+            streamAttached = false;
+            try { fileStream.Close(); } catch { }
+            streamOpened = false;
+
             return System.IO.File.Exists(outputWavPath) && new System.IO.FileInfo(outputWavPath).Length > 44;
         }
         catch
@@ -688,8 +854,16 @@ public sealed class WindowsTtsService : ITtsService
         }
         finally
         {
-            if (tokenObj is not null && Marshal.IsComObject(tokenObj))
-                try { Marshal.FinalReleaseComObject(tokenObj); } catch { }
+            if (streamAttached && exportVoice is not null)
+            {
+                try { exportVoice.Speak(string.Empty, SvsFlagsAsync | SvsfPurgeBeforeSpeak); } catch { }
+                try { exportVoice.WaitUntilDone(500); } catch { }
+                try { exportVoice.AudioOutputStream = null; } catch { }
+            }
+            if (streamOpened && fileStream is not null)
+            {
+                try { fileStream.Close(); } catch { }
+            }
             if (fileStreamObj is not null && Marshal.IsComObject(fileStreamObj))
                 try { Marshal.FinalReleaseComObject(fileStreamObj); } catch { }
             if (exportVoiceObj is not null && Marshal.IsComObject(exportVoiceObj))
@@ -697,12 +871,15 @@ public sealed class WindowsTtsService : ITtsService
         }
     }
 
+    internal static bool IsValidXmlChar(char c)
+        => c is '\t' or '\r' or '\n' || (c >= 0x20 && c <= 0xD7FF) || (c >= 0xE000 && c <= 0xFFFD);
+
     private static string StripInvalidXmlChars(string text)
     {
         var sb = new System.Text.StringBuilder(text.Length);
         foreach (char c in text)
         {
-            if (c >= 0x20 || c == '\t' || c == '\r' || c == '\n')
+            if (IsValidXmlChar(c))
                 sb.Append(c);
         }
         return sb.ToString();
@@ -717,16 +894,36 @@ public sealed class WindowsTtsService : ITtsService
             return;
         }
 
+        if (TrySetAudioOutputTokenLocked(audioOutputId))
+            return;
+
+        foreach (var choice in GetAudioOutputs())
+        {
+            if (string.Equals(choice.DisplayName, audioOutputId, StringComparison.OrdinalIgnoreCase) ||
+                choice.DisplayName.Contains(audioOutputId, StringComparison.OrdinalIgnoreCase))
+            {
+                if (TrySetAudioOutputTokenLocked(choice.Id))
+                    return;
+            }
+        }
+    }
+
+    private bool TrySetAudioOutputTokenLocked(string tokenId)
+    {
         object? tokenObj = null;
         try
         {
             tokenObj = Activator.CreateInstance(_spTokenType);
-            if (tokenObj is null) return;
+            if (tokenObj is null) return false;
             dynamic token = tokenObj;
-            token.SetId(audioOutputId, null, false);
-            _voice.AudioOutput = token;
+            token.SetId(tokenId, null, false);
+            _voice!.AudioOutput = token;
+            return true;
         }
-        catch { }
+        catch
+        {
+            return false;
+        }
         finally
         {
             if (tokenObj is not null && Marshal.IsComObject(tokenObj))
@@ -738,22 +935,28 @@ public sealed class WindowsTtsService : ITtsService
 
     private void ApplyVoiceSelectionLocked(string? voiceName)
     {
-        if (string.IsNullOrWhiteSpace(voiceName) || _voice is null) return;
+        if (_voice is null) return;
+        ApplyVoiceSelection(_voice, voiceName);
+    }
 
-        if (TrySetVoiceTokenLocked(voiceName)) return;
+    private void ApplyVoiceSelection(dynamic targetVoice, string? voiceName)
+    {
+        if (string.IsNullOrWhiteSpace(voiceName)) return;
+
+        if (TrySetVoiceToken(targetVoice, voiceName)) return;
 
         foreach (var choice in GetVoices())
         {
             if (string.Equals(choice.DisplayName, voiceName, StringComparison.OrdinalIgnoreCase) ||
                 choice.DisplayName.Contains(voiceName, StringComparison.OrdinalIgnoreCase))
             {
-                if (TrySetVoiceTokenLocked(choice.Id))
+                if (TrySetVoiceToken(targetVoice, choice.Id))
                     return;
             }
         }
     }
 
-    private bool TrySetVoiceTokenLocked(string fullTokenId)
+    private bool TrySetVoiceToken(dynamic targetVoice, string fullTokenId)
     {
         object? tokenObj = null;
         try
@@ -762,7 +965,7 @@ public sealed class WindowsTtsService : ITtsService
             if (tokenObj is null) return false;
             dynamic token = tokenObj;
             token.SetId(fullTokenId, null, false);
-            _voice!.Voice = token;
+            targetVoice.Voice = token;
             return true;
         }
         catch
@@ -782,7 +985,7 @@ public sealed class WindowsTtsService : ITtsService
     /// Reads SpVoice.Status.InputWordPosition/Length and maps it to the original text.
     /// Returns null when the position hasn't changed since the last report.
     /// </summary>
-    private (int Pos, int Len)? TryReadWordProgressLocked()
+    private (int Pos, int Len)? TryReadWordProgressOnWorker()
     {
         if (_voice is null) return null;
         object? statusObj = null;
@@ -845,7 +1048,10 @@ public sealed class WindowsTtsService : ITtsService
         var map = new List<int>(text.Length + 16);
         for (int i = 0; i < text.Length; i++)
         {
-            string piece = text[i] switch
+            char ch = text[i];
+            if (!IsValidXmlChar(ch))
+                continue;
+            string piece = ch switch
             {
                 '<' => "&lt;",
                 '>' => "&gt;",
@@ -856,7 +1062,7 @@ public sealed class WindowsTtsService : ITtsService
             };
             if (piece is null)
             {
-                sb.Append(text[i]);
+                sb.Append(ch);
                 map.Add(i);
             }
             else
@@ -866,56 +1072,5 @@ public sealed class WindowsTtsService : ITtsService
             }
         }
         return (sb.ToString(), map.ToArray());
-    }
-
-    private void CancelWaitLocked()
-    {
-        if (_waitCts is null) return;
-        try { _waitCts.Cancel(); } catch { }
-        try { _waitCts.Dispose(); } catch { }
-        _waitCts = null;
-    }
-
-    private void WaitForCompletionLoop(CancellationToken ct, int generation)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            bool completed = false;
-            (int Pos, int Len)? progress = null;
-            lock (_sync)
-            {
-                if (_disposed || _voice is null || ct.IsCancellationRequested || generation != _speakGeneration)
-                    return;
-
-                if (!_paused)
-                {
-                    try
-                    {
-                        completed = (bool)_voice.WaitUntilDone(40);
-                    }
-                    catch
-                    {
-                        return;
-                    }
-
-                    if (!completed)
-                        progress = TryReadWordProgressLocked();
-                }
-            }
-
-            if (progress is { } p && !ct.IsCancellationRequested && generation == _speakGeneration)
-            {
-                try { SpeechProgress?.Invoke(p.Pos, p.Len); } catch { }
-            }
-
-            if (completed)
-            {
-                if (!ct.IsCancellationRequested && generation == _speakGeneration)
-                    SpeakCompleted?.Invoke(this, EventArgs.Empty);
-                return;
-            }
-
-            Thread.Sleep(25);
-        }
     }
 }

@@ -7,7 +7,7 @@ using LupasReader.Services.Sources;
 
 namespace LupasReader.ViewModels;
 
-public sealed partial class ExportDialogViewModel : ViewModelBase
+public sealed partial class ExportDialogViewModel : ViewModelBase, IDisposable
 {
     private readonly CbzExportService _exportService;
     private readonly EpubExportService _epubExportService;
@@ -15,6 +15,7 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
     private readonly SettingsRepository _settingsRepo;
     private readonly LocalizationService _loc;
     private readonly AppSettings _settings;
+    private readonly LogService? _logService;
 
     private IComicSource? _source;
     private ComicImageSettings _filters = new();
@@ -59,7 +60,8 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
         PdfExportService pdfExportService,
         SettingsRepository settingsRepo,
         LocalizationService loc,
-        AppSettings settings)
+        AppSettings settings,
+        LogService? logService = null)
     {
         _exportService = exportService;
         _epubExportService = epubExportService;
@@ -67,6 +69,7 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
         _settingsRepo = settingsRepo;
         _loc = loc;
         _settings = settings;
+        _logService = logService;
         _loc.PropertyChanged += (_, _) => OnPropertyChanged(nameof(ScaleLabel));
     }
 
@@ -149,11 +152,20 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
     {
         if (_suppressSave) return;
         string fmt = value switch { 1 => "png", 2 => "jpg", _ => "webp" };
-        Quality = value == 1 ? 80 : (value == 2 ? 85 : 78);
+        int nextQuality = value == 1 ? 80 : (value == 2 ? 85 : 78);
+        _suppressSave = true;
+        try
+        {
+            Quality = nextQuality;
+        }
+        finally
+        {
+            _suppressSave = false;
+        }
         _settings.ExportFormat = fmt;
-        _settings.ExportQuality = Quality;
+        _settings.ExportQuality = nextQuality;
         _settingsRepo.Set(nameof(AppSettings.ExportFormat), fmt);
-        _settingsRepo.Set(nameof(AppSettings.ExportQuality), Quality);
+        _settingsRepo.Set(nameof(AppSettings.ExportQuality), nextQuality);
     }
 
     partial void OnQualityChanged(int value)
@@ -269,6 +281,7 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
             }
             IsExporting = false;
             IsOpen = false;
+            _source = null;
             ShowNotification?.Invoke(_loc.Translate("export.done", ("path", outPath)));
         }
         catch (OperationCanceledException)
@@ -279,6 +292,7 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
         }
         catch (Exception ex)
         {
+            _logService?.Error("Export", $"Error exporting '{format}' to '{outPath}'", ex);
             IsExporting = false;
             StatusMessage = _loc.Translate("err.export", ("error", ex.Message));
         }
@@ -289,16 +303,27 @@ public sealed partial class ExportDialogViewModel : ViewModelBase
         }
     }
 
+    private bool _disposed;
+
     [RelayCommand]
     private void CancelOrClose()
     {
         if (IsExporting)
         {
-            _cts?.Cancel();
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
         }
         else
         {
             IsOpen = false;
+            _source = null;
         }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+        _source = null;
     }
 }

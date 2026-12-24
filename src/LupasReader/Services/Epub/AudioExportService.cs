@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -57,7 +58,10 @@ public sealed record AudioExportResult(
 public static class FfmpegHelper
 {
     private const string WindowsFfmpegZipUrl =
-        "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+        "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip";
+    private const string WindowsFfmpegZipSha256 =
+        "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd";
+    private const long MaxFfmpegExeBytes = 256L * 1024 * 1024;
 
     public static string ToolsDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -105,50 +109,70 @@ public static class FfmpegHelper
         return null;
     }
 
+    private static readonly object s_extractLock = new();
+
     private static string? TryExtractEmbeddedFfmpeg(string binName)
     {
-        try
+        lock (s_extractLock)
         {
-            var asm = Assembly.GetExecutingAssembly();
-            string? resName = null;
-            foreach (var name in asm.GetManifestResourceNames())
+            string? tmpPath = null;
+            try
             {
-                if (name.EndsWith("." + binName, StringComparison.OrdinalIgnoreCase))
+                var asm = Assembly.GetExecutingAssembly();
+                string? resName = null;
+                foreach (var name in asm.GetManifestResourceNames())
                 {
-                    resName = name;
-                    break;
+                    if (name.EndsWith("." + binName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        resName = name;
+                        break;
+                    }
+                }
+                if (resName is null) return null;
+
+                Directory.CreateDirectory(ToolsDirectory);
+                string targetPath = Path.Combine(ToolsDirectory, binName);
+                using var stream = asm.GetManifestResourceStream(resName);
+                if (stream is null) return null;
+
+                if (!File.Exists(targetPath) || new FileInfo(targetPath).Length != stream.Length)
+                {
+                    tmpPath = Path.Combine(ToolsDirectory, $".{binName}.{Guid.NewGuid():N}.tmp");
+                    using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        stream.CopyTo(fs);
+                        fs.Flush();
+                    }
+
+                    if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                    {
+                        try
+                        {
+                            File.SetUnixFileMode(tmpPath,
+                                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+                        }
+                        catch { }
+                    }
+
+                    File.Move(tmpPath, targetPath, overwrite: true);
+                    tmpPath = null;
+                }
+
+                return File.Exists(targetPath) ? targetPath : null;
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (tmpPath is not null)
+                {
+                    try { File.Delete(tmpPath); } catch { }
                 }
             }
-            if (resName is null) return null;
-
-            Directory.CreateDirectory(ToolsDirectory);
-            string targetPath = Path.Combine(ToolsDirectory, binName);
-            using var stream = asm.GetManifestResourceStream(resName);
-            if (stream is null) return null;
-
-            if (!File.Exists(targetPath) || new FileInfo(targetPath).Length != stream.Length)
-            {
-                using var fs = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
-                stream.CopyTo(fs);
-            }
-
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                try
-                {
-                    File.SetUnixFileMode(targetPath,
-                        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-                        UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
-                        UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
-                }
-                catch { }
-            }
-
-            return File.Exists(targetPath) ? targetPath : null;
-        }
-        catch
-        {
-            return null;
         }
     }
 
@@ -158,12 +182,13 @@ public static class FfmpegHelper
             return null;
 
         Directory.CreateDirectory(ToolsDirectory);
-        string zipPath = Path.Combine(ToolsDirectory, "ffmpeg_download.zip");
+        string zipPath = Path.Combine(ToolsDirectory, $"ffmpeg_download_{Guid.NewGuid():N}.zip");
         string targetExe = Path.Combine(ToolsDirectory, "ffmpeg.exe");
 
         try
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("LupasReader/1.0");
             using var resp = await http.GetAsync(WindowsFfmpegZipUrl, HttpCompletionOption.ResponseHeadersRead, ct);
             resp.EnsureSuccessStatusCode();
 
@@ -183,22 +208,84 @@ public static class FfmpegHelper
                 }
             }
 
-            using var archive = ZipFile.OpenRead(zipPath);
-            foreach (var entry in archive.Entries)
+            if (!VerifySha256(zipPath, WindowsFfmpegZipSha256))
+                throw new InvalidDataException("FFmpeg archive failed SHA-256 integrity verification.");
+
+            if (ExtractFfmpegFromZipAtomic(zipPath, targetExe, ct))
             {
-                if (entry.FullName.EndsWith("/bin/ffmpeg.exe", StringComparison.OrdinalIgnoreCase) ||
-                    entry.Name.Equals("ffmpeg.exe", StringComparison.OrdinalIgnoreCase))
-                {
-                    entry.ExtractToFile(targetExe, overwrite: true);
-                    progress?.Report(100);
-                    return targetExe;
-                }
+                progress?.Report(100);
+                return targetExe;
             }
             return null;
         }
         finally
         {
             try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
+        }
+    }
+
+    internal static bool VerifySha256(string filePath, string expectedHex)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || string.IsNullOrWhiteSpace(expectedHex) || !File.Exists(filePath))
+            return false;
+
+        byte[] expected;
+        try { expected = Convert.FromHexString(expectedHex.Trim()); }
+        catch { return false; }
+
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        byte[] actual = SHA256.HashData(fs);
+        return actual.Length == expected.Length && CryptographicOperations.FixedTimeEquals(actual, expected);
+    }
+
+    internal static bool ExtractFfmpegFromZipAtomic(string zipPath, string targetExe, CancellationToken ct)
+    {
+        string? targetDir = Path.GetDirectoryName(targetExe);
+        if (!string.IsNullOrEmpty(targetDir))
+            Directory.CreateDirectory(targetDir);
+
+        string tempExe = $"{targetExe}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using var archive = ZipFile.OpenRead(zipPath);
+            var entry = archive.Entries.FirstOrDefault(e =>
+                e.FullName.EndsWith("/bin/ffmpeg.exe", StringComparison.OrdinalIgnoreCase) ||
+                e.Name.Equals("ffmpeg.exe", StringComparison.OrdinalIgnoreCase));
+            if (entry is null)
+                return false;
+
+            using (var src = entry.Open())
+            using (var dst = new FileStream(tempExe, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                byte[] buffer = new byte[81920];
+                long total = 0;
+                int read;
+                while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    total += read;
+                    if (total > MaxFfmpegExeBytes)
+                        throw new InvalidDataException("Extracted ffmpeg.exe exceeds maximum allowed size.");
+                    dst.Write(buffer, 0, read);
+                }
+
+                if (total < 2)
+                    throw new InvalidDataException("Extracted ffmpeg.exe is truncated.");
+            }
+
+            // Basic PE header verification ("MZ").
+            using (var verify = new FileStream(tempExe, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (verify.ReadByte() != 'M' || verify.ReadByte() != 'Z')
+                    throw new InvalidDataException("Extracted ffmpeg.exe is not a valid Windows executable.");
+            }
+
+            File.Move(tempExe, targetExe, overwrite: true);
+            return true;
+        }
+        finally
+        {
+            try { if (File.Exists(tempExe)) File.Delete(tempExe); } catch { }
         }
     }
 }
@@ -233,18 +320,7 @@ public static class AudioExportService
             return new AudioExportResult(false, false, 0, 0, 0, "FFmpeg is required to merge chapters into a single file.");
 
         string tempRoot = Path.Combine(Path.GetTempPath(), "LupasReader_AudioExport_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempRoot);
-
         string? coverPath = null;
-        if (options.EmbedMetadataAndCover && options.Format is AudioExportFormat.Mp3 or AudioExportFormat.M4b && book.CoverBytes is { Length: > 8 })
-        {
-            string? coverExt = DetectCoverImageExtension(book.CoverBytes);
-            if (coverExt is not null)
-            {
-                coverPath = Path.Combine(tempRoot, "cover" + coverExt);
-                try { File.WriteAllBytes(coverPath, book.CoverBytes); } catch { coverPath = null; }
-            }
-        }
 
         int total = options.ChapterIndices.Count;
         int exported = 0;
@@ -254,6 +330,17 @@ public static class AudioExportService
 
         try
         {
+            Directory.CreateDirectory(tempRoot);
+
+            if (options.EmbedMetadataAndCover && options.Format is AudioExportFormat.Mp3 or AudioExportFormat.M4b && book.CoverBytes is { Length: > 8 })
+            {
+                string? coverExt = DetectCoverImageExtension(book.CoverBytes);
+                if (coverExt is not null)
+                {
+                    coverPath = Path.Combine(tempRoot, "cover" + coverExt);
+                    try { File.WriteAllBytes(coverPath, book.CoverBytes); } catch { coverPath = null; }
+                }
+            }
             if (!effectiveSingleFile)
             {
                 string? outDir = options.IsWholeBook && !options.MergeIntoSingleFile
@@ -378,18 +465,27 @@ public static class AudioExportService
 
                 progress.Report(new AudioExportProgress(total, total, album, 98, 98, exported, skippedExisting, "Finalizing..."));
 
-                string concatList = Path.Combine(tempRoot, "concat.txt");
-                using (var sw = new StreamWriter(concatList, false, new UTF8Encoding(false)))
+                if (options.Format == AudioExportFormat.Wav && mergedChapters.Count == 1)
                 {
-                    foreach (var ch in mergedChapters)
-                        sw.WriteLine($"file '{ch.WavPath.Replace("'", "'\\''")}'");
+                    FinalizeWav(mergedChapters[0].WavPath, options.OutputPath, options.WavSampleRate, ffmpegPath, ct);
                 }
+                else
+                {
+                    if (string.IsNullOrEmpty(ffmpegPath))
+                        return new AudioExportResult(false, false, 0, skippedEmpty, skippedExisting, "FFmpeg is required to merge chapters into a single file.");
 
-                if (options.Format == AudioExportFormat.Wav)
-                {
-                    MergeToWav(ffmpegPath!, concatList, options.OutputPath, options.WavSampleRate, ct);
-                }
-                else if (options.Format == AudioExportFormat.M4b)
+                    string concatList = Path.Combine(tempRoot, "concat.txt");
+                    using (var sw = new StreamWriter(concatList, false, new UTF8Encoding(false)))
+                    {
+                        foreach (var ch in mergedChapters)
+                            sw.WriteLine($"file '{ch.WavPath.Replace("'", "'\\''")}'");
+                    }
+
+                    if (options.Format == AudioExportFormat.Wav)
+                    {
+                        MergeToWav(ffmpegPath, concatList, options.OutputPath, options.WavSampleRate, ct);
+                    }
+                    else if (options.Format == AudioExportFormat.M4b)
                 {
                     string metadataPath = Path.Combine(tempRoot, "chapters.txt");
                     var chapterMeta = new List<(string Title, long DurationMs)>(mergedChapters.Count);
@@ -419,6 +515,7 @@ public static class AudioExportService
                         options.EmbedMetadataAndCover ? author : null,
                         coverPath,
                         ct);
+                }
                 }
             }
 
@@ -487,20 +584,57 @@ public static class AudioExportService
         return string.IsNullOrEmpty(clean) ? "chapter" : clean;
     }
 
+    private static string BuildTempPartPath(string destPath)
+    {
+        string dir = Path.GetDirectoryName(destPath) ?? "";
+        string stem = Path.GetFileNameWithoutExtension(destPath);
+        string ext = Path.GetExtension(destPath);
+        return Path.Combine(dir, $".{stem}.{Guid.NewGuid():N}.part{ext}");
+    }
+
+    private static void WithAtomicOutput(string destPath, Action<string> writer)
+    {
+        string? dir = Path.GetDirectoryName(destPath);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+        string partPath = BuildTempPartPath(destPath);
+        try
+        {
+            writer(partPath);
+            File.Move(partPath, destPath, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
+        }
+    }
+
     private static void FinalizeWav(string sourceWav, string destWav, int targetSampleRate, string? ffmpegPath, CancellationToken ct)
     {
-        if (targetSampleRate > 0 && !string.IsNullOrEmpty(ffmpegPath))
+        WithAtomicOutput(destWav, partPath =>
         {
-            RunFfmpeg(ffmpegPath, $"-y -i \"{sourceWav}\" -ar {targetSampleRate} -ac 1 -c:a pcm_s16le \"{destWav}\"", ct);
-            return;
-        }
-        File.Copy(sourceWav, destWav, overwrite: true);
+            if (targetSampleRate > 0 && !string.IsNullOrEmpty(ffmpegPath))
+            {
+                RunFfmpeg(ffmpegPath, ["-y", "-i", sourceWav, "-ar", targetSampleRate.ToString(CultureInfo.InvariantCulture), "-ac", "1", "-c:a", "pcm_s16le", partPath], ct);
+                return;
+            }
+            File.Copy(sourceWav, partPath, overwrite: true);
+        });
     }
 
     private static void MergeToWav(string ffmpegPath, string concatList, string destWav, int targetSampleRate, CancellationToken ct)
     {
-        string arArg = targetSampleRate > 0 ? $"-ar {targetSampleRate} " : "";
-        RunFfmpeg(ffmpegPath, $"-y -f concat -safe 0 -i \"{concatList}\" {arArg}-ac 1 -c:a pcm_s16le \"{destWav}\"", ct);
+        WithAtomicOutput(destWav, partPath =>
+        {
+            var args = new List<string> { "-y", "-f", "concat", "-safe", "0", "-i", concatList };
+            if (targetSampleRate > 0)
+            {
+                args.Add("-ar");
+                args.Add(targetSampleRate.ToString(CultureInfo.InvariantCulture));
+            }
+            args.AddRange(["-ac", "1", "-c:a", "pcm_s16le", partPath]);
+            RunFfmpeg(ffmpegPath, args, ct);
+        });
     }
 
     private static void ConvertToMp3(
@@ -515,17 +649,22 @@ public static class AudioExportService
         string? coverPath,
         CancellationToken ct)
     {
-        var args = new StringBuilder();
-        args.Append($"-y -i \"{sourceWav}\" ");
-        if (!string.IsNullOrEmpty(coverPath) && File.Exists(coverPath))
-            args.Append($"-i \"{coverPath}\" -map 0:a -map 1:v -c:v copy -id3v2_version 3 -metadata:s:v title=\"Album cover\" -metadata:s:v comment=\"Cover (front)\" ");
-        args.Append($"-c:a libmp3lame -b:a {bitrateKbps}k ");
-        AppendMetadata(args, "title", title);
-        AppendMetadata(args, "album", album);
-        AppendMetadata(args, "artist", artist);
-        AppendMetadata(args, "track", track);
-        args.Append($"\"{destMp3}\"");
-        RunFfmpeg(ffmpegPath, args.ToString(), ct);
+        WithAtomicOutput(destMp3, partPath =>
+        {
+            var args = new List<string> { "-y", "-i", sourceWav };
+            if (!string.IsNullOrEmpty(coverPath) && File.Exists(coverPath))
+            {
+                args.AddRange(["-i", coverPath, "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-id3v2_version", "3",
+                    "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"]);
+            }
+            args.AddRange(["-c:a", "libmp3lame", "-b:a", $"{bitrateKbps}k"]);
+            AppendMetadata(args, "title", title);
+            AppendMetadata(args, "album", album);
+            AppendMetadata(args, "artist", artist);
+            AppendMetadata(args, "track", track);
+            args.Add(partPath);
+            RunFfmpeg(ffmpegPath, args, ct);
+        });
     }
 
     internal static long GetWavDurationMs(string wavPath)
@@ -549,9 +688,10 @@ public static class AudioExportService
             {
                 string chunkId = Encoding.ASCII.GetString(br.ReadBytes(4));
                 uint chunkSize = br.ReadUInt32();
-                long nextChunkPos = fs.Position + chunkSize + (chunkSize & 1);
+                long chunkDataStart = fs.Position;
+                long nextChunkPos = chunkDataStart + chunkSize + (chunkSize & 1L);
 
-                if (chunkId == "fmt " && chunkSize >= 16 && fs.Position + 16 <= fs.Length)
+                if (chunkId == "fmt " && chunkSize >= 16 && chunkDataStart + 16 <= fs.Length)
                 {
                     br.ReadUInt16(); // audio format
                     br.ReadUInt16(); // channels
@@ -566,7 +706,7 @@ public static class AudioExportService
                 if (byteRate > 0 && dataSize >= 0)
                     return (long)Math.Round(dataSize * 1000.0 / byteRate);
 
-                if (nextChunkPos > fs.Length || nextChunkPos <= fs.Position)
+                if (nextChunkPos > fs.Length || nextChunkPos < chunkDataStart)
                     break;
                 fs.Position = nextChunkPos;
             }
@@ -645,20 +785,21 @@ public static class AudioExportService
         string? coverPath,
         CancellationToken ct)
     {
-        var args = new StringBuilder();
-        args.Append($"-y -f concat -safe 0 -i \"{concatList}\" -i \"{metadataPath}\" ");
-        bool hasCover = !string.IsNullOrEmpty(coverPath) && File.Exists(coverPath);
-        if (hasCover)
-            args.Append($"-i \"{coverPath}\" ");
-        args.Append("-map 0:a ");
-        if (hasCover)
-            args.Append("-map 2:v ");
-        args.Append("-map_metadata 1 -map_chapters 1 ");
-        args.Append($"-c:a aac -b:a {bitrateKbps}k -ac 1 ");
-        if (hasCover)
-            args.Append("-c:v copy -disposition:v attached_pic ");
-        args.Append($"-f mp4 -movflags +faststart \"{destM4b}\"");
-        RunFfmpeg(ffmpegPath, args.ToString(), ct);
+        WithAtomicOutput(destM4b, partPath =>
+        {
+            var args = new List<string> { "-y", "-f", "concat", "-safe", "0", "-i", concatList, "-i", metadataPath };
+            bool hasCover = !string.IsNullOrEmpty(coverPath) && File.Exists(coverPath);
+            if (hasCover)
+                args.AddRange(["-i", coverPath!]);
+            args.AddRange(["-map", "0:a"]);
+            if (hasCover)
+                args.AddRange(["-map", "2:v"]);
+            args.AddRange(["-map_metadata", "1", "-map_chapters", "1", "-c:a", "aac", "-b:a", $"{bitrateKbps}k", "-ac", "1"]);
+            if (hasCover)
+                args.AddRange(["-c:v", "copy", "-disposition:v", "attached_pic"]);
+            args.AddRange(["-f", "mp4", "-movflags", "+faststart", partPath]);
+            RunFfmpeg(ffmpegPath, args, ct);
+        });
     }
 
     private static void MergeToMp3(
@@ -672,28 +813,55 @@ public static class AudioExportService
         string? coverPath,
         CancellationToken ct)
     {
-        var args = new StringBuilder();
-        args.Append($"-y -f concat -safe 0 -i \"{concatList}\" ");
-        if (!string.IsNullOrEmpty(coverPath) && File.Exists(coverPath))
-            args.Append($"-i \"{coverPath}\" -map 0:a -map 1:v -c:v copy -id3v2_version 3 -metadata:s:v title=\"Album cover\" -metadata:s:v comment=\"Cover (front)\" ");
-        args.Append($"-c:a libmp3lame -b:a {bitrateKbps}k ");
-        AppendMetadata(args, "title", title);
-        AppendMetadata(args, "album", album);
-        AppendMetadata(args, "artist", artist);
-        AppendMetadata(args, "track", "1/1");
-        args.Append($"\"{destMp3}\"");
-        RunFfmpeg(ffmpegPath, args.ToString(), ct);
+        WithAtomicOutput(destMp3, partPath =>
+        {
+            var args = new List<string> { "-y", "-f", "concat", "-safe", "0", "-i", concatList };
+            if (!string.IsNullOrEmpty(coverPath) && File.Exists(coverPath))
+            {
+                args.AddRange(["-i", coverPath, "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-id3v2_version", "3",
+                    "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"]);
+            }
+            args.AddRange(["-c:a", "libmp3lame", "-b:a", $"{bitrateKbps}k"]);
+            AppendMetadata(args, "title", title);
+            AppendMetadata(args, "album", album);
+            AppendMetadata(args, "artist", artist);
+            AppendMetadata(args, "track", "1/1");
+            args.Add(partPath);
+            RunFfmpeg(ffmpegPath, args, ct);
+        });
     }
 
-    private static void AppendMetadata(StringBuilder sb, string key, string? value)
+    private static void AppendMetadata(List<string> args, string key, string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return;
-        string escaped = value.Replace("\\", "\\\\").Replace("\"", "\\\"");
-        sb.Append($"-metadata {key}=\"{escaped}\" ");
+        string sanitized = value.Replace("\r", " ").Replace("\n", " ").Trim();
+        if (string.IsNullOrEmpty(sanitized)) return;
+        args.Add("-metadata");
+        args.Add($"{key}={sanitized}");
     }
 
-    private static void RunFfmpeg(string ffmpegPath, string arguments, CancellationToken ct)
+    internal static void RunFfmpeg(string ffmpegPath, IReadOnlyList<string> arguments, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = ffmpegPath,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true
+        };
+        foreach (var arg in arguments)
+            psi.ArgumentList.Add(arg);
+
+        RunFfmpegCore(psi, ct);
+    }
+
+    internal static void RunFfmpeg(string ffmpegPath, string arguments, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
         var psi = new ProcessStartInfo
         {
             FileName = ffmpegPath,
@@ -704,14 +872,23 @@ public static class AudioExportService
             RedirectStandardOutput = true
         };
 
+        RunFfmpegCore(psi, ct);
+    }
+
+    private static void RunFfmpegCore(ProcessStartInfo psi, CancellationToken ct)
+    {
+
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start FFmpeg.");
         using var reg = ct.Register(() =>
         {
             try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
         });
 
+        // Drain stdout concurrently with stderr so neither pipe can fill up and deadlock FFmpeg.
+        Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(CancellationToken.None);
         string stderr = proc.StandardError.ReadToEnd();
         proc.WaitForExit();
+        try { stdoutTask.GetAwaiter().GetResult(); } catch { }
         ct.ThrowIfCancellationRequested();
 
         if (proc.ExitCode != 0)
