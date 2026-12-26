@@ -208,9 +208,23 @@ internal sealed class EpubBlockRenderer
         return Math.Max(1, Math.Ceiling(imgSize.Height * scale));
     }
 
+    private sealed class ReaderSelectableTextBlock : SelectableTextBlock
+    {
+        protected override Type StyleKeyOverride => typeof(SelectableTextBlock);
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            // Pass PositiveInfinity height so Avalonia's TextLayout never drops the last line
+            // when N * LineHeight accumulates a tiny positive IEEE-754 residue (e.g. 15 * 28.8 =
+            // 432.0000000000001 > 432) that MeasureOverride snapped down to finalSize.Height.
+            base.ArrangeOverride(new Size(finalSize.Width, double.PositiveInfinity));
+            return finalSize;
+        }
+    }
+
     private static SelectableTextBlock BuildGroupedSelectableText(IReadOnlyList<EpubContentBlock> group, EpubReaderViewModel vm)
     {
-        var tb = new SelectableTextBlock
+        var tb = new ReaderSelectableTextBlock
         {
             FontFamily = vm.ReaderFontFamily,
             FontSize = vm.FontSize,
@@ -948,7 +962,7 @@ internal sealed class EpubBlockRenderer
         IReadOnlyList<(int Start, int End, IBrush Brush)>? highlights = null,
         SelectableTextBlock? target = null)
     {
-        var tb = target ?? new SelectableTextBlock();
+        var tb = target ?? new ReaderSelectableTextBlock();
         tb.FontFamily = vm.ReaderFontFamily;
         tb.FontSize = fontSize;
         tb.LineHeight = fontSize * vm.LineHeight;

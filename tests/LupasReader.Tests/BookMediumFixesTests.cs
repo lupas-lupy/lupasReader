@@ -120,6 +120,10 @@ public sealed class BookMediumFixesTests : IDisposable
         var (vm, _, _) = CreateVm("book17.db", epubPath);
         using (vm)
         {
+            // U3: la carga de capítulo es asíncrona; esperar a que se aplique.
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < deadline && vm.VisibleBlocks.Count < 2)
+                System.Threading.Thread.Sleep(20);
             Assert.True(vm.VisibleBlocks.Count >= 2);
             for (int i = 0; i < vm.VisibleBlocks.Count; i++)
                 Assert.Equal(i, vm.GetChapterBlockIndex(vm.VisibleBlocks[i]));
