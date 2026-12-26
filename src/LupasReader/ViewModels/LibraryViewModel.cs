@@ -615,6 +615,8 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty] private bool _isEmpty = true;
     [ObservableProperty] private bool _hasNoVisibleItems;
+    [ObservableProperty] private bool _isLibraryLoading;
+    private int _refreshGeneration;
     [ObservableProperty] private string _emptyVisibleMessage = "";
     [ObservableProperty] private int _cardScaleIndex;
     [ObservableProperty] private int _selectedCount;
@@ -791,11 +793,49 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     partial void OnFavoritesOnlyChanged(bool value) { if (!_suppressFilterRebuild) RebuildDisplayItems(); }
     partial void OnSelectedTagFilterIndexChanged(int value) { if (!_suppressFilterRebuild) RebuildDisplayItems(); }
 
+    /// <summary>
+    /// Refresco síncrono (compatibilidad: tests y arranque). La UI usa RefreshAsync.
+    /// </summary>
     public void Refresh()
     {
-        _allEntries = _libraryRepo.GetAll();
-        _coveredPaths = _libraryRepo.GetCoveredPaths();
-        _allCollections = _libraryRepo.GetAllCollections();
+        _refreshGeneration++;
+        ApplyRefreshSnapshot(_libraryRepo.GetAll(), _libraryRepo.GetCoveredPaths(), _libraryRepo.GetAllCollections());
+    }
+
+    /// <summary>
+    /// Refresco asíncrono: consultas SQLite en segundo plano; la UI solo reconstruye índices.
+    /// </summary>
+    public async Task RefreshAsync()
+    {
+        int generation = ++_refreshGeneration;
+        IsLibraryLoading = true;
+
+        List<LibraryEntry> entries;
+        HashSet<string> covered;
+        List<LibraryCollection> collections;
+        try
+        {
+            (entries, covered, collections) = await Task.Run(() =>
+                (_libraryRepo.GetAll(), _libraryRepo.GetCoveredPaths(), _libraryRepo.GetAllCollections()));
+        }
+        catch (Exception ex)
+        {
+            _log.Error("Library", "Error al refrescar la biblioteca", ex);
+            if (generation == _refreshGeneration) IsLibraryLoading = false;
+            return;
+        }
+
+        // Descarta resultados obsoletos si llegó otro refresco mientras consultaba.
+        if (generation != _refreshGeneration) return;
+        IsLibraryLoading = false;
+        ApplyRefreshSnapshot(entries, covered, collections);
+    }
+
+    private void ApplyRefreshSnapshot(List<LibraryEntry> entries, HashSet<string> covered, List<LibraryCollection> collections)
+    {
+        _allEntries = entries;
+        _coveredPaths = covered;
+        _allCollections = collections;
         RebuildCollectionIndexes();
 
         if (CurrentCollectionId.HasValue)

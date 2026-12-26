@@ -456,7 +456,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         {
             _libraryLoadedOnce = true;
             Avalonia.Threading.Dispatcher.UIThread.Post(
-                () => { if (!_disposed) Library.Refresh(); },
+                () => { if (!_disposed) _ = Library.RefreshAsync(); },
                 Avalonia.Threading.DispatcherPriority.Background);
         }
 
@@ -560,7 +560,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         {
             _libraryLoadedOnce = true;
             Avalonia.Threading.Dispatcher.UIThread.Post(
-                () => { if (!_disposed) Library.Refresh(); },
+                () => { if (!_disposed) _ = Library.RefreshAsync(); },
                 Avalonia.Threading.DispatcherPriority.Background);
         }
     }
@@ -598,7 +598,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         var tab = new TabViewModel(_loc);
         Tabs.Add(tab);
         ActivateTab(tab);
-        Library.Refresh();
+        _ = Library.RefreshAsync();
     }
 
     [RelayCommand]
@@ -648,7 +648,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             var fresh = new TabViewModel(_loc);
             Tabs.Add(fresh);
             ActivateTab(fresh);
-            Library.Refresh();
+            _ = Library.RefreshAsync();
         }
         else if (closingActive)
         {
@@ -868,10 +868,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             SettingsVm.LoadFromAppSettings();
         };
         reader.BoundaryReached += delta => HandleComicBoundary(reader, delta);
-        reader.CoverUpdated += () => Library.Refresh();
+        reader.CoverUpdated += () => _ = Library.RefreshAsync();
         reader.AddedToLibrary += () =>
         {
-            if (_libraryLoadedOnce) Library.Refresh();
+            if (_libraryLoadedOnce) _ = Library.RefreshAsync();
             PersistSession();
         };
     }
@@ -982,7 +982,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         if (!isNotInLibrary)
         {
             _libraryRepo.TouchOpened(filePath, source!.Pages.Count, comicImg, source.Metadata);
-            if (_libraryLoadedOnce) Library.Refresh();
+            if (_libraryLoadedOnce) _ = Library.RefreshAsync();
         }
 
         int initialIdx = forcePage.HasValue
@@ -1084,7 +1084,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         var ebookSettings = prep.ebookSettings;
 
         if (!isNotInLibrary && _libraryLoadedOnce)
-            Library.Refresh();
+            _ = Library.RefreshAsync();
 
         int initialIdx = forceChapter.HasValue
             ? Math.Clamp(savedChapter, 0, Math.Max(0, book.Chapters.Count - 1))
@@ -1113,7 +1113,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         epubVm.OpenFolderInExplorerRequested += ShowFolderInExplorer;
         epubVm.AddedToLibrary += () =>
         {
-            if (_libraryLoadedOnce) Library.Refresh();
+            if (_libraryLoadedOnce) _ = Library.RefreshAsync();
             PersistSession();
         };
 
@@ -1264,7 +1264,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             DetachExplorer(oldExp);
         ActiveTab.ResetToLibrary();
         RefreshActiveTabView(renderComic: false);
-        Library.Refresh();
+        _ = Library.RefreshAsync();
         foreach (var exp in GetAllExplorers())
             exp.RefreshLibraryBadges();
         PersistSession();
@@ -1325,7 +1325,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             BatchExportVm.AddFolders(folders, recursive: true);
         };
 
-        Action onLibraryChanged = () => Library.Refresh();
+        Action onLibraryChanged = () => _ = Library.RefreshAsync();
 
         Action onBookmarksChanged = () =>
         {
@@ -1639,7 +1639,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             var paths = replace ? data.Items.Select(i => i.FilePath).ToList() : stats.AddedPaths;
             await _libraryBackup.RegenerateCoversAsync(paths);
 
-            Library.Refresh();
+            await Library.RefreshAsync();
             ShowAlert(_loc.Translate("library.importDone", ("added", stats.Added), ("skipped", stats.Skipped)));
         }
         catch (Exception ex)

@@ -521,7 +521,9 @@
                               Background="{DynamicResource BgTertiaryBrush}">
                           <TextBlock Text="{Binding DefaultIconGlyph}" FontSize="44"
                                      HorizontalAlignment="Center" VerticalAlignment="Center"
-                                     IsVisible="{Binding !HasCover}" />
+                                     IsVisible="{Binding !HasCover}"
+                                     ToolTip.Tip="{Binding KindLabel}"
+                                     AutomationProperties.Name="{Binding KindLabel}" />
                           <Image Source="{Binding CoverImage}"
                                  Stretch="{Binding CoverStretch}" />
 
@@ -838,7 +840,9 @@
                               <Grid>
                                 <TextBlock Text="{Binding DefaultIconGlyph}" FontSize="18"
                                            HorizontalAlignment="Center" VerticalAlignment="Center"
-                                           IsVisible="{Binding !HasCover}" />
+                                           IsVisible="{Binding !HasCover}"
+                                           ToolTip.Tip="{Binding KindLabel}"
+                                           AutomationProperties.Name="{Binding KindLabel}" />
                                 <Image Source="{Binding CoverImage}"
                                        Stretch="{Binding CoverStretch}" />
                                 <Grid VerticalAlignment="Bottom" Height="3"

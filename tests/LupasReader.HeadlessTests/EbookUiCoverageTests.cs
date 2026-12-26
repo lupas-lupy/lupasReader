@@ -179,6 +179,14 @@ public sealed class EbookUiCoverageTests : IDisposable
         vm.TtsParagraphPauseMs = 0;
         vm.TtsAutoAdvanceChapter = true;
 
+        // Chapter blocks now load asynchronously; wait until the first chapter is applied.
+        for (int i = 0; i < 200 && vm.VisibleBlocks.Count == 0; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Assert.NotEmpty(vm.VisibleBlocks);
+
         // Play starts speaking first non-empty block
         vm.TtsPlayPauseCommand.Execute(null);
         Assert.True(vm.IsTtsPlaying);

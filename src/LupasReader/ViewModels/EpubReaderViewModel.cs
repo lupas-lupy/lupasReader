@@ -246,6 +246,9 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty] private string _hudMessage = "";
     [ObservableProperty] private bool _isHudVisible;
+    [ObservableProperty] private bool _isChapterLoading;
+    private int _chapterLoadGeneration;
+    private Action? _pendingPostChapterLoad;
     [ObservableProperty] private bool _isFullscreen;
     [ObservableProperty] private bool _barsHidden;
     [ObservableProperty] private bool _isNotInLibrary;
@@ -310,8 +313,15 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(JumpBackTooltip));
 
         if (target.ChapterIndex != CurrentChapterIndex)
-            LoadChapter(target.ChapterIndex, goToLastPage: false);
+            LoadChapter(target.ChapterIndex, goToLastPage: false, postLoad: () => ApplyJumpTarget(target));
+        else
+            ApplyJumpTarget(target);
 
+        ScheduleSaveProgress();
+    }
+
+    private void ApplyJumpTarget(EpubJumpLocation target)
+    {
         if (IsPaginatedMode)
         {
             CurrentPageInChapter = Math.Clamp(target.PageInChapter, 0, Math.Max(0, TotalPagesInChapter - 1));
@@ -324,7 +334,6 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         {
             ScrollRestoreRequested?.Invoke(Math.Max(0, target.ScrollOffsetY));
         }
-        ScheduleSaveProgress();
     }
 
     public void OpenFootnotePopup(string title, string body, int targetChapter, string? targetFragment)
@@ -361,8 +370,18 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         PushJumpLocation(currentScrollOffsetY);
 
         if (targetChapterIndex != CurrentChapterIndex)
-            LoadChapter(targetChapterIndex, goToLastPage: false);
+        {
+            LoadChapter(targetChapterIndex, goToLastPage: false, postLoad: () => NavigateToFragment(fragment));
+            ScheduleSaveProgress();
+            return;
+        }
 
+        NavigateToFragment(fragment);
+        ScheduleSaveProgress();
+    }
+
+    private void NavigateToFragment(string? fragment)
+    {
         int blockIdx = -1;
         if (!string.IsNullOrWhiteSpace(fragment))
         {
@@ -397,7 +416,6 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         {
             ScrollRestoreRequested?.Invoke(0);
         }
-        ScheduleSaveProgress();
     }
 
     private int FindPageForBlockIndex(int chapterBlockIndex)
@@ -711,7 +729,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     internal string? GetChapterBlockPlainText(int blockIndex)
         => blockIndex >= 0 && blockIndex < _chapterBlocks.Count ? ExtractPlainText(_chapterBlocks[blockIndex]) : null;
 
-    private void LoadChapter(int index, bool goToLastPage)
+    private void LoadChapter(int index, bool goToLastPage, Action? postLoad = null)
     {
         CloseFootnotePopup();
         if (TotalChapters == 0)
@@ -728,7 +746,42 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         CurrentChapterTitle = ch.Title;
         UpdateTocHighlights(TocItems, CurrentChapterIndex);
 
-        _chapterBlocks = _book.ReadChapterBlocks(CurrentChapterIndex);
+        if (postLoad is not null) _pendingPostChapterLoad = postLoad;
+        _ = LoadChapterBlocksAsync(CurrentChapterIndex, goToLastPage);
+    }
+
+    private async Task LoadChapterBlocksAsync(int chapterIndex, bool goToLastPage)
+    {
+        int generation = ++_chapterLoadGeneration;
+        IsChapterLoading = true;
+        ShowHud(_loc["epub.loadingChapter"], force: true);
+
+        IReadOnlyList<EpubContentBlock> blocks;
+        try
+        {
+            blocks = await Task.Run(() => _book.ReadChapterBlocks(chapterIndex));
+        }
+        catch
+        {
+            if (generation == _chapterLoadGeneration) IsChapterLoading = false;
+            return;
+        }
+
+        // Discard stale results when the user switched chapter while loading.
+        if (generation != _chapterLoadGeneration || _disposed) return;
+        IsChapterLoading = false;
+
+        ApplyChapterBlocks(blocks, goToLastPage);
+        if (_pendingPostChapterLoad is { } post)
+        {
+            _pendingPostChapterLoad = null;
+            post();
+        }
+    }
+
+    private void ApplyChapterBlocks(IReadOnlyList<EpubContentBlock> blocks, bool goToLastPage)
+    {
+        _chapterBlocks = blocks;
         _chapterBlockIndexMap.Clear();
         for (int i = 0; i < _chapterBlocks.Count; i++)
             _chapterBlockIndexMap[_chapterBlocks[i]] = i;

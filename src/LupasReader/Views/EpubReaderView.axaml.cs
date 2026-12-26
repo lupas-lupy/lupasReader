@@ -69,6 +69,19 @@ public partial class EpubReaderView : UserControl
     private JustifiedParagraphControl? _activeTtsParagraph;
     private double _lastTtsLineY = double.NaN;
 
+    // U5: modo scroll renderizado por chunks con ventana visible (placeholders con altura estimada).
+    private const int ScrollChunkSize = 40;
+    private sealed class ScrollChunk
+    {
+        public int StartBlock;
+        public int Count;
+        public double EstimatedHeight;
+        public Control? Rendered;
+        public Border? Placeholder;
+    }
+    private List<ScrollChunk>? _scrollChunks;
+    private bool _scrollWindowUpdating;
+
     public EpubReaderView()
     {
         InitializeComponent();
@@ -122,6 +135,12 @@ public partial class EpubReaderView : UserControl
         {
             if (SelectionToolbar.IsVisible && _activeSelectionControl is not null)
                 UpdateSelectionToolbarPosition();
+            if (_vm?.IsScrollMode == true && _scrollChunks is not null && !_scrollWindowUpdating)
+            {
+                _scrollWindowUpdating = true;
+                try { RenderScrollWindow(); }
+                finally { _scrollWindowUpdating = false; }
+            }
         };
 
         _topHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
@@ -144,6 +163,7 @@ public partial class EpubReaderView : UserControl
             _resizeDebounceTimer.Stop();
             ScrollBlocksPanel.Children.Clear();
             PaginatedBlocksPanel.Children.Clear();
+            _scrollChunks = null;
             _blockRenderer.ClearAndDisposeRenderedBitmaps();
             _activeSelectionControl = null;
             _activeTtsControl = null;
@@ -394,6 +414,8 @@ public partial class EpubReaderView : UserControl
         ChapterScroll.UpdateLayout();
 
         var matched = FindScrollTargetControl(target.BlockIndex, target.TargetText);
+        if (matched is null && _scrollChunks is not null && EnsureChunkForBlock(target.BlockIndex))
+            matched = FindScrollTargetControl(target.BlockIndex, target.TargetText);
         if (matched is null) return;
 
         var pos = matched.TranslatePoint(new Point(0, 0), ScrollBlocksPanel);
@@ -554,7 +576,19 @@ public partial class EpubReaderView : UserControl
         SelectionToolbar.IsVisible = false;
         _pendingSelection = null;
 
-        _blockRenderer.PopulateBlocksPanel(targetPanel, _vm.VisibleBlocks, _vm, forMeasurement: false, out _activeTtsControl);
+        if (_vm.IsPaginatedMode)
+        {
+            _scrollChunks = null;
+            _blockRenderer.PopulateBlocksPanel(targetPanel, _vm.VisibleBlocks, _vm, forMeasurement: false, out _activeTtsControl);
+        }
+        else
+        {
+            var forced = new List<int>();
+            if (savedSelection is { } sel0) forced.Add(ChunkIndexForBlock(sel0.ChapterBlockIndex));
+            if (_pendingScrollTarget is { } tgt) forced.Add(ChunkIndexForBlock(tgt.BlockIndex));
+            BuildScrollChunks(forced);
+            RenderScrollWindow();
+        }
 
         if (_activeTtsControl is not null)
         {
@@ -665,6 +699,131 @@ public partial class EpubReaderView : UserControl
                 }
             }
         }
+    }
+
+    // ═══ U5: chunks con ventana visible para el modo scroll ═══
+
+    private void BuildScrollChunks(List<int> forcedChunkIndexes)
+    {
+        _forcedChunkIndexes = forcedChunkIndexes;
+        _scrollChunks = new List<ScrollChunk>();
+        var blocks = _vm!.VisibleBlocks;
+        for (int start = 0; start < blocks.Count; start += ScrollChunkSize)
+        {
+            int count = Math.Min(ScrollChunkSize, blocks.Count - start);
+            var slice = blocks.Skip(start).Take(count).ToList();
+            double est = _blockRenderer.MeasurePageHeight(slice, _vm);
+            _scrollChunks.Add(new ScrollChunk { StartBlock = start, Count = count, EstimatedHeight = Math.Max(40, est) });
+        }
+    }
+
+    private List<int> _forcedChunkIndexes = [];
+
+    private int ChunkIndexForBlock(int blockIndex)
+    {
+        if (_scrollChunks is null) return -1;
+        for (int i = 0; i < _scrollChunks.Count; i++)
+        {
+            var c = _scrollChunks[i];
+            if (blockIndex >= c.StartBlock && blockIndex < c.StartBlock + c.Count) return i;
+        }
+        return -1;
+    }
+
+    private void RenderScrollWindow()
+    {
+        if (_scrollChunks is null || _vm is null) return;
+        var panel = ScrollBlocksPanel;
+        panel.Children.Clear();
+        foreach (var chunk in _scrollChunks)
+        {
+            if (chunk.Rendered is not null)
+            {
+                panel.Children.Add(chunk.Rendered);
+                continue;
+            }
+            var ph = new Border { Height = chunk.EstimatedHeight };
+            chunk.Placeholder = ph;
+            panel.Children.Add(ph);
+        }
+
+        double offset = ChapterScroll.Offset.Y;
+        double viewport = ChapterScroll.Viewport.Height;
+        double buffer = viewport > 0 ? viewport : 800;
+        double y = 0;
+        var toRender = new HashSet<int>();
+        for (int i = 0; i < _scrollChunks.Count; i++)
+        {
+            var c = _scrollChunks[i];
+            double top = y;
+            double bottom = y + c.EstimatedHeight;
+            if (bottom >= offset - buffer && top <= offset + viewport + buffer) toRender.Add(i);
+            y = bottom;
+        }
+        foreach (var idx in _forcedChunkIndexes) if (idx >= 0) toRender.Add(idx);
+        _forcedChunkIndexes = [];
+        if (_vm.TtsActiveBlock is not null)
+        {
+            int ttsIdx = ChunkIndexForBlock(_vm.GetChapterBlockIndex(_vm.TtsActiveBlock));
+            if (ttsIdx >= 0) toRender.Add(ttsIdx);
+        }
+
+        foreach (int i in toRender) RenderChunk(i);
+
+        // Corrige el offset por la diferencia entre alturas estimadas y reales
+        // de los chunks totalmente por encima del viewport, para que la lectura no salte.
+        ChapterScroll.UpdateLayout();
+        double correction = 0;
+        double cum = 0;
+        foreach (var c in _scrollChunks)
+        {
+            double top = cum;
+            cum += c.EstimatedHeight;
+            if (c.Rendered is null) continue;
+            double actual = c.Rendered.Bounds.Height;
+            double delta = actual - c.EstimatedHeight;
+            if (Math.Abs(delta) > 0.5)
+            {
+                c.EstimatedHeight = actual;
+                if (top + c.EstimatedHeight <= offset + 1) correction += delta;
+            }
+        }
+        if (Math.Abs(correction) > 0.5 && offset > 0)
+            ChapterScroll.Offset = new Vector(ChapterScroll.Offset.X, Math.Max(0, offset + correction));
+    }
+
+    private void RenderChunk(int i)
+    {
+        if (_scrollChunks is null || _vm is null) return;
+        var c = _scrollChunks[i];
+        if (c.Rendered is not null) return;
+
+        var slice = _vm.VisibleBlocks.Skip(c.StartBlock).Take(c.Count).ToList();
+        var sp = new StackPanel { Spacing = 12, Width = _vm.EffectiveColumnWidth };
+        _blockRenderer.PopulateBlocksPanel(sp, slice, _vm, forMeasurement: false, out Control? tts);
+        if (tts is not null)
+        {
+            _activeTtsControl = tts;
+            _activeTtsParagraph = tts as JustifiedParagraphControl
+                ?? tts.GetVisualDescendants().OfType<JustifiedParagraphControl>().FirstOrDefault()
+                ?? FindChildJustifiedParagraph(tts);
+        }
+        int slot = c.Placeholder is not null ? ScrollBlocksPanel.Children.IndexOf(c.Placeholder) : ScrollBlocksPanel.Children.Count;
+        if (slot >= 0 && slot < ScrollBlocksPanel.Children.Count)
+            ScrollBlocksPanel.Children.Insert(slot, sp);
+        else
+            ScrollBlocksPanel.Children.Add(sp);
+        c.Rendered = sp;
+        c.Placeholder = null;
+    }
+
+    private bool EnsureChunkForBlock(int blockIndex)
+    {
+        int idx = ChunkIndexForBlock(blockIndex);
+        if (idx < 0) return false;
+        RenderChunk(idx);
+        ChapterScroll.UpdateLayout();
+        return true;
     }
 
     private void ClearOtherSelections(Panel targetPanel, Control except)

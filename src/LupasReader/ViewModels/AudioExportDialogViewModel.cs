@@ -80,7 +80,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
     public bool IsWavSelected => FormatIndex == 2;
     public bool ShowMetadataAndCoverOption => IsMp3Selected || IsM4bSelected;
     public bool ShowMergeCheckbox => IsWholeBook && !IsM4bSelected;
-    public bool ShowSkipExistingCheckbox => IsWholeBook && !IsM4bSelected && !MergeIntoSingleFile;
+    public bool ShowSkipExistingCheckbox => IsWholeBook;
     public bool IsFileTargetMode => !IsWholeBook || MergeIntoSingleFile || IsM4bSelected;
     public bool ShowDualProgress => IsWholeBook && !IsFileTargetMode;
     public bool ShowDownloadFfmpegButton => OperatingSystem.IsWindows();
@@ -420,7 +420,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
             WavSampleRate: format == AudioExportFormat.Wav ? qVal : 0,
             OutputPath: OutputPath.Trim(),
             MergeIntoSingleFile: effectiveMerge,
-            SkipExisting: IsWholeBook && !effectiveMerge && SkipExisting,
+            SkipExisting: IsWholeBook && SkipExisting,
             EmbedMetadataAndCover: EmbedMetadataAndCover,
             VoiceId: _voiceId,
             Rate: _rate,

@@ -29,6 +29,30 @@ public sealed partial class EpubReaderViewModel
         ContentUpdated?.Invoke();
     }
 
+    // U6: caché de texto plano por capítulo (evita re-parsear el libro en cada consulta).
+    private readonly Dictionary<int, List<string>> _searchPlainTextCache = new();
+
+    [ObservableProperty] private string _searchProgressText = "";
+    public bool IsSearchProgressVisible => !string.IsNullOrEmpty(SearchProgressText);
+
+    private void SetSearchProgress(string text)
+    {
+        if (_disposed) return;
+        SearchProgressText = text;
+        OnPropertyChanged(nameof(IsSearchProgressVisible));
+    }
+
+    private List<string> GetChapterPlainText(int chapterIndex, CancellationToken ct)
+    {
+        if (_searchPlainTextCache.TryGetValue(chapterIndex, out var cached)) return cached;
+        ct.ThrowIfCancellationRequested();
+        var blocks = _book.ReadChapterBlocks(chapterIndex);
+        var plain = new List<string>(blocks.Count);
+        foreach (var b in blocks) plain.Add(ExtractPlainText(b));
+        _searchPlainTextCache[chapterIndex] = plain;
+        return plain;
+    }
+
     partial void OnSearchQueryChanged(string value) => RebuildSearchMatches();
     partial void OnSearchCaseSensitiveChanged(bool value) => RebuildSearchMatches();
 
@@ -49,6 +73,7 @@ public sealed partial class EpubReaderViewModel
             SearchMatches.Clear();
             CurrentSearchMatchIndex = -1;
             _pendingSearchTask = Task.CompletedTask;
+            SetSearchProgress("");
             OnPropertyChanged(nameof(SearchCounterText));
             OnPropertyChanged(nameof(ActiveSearchMatch));
             ContentUpdated?.Invoke();
@@ -73,20 +98,26 @@ public sealed partial class EpubReaderViewModel
                     ct.ThrowIfCancellationRequested();
                     if (_disposed || results.Count >= MaxSearchMatches) break;
 
-                    var blocks = _book.ReadChapterBlocks(ch);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !_disposed)
+                            SetSearchProgress(_loc.Translate("epub.searchProgress", ("n", ch + 1), ("m", totalChapters)));
+                    });
+
+                    var plain = GetChapterPlainText(ch, ct);
                     string chTitle = _book.Chapters[ch].Title;
-                    for (int b = 0; b < blocks.Count; b++)
+                    for (int b = 0; b < plain.Count; b++)
                     {
                         if (results.Count >= MaxSearchMatches) break;
-                        string plain = ExtractPlainText(blocks[b]);
-                        if (string.IsNullOrEmpty(plain)) continue;
+                        string blockPlain = plain[b];
+                        if (string.IsNullOrEmpty(blockPlain)) continue;
 
                         int pos = 0;
-                        while ((pos = plain.IndexOf(needle, pos, comparison)) >= 0)
+                        while ((pos = blockPlain.IndexOf(needle, pos, comparison)) >= 0)
                         {
                             int previewStart = Math.Max(0, pos - 24);
-                            int previewLen = Math.Min(plain.Length - previewStart, needle.Length + 48);
-                            string preview = plain.Substring(previewStart, previewLen).Trim();
+                            int previewLen = Math.Min(blockPlain.Length - previewStart, needle.Length + 48);
+                            string preview = blockPlain.Substring(previewStart, previewLen).Trim();
                             results.Add(new EpubSearchMatch(ch, b, pos, needle.Length, preview, chTitle));
                             if (results.Count >= MaxSearchMatches) break;
                             pos += Math.Max(1, needle.Length);
@@ -99,6 +130,7 @@ public sealed partial class EpubReaderViewModel
                 void ApplyResults()
                 {
                     if (ct.IsCancellationRequested || _disposed) return;
+                    SetSearchProgress("");
                     SearchMatches.Clear();
                     foreach (var m in results)
                         SearchMatches.Add(m);
@@ -129,6 +161,7 @@ public sealed partial class EpubReaderViewModel
             catch (Exception ex)
             {
                 _logService?.Warn("EPUB", $"Error buscando en el libro: {ex.Message}");
+                SetSearchProgress("");
             }
         }, ct);
     }

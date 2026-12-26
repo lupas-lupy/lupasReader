@@ -37,6 +37,10 @@
   <Style Selector="Button.icon-btn:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
   </Style>
+  <Style Selector="Button.icon-btn:focus">
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="BorderThickness" Value="2" />
+  </Style>
 
   <Style Selector="Button.tb-icon">
     <Setter Property="MinWidth" Value="32" />
@@ -61,6 +65,14 @@
   </Style>
   <Style Selector="Button.tb-icon.active">
     <Setter Property="Foreground" Value="#ffffff" />
+  </Style>
+  <Style Selector="Button.tb-icon:focus">
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="BorderThickness" Value="2" />
+  </Style>
+  <!-- Active tab buttons sit on an accent background: use white focus border for contrast. -->
+  <Style Selector="Button.tb-icon.active:focus">
+    <Setter Property="BorderBrush" Value="#ffffff" />
   </Style>
   <Style Selector="Button.tb-icon:disabled">
     <Setter Property="Opacity" Value="0.35" />

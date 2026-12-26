@@ -141,7 +141,8 @@ public sealed class AudioExportM4bTests : IDisposable
         Assert.True(vm.IsM4bSelected);
         Assert.True(vm.IsFileTargetMode);
         Assert.False(vm.ShowMergeCheckbox);
-        Assert.False(vm.ShowSkipExistingCheckbox);
+        // U7: la opción "omitir existentes" ahora también se muestra en modo archivo único (M4B/fusión).
+        Assert.True(vm.ShowSkipExistingCheckbox);
         Assert.True(vm.ShowMetadataAndCoverOption);
         Assert.False(vm.ShowDualProgress);
         Assert.EndsWith(".m4b", vm.OutputPath, StringComparison.OrdinalIgnoreCase);

@@ -390,6 +390,10 @@
         <TextBlock Text="{Binding SearchCounterText}" MinWidth="46" TextAlignment="Center"
                    VerticalAlignment="Center" FontSize="12"
                    Foreground="{DynamicResource TextSecondaryBrush}" />
+        <TextBlock Text="{Binding SearchProgressText}" MinWidth="46" TextAlignment="Center"
+                   IsVisible="{Binding IsSearchProgressVisible}"
+                   VerticalAlignment="Center" FontSize="12"
+                   Foreground="{DynamicResource TextMutedBrush}" />
         <Button Classes="tb-icon" Command="{Binding FindPrevCommand}" Content="▲" Width="28" Height="28"
                 ToolTip.Tip="{Binding Loc[epub.searchPrev]}" />
         <Button Classes="tb-icon" Command="{Binding FindNextCommand}" Content="▼" Width="28" Height="28"

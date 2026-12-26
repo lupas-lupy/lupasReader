@@ -274,6 +274,17 @@
               HorizontalAlignment="Center" />
     </StackPanel>
 
+    <!-- INDICADOR DE CARGA (refresco asíncrono de la biblioteca) -->
+    <StackPanel Grid.Row="2"
+                IsVisible="{Binding Library.IsLibraryLoading}"
+                HorizontalAlignment="Center" VerticalAlignment="Center"
+                Spacing="10">
+      <ProgressBar IsIndeterminate="True" Width="180" Height="4" />
+      <TextBlock Text="{Binding Loc[library.loading]}"
+                 Foreground="{DynamicResource TextMutedBrush}"
+                 FontSize="13" HorizontalAlignment="Center" />
+    </StackPanel>
+
     <!-- GRID DE TARJETAS (COLECCIONES + OBRAS) -->
     <ScrollViewer x:Name="LibraryScroll"
                   Grid.Row="2"

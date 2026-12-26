@@ -328,6 +328,10 @@ public static class AudioExportService
         if (effectiveSingleFile && options.ChapterIndices.Count > 1 && string.IsNullOrEmpty(ffmpegPath))
             return new AudioExportResult(false, false, 0, 0, 0, "FFmpeg is required to merge chapters into a single file.");
 
+        // U7: en modo archivo único, "omitir existentes" omite la exportación completa si el destino ya existe.
+        if (effectiveSingleFile && options.SkipExisting && File.Exists(options.OutputPath))
+            return new AudioExportResult(true, false, 0, 0, options.ChapterIndices.Count, "Skipped: target file already exists.");
+
         string tempRoot = Path.Combine(Path.GetTempPath(), "LupasReader_AudioExport_" + Guid.NewGuid().ToString("N"));
         string? coverPath = null;
 
