@@ -67,6 +67,16 @@ public sealed class EbookCoverageTests : IDisposable
         repo.DeleteHighlight(hl.Id);
         Assert.Empty(repo.GetHighlights(bookPath));
 
+        // Multi-block highlight round-trip (Option B)
+        var multi = repo.AddHighlight(bookPath, 1, 2, 5, 18, "#8CE99A", "inicio\n\nfin", "nota multi", endBlockIndex: 4);
+        Assert.True(multi.IsMultiBlock);
+        Assert.Equal(4, multi.EffectiveEndBlockIndex);
+        var loadedMulti = Assert.Single(repo.GetHighlights(bookPath));
+        Assert.Equal(2, loadedMulti.BlockIndex);
+        Assert.Equal(4, loadedMulti.EndBlockIndex);
+        Assert.True(loadedMulti.IsMultiBlock);
+        repo.DeleteHighlight(multi.Id);
+
         // Comic bookmarks
         var cb1 = repo.AddComicBookmark(comicPath, 15, "Pág 16");
         var cb2 = repo.AddComicBookmark(comicPath, 3, "Pág 4");

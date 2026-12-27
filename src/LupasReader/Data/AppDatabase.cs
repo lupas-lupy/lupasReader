@@ -216,16 +216,17 @@ public sealed class AppDatabase
                 );
 
                 CREATE TABLE IF NOT EXISTS EbookHighlights (
-                    Id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                    FilePath     TEXT NOT NULL,
-                    ChapterIndex INTEGER NOT NULL,
-                    BlockIndex   INTEGER NOT NULL,
-                    StartChar    INTEGER NOT NULL,
-                    EndChar      INTEGER NOT NULL,
-                    ColorHex     TEXT NOT NULL,
-                    SelectedText TEXT NOT NULL,
-                    Note         TEXT NOT NULL DEFAULT '',
-                    CreatedUtc   TEXT NOT NULL
+                    Id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    FilePath      TEXT NOT NULL,
+                    ChapterIndex  INTEGER NOT NULL,
+                    BlockIndex    INTEGER NOT NULL,
+                    EndBlockIndex INTEGER NOT NULL DEFAULT -1,
+                    StartChar     INTEGER NOT NULL,
+                    EndChar       INTEGER NOT NULL,
+                    ColorHex      TEXT NOT NULL,
+                    SelectedText  TEXT NOT NULL,
+                    Note          TEXT NOT NULL DEFAULT '',
+                    CreatedUtc    TEXT NOT NULL
                 );
 
                 CREATE INDEX IF NOT EXISTS IX_EbookHighlights_FilePath ON EbookHighlights (FilePath);
@@ -266,6 +267,7 @@ public sealed class AppDatabase
         EnsureColumnExists(conn, "Library", "ReadingState", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(conn, "Library", "CollectionId", "INTEGER NULL");
         EnsureColumnExists(conn, "SessionTabs", "AddToLibrary", "INTEGER NOT NULL DEFAULT 1");
+        EnsureColumnExists(conn, "EbookHighlights", "EndBlockIndex", "INTEGER NOT NULL DEFAULT -1");
         MigrateLibraryCollectionsIfNeeded(conn);
         EnsurePathIndexes(conn);
     }

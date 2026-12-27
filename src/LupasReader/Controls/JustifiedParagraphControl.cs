@@ -124,6 +124,16 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
     public int SelectionStart => _selStart;
     public int SelectionEnd => _selEnd;
     public string SelectedText => HasSelection ? _fullText[_selStart.._selEnd] : "";
+    internal bool ExternalSelectionManaged { get; set; }
+    internal int TextLength
+    {
+        get
+        {
+            if (_fullText.Length == 0)
+                EnsureComposed(Bounds.Width > 0 ? Bounds.Width : _targetWidth);
+            return _fullText.Length;
+        }
+    }
 
     public Rect? GetSelectionBounds()
     {
@@ -170,6 +180,15 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
 
     public bool HasLinkAt(Point localPoint)
         => _linkSpans.Count > 0 && FindLinkAt(HitTestCharIndex(localPoint)).HasValue;
+
+    internal (string Href, bool IsFootnoteRef)? GetLinkAt(Point localPoint)
+        => _linkSpans.Count > 0 ? FindLinkAt(HitTestCharIndex(localPoint)) : null;
+
+    internal void RaiseLinkClicked(string href, bool isFootnoteRef, Point localPoint)
+        => LinkClicked?.Invoke(href, isFootnoteRef, localPoint);
+
+    internal (int Start, int End) GetWordBoundsAtPoint(Point localPoint)
+        => GetWordBoundsAt(HitTestCharIndex(localPoint));
 
     public void SetHighlights(IReadOnlyList<(int Start, int End, IBrush Brush)>? highlights)
     {
@@ -780,7 +799,7 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         return result;
     }
 
-    private int HitTestCharIndex(Point p)
+    internal int HitTestCharIndex(Point p)
     {
         double w = Bounds.Width > 0 ? Bounds.Width : _targetWidth;
         EnsureComposed(w);
@@ -888,6 +907,7 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
+        if (ExternalSelectionManaged) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
 
         SelectionStarted?.Invoke();
@@ -923,34 +943,15 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         base.OnPointerMoved(e);
         var pos = e.GetPosition(this);
 
+        if (ExternalSelectionManaged)
+        {
+            UpdateHoverCursor(pos);
+            return;
+        }
+
         if (!_isSelecting || _selAnchor < 0)
         {
-            if (_linkSpans.Count > 0)
-            {
-                int idx = HitTestCharIndex(pos);
-                var link = FindLinkAt(idx);
-                if (link.HasValue)
-                {
-                    if (!ReferenceEquals(Cursor, HandCursor))
-                        Cursor = HandCursor;
-                    string? tip = EpubHtmlParser.IsExternalUrl(link.Value.Href) ? link.Value.Href : null;
-                    if (_lastHoverUrl != tip)
-                    {
-                        ToolTip.SetTip(this, tip);
-                        _lastHoverUrl = tip;
-                    }
-                }
-                else
-                {
-                    if (!ReferenceEquals(Cursor, IbeamCursor))
-                        Cursor = IbeamCursor;
-                    if (_lastHoverUrl is not null)
-                    {
-                        ToolTip.SetTip(this, null);
-                        _lastHoverUrl = null;
-                    }
-                }
-            }
+            UpdateHoverCursor(pos);
             return;
         }
 
@@ -969,6 +970,7 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (ExternalSelectionManaged) return;
         if (_isSelecting)
         {
             var pos = e.GetPosition(this);
@@ -998,6 +1000,34 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
             if (wasMultiClick)
                 e.Handled = true;
             SelectionCompleted?.Invoke();
+        }
+    }
+
+    private void UpdateHoverCursor(Point pos)
+    {
+        if (_linkSpans.Count == 0) return;
+        int idx = HitTestCharIndex(pos);
+        var link = FindLinkAt(idx);
+        if (link.HasValue)
+        {
+            if (!ReferenceEquals(Cursor, HandCursor))
+                Cursor = HandCursor;
+            string? tip = EpubHtmlParser.IsExternalUrl(link.Value.Href) ? link.Value.Href : null;
+            if (_lastHoverUrl != tip)
+            {
+                ToolTip.SetTip(this, tip);
+                _lastHoverUrl = tip;
+            }
+        }
+        else
+        {
+            if (!ReferenceEquals(Cursor, IbeamCursor))
+                Cursor = IbeamCursor;
+            if (_lastHoverUrl is not null)
+            {
+                ToolTip.SetTip(this, null);
+                _lastHoverUrl = null;
+            }
         }
     }
 

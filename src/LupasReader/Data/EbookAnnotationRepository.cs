@@ -28,7 +28,12 @@ public sealed record EbookHighlightEntry(
     string ColorHex,
     string SelectedText,
     string Note,
-    DateTime CreatedUtc);
+    DateTime CreatedUtc,
+    int EndBlockIndex = -1)
+{
+    public int EffectiveEndBlockIndex => EndBlockIndex >= BlockIndex ? EndBlockIndex : BlockIndex;
+    public bool IsMultiBlock => EffectiveEndBlockIndex > BlockIndex;
+}
 
 public sealed class EbookAnnotationRepository
 {
@@ -112,7 +117,7 @@ public sealed class EbookAnnotationRepository
             using var conn = _db.CreateConnection();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = $"""
-                SELECT Id, FilePath, ChapterIndex, BlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc
+                SELECT Id, FilePath, ChapterIndex, BlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc, EndBlockIndex
                 FROM EbookHighlights
                 WHERE FilePath = $fp {AppDatabase.PathCollation}
                 ORDER BY ChapterIndex ASC, BlockIndex ASC, StartChar ASC, Id ASC;
@@ -121,18 +126,22 @@ public sealed class EbookAnnotationRepository
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
+                int blockIndex = r.GetInt32(3);
+                int endBlockIndex = r.IsDBNull(10) ? -1 : r.GetInt32(10);
+                if (endBlockIndex < blockIndex) endBlockIndex = blockIndex;
                 list.Add(new EbookHighlightEntry(
                     r.GetInt64(0),
                     r.GetString(1),
                     r.GetInt32(2),
-                    r.GetInt32(3),
+                    blockIndex,
                     r.GetInt32(4),
                     r.GetInt32(5),
                     r.GetString(6),
                     r.GetString(7),
                     r.GetString(8),
                     DateTime.TryParse(r.GetString(9), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)
-                        ? dt : DateTime.UtcNow));
+                        ? dt : DateTime.UtcNow,
+                    endBlockIndex));
             }
         }
         return list;
@@ -146,8 +155,10 @@ public sealed class EbookAnnotationRepository
         int endChar,
         string colorHex,
         string selectedText,
-        string note)
+        string note,
+        int endBlockIndex = -1)
     {
+        int normalizedEndBlock = endBlockIndex >= blockIndex ? endBlockIndex : blockIndex;
         var now = DateTime.UtcNow;
         lock (_db.SyncRoot)
         {
@@ -155,13 +166,14 @@ public sealed class EbookAnnotationRepository
             string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, null, filePath);
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                INSERT INTO EbookHighlights (FilePath, ChapterIndex, BlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc)
-                VALUES ($fp, $ch, $blk, $s, $e, $col, $txt, $note, $now);
+                INSERT INTO EbookHighlights (FilePath, ChapterIndex, BlockIndex, EndBlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc)
+                VALUES ($fp, $ch, $blk, $endBlk, $s, $e, $col, $txt, $note, $now);
                 SELECT last_insert_rowid();
                 """;
             cmd.Parameters.AddWithValue("$fp", canonicalPath);
             cmd.Parameters.AddWithValue("$ch", chapterIndex);
             cmd.Parameters.AddWithValue("$blk", blockIndex);
+            cmd.Parameters.AddWithValue("$endBlk", normalizedEndBlock);
             cmd.Parameters.AddWithValue("$s", startChar);
             cmd.Parameters.AddWithValue("$e", endChar);
             cmd.Parameters.AddWithValue("$col", colorHex);
@@ -169,7 +181,7 @@ public sealed class EbookAnnotationRepository
             cmd.Parameters.AddWithValue("$note", note);
             cmd.Parameters.AddWithValue("$now", now.ToString("O", CultureInfo.InvariantCulture));
             long id = (long)(cmd.ExecuteScalar() ?? 0L);
-            return new EbookHighlightEntry(id, canonicalPath, chapterIndex, blockIndex, startChar, endChar, colorHex, selectedText, note, now);
+            return new EbookHighlightEntry(id, canonicalPath, chapterIndex, blockIndex, startChar, endChar, colorHex, selectedText, note, now, normalizedEndBlock);
         }
     }
 

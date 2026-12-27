@@ -58,8 +58,27 @@ public partial class EpubReaderView : UserControl
     private bool _translationInventoryRefreshing;
     private static readonly TimeSpan TranslationInventoryCacheTtl = TimeSpan.FromSeconds(10);
 
-    private (int ChapterBlockIndex, int StartChar, int EndChar, string SelectedText)? _pendingSelection;
+    private (int StartBlockIndex, int StartChar, int EndBlockIndex, int EndChar, string SelectedText)? _pendingSelection;
     private EbookHighlightEntry? _editingHighlightNote;
+
+    // Cross-block free-text selection coordinator state.
+    private readonly record struct SelectableBlockRef(Control Control, int BlockIndex, bool IsJustified);
+    private readonly DispatcherTimer _autoScrollTimer;
+    private bool _crossSelActive;
+    private bool _crossSelMoved;
+    private bool _crossSelMultiClick;
+    private int _crossSelAnchorBlock = -1;
+    private int _crossSelAnchorChar;
+    private int _crossSelAnchorWordStart;
+    private int _crossSelAnchorWordEnd;
+    private int _crossSelClickCount = 1;
+    private int _crossSelLastStartBlock = -1;
+    private int _crossSelLastStartChar;
+    private int _crossSelLastEndBlock = -1;
+    private int _crossSelLastEndChar;
+    private Point _crossSelPressHostPos;
+    private Point _crossSelLastHostPos;
+    private Control? _crossSelStartControl;
     private int _lastRenderedChapter = -1;
     private int _lastRenderedPage = -1;
     private bool _preserveSelectionOnNextRender;
@@ -156,11 +175,17 @@ public partial class EpubReaderView : UserControl
             ApplyPendingViewportResize();
         };
 
+        _autoScrollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+        _autoScrollTimer.Tick += OnAutoScrollTick;
+
         DetachedFromVisualTree += (_, _) =>
         {
             _topHideTimer.Stop();
             _bottomHideTimer.Stop();
             _resizeDebounceTimer.Stop();
+            _autoScrollTimer.Stop();
+            _crossSelActive = false;
+            _crossSelStartControl = null;
             ScrollBlocksPanel.Children.Clear();
             PaginatedBlocksPanel.Children.Clear();
             _scrollChunks = null;
@@ -188,18 +213,11 @@ public partial class EpubReaderView : UserControl
 
         AddHandler(PointerMovedEvent, OnRootPointerMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
         AddHandler(PointerExitedEvent, OnRootPointerExited, RoutingStrategies.Tunnel, handledEventsToo: true);
-        ReadingHost.AddHandler(PointerPressedEvent, (_, args) =>
-        {
-            if (SelectionToolbar.IsPointerOver)
-                return;
-            if (args.Source is Visual v &&
-                (v is SelectableTextBlock || v.FindAncestorOfType<SelectableTextBlock>() is not null ||
-                 v is JustifiedParagraphControl || v.FindAncestorOfType<JustifiedParagraphControl>() is not null))
-            {
-                return;
-            }
-            ReadingHost.Focus();
-        }, RoutingStrategies.Tunnel);
+        ReadingHost.AddHandler(PointerPressedEvent, OnReadingHostPointerPressedTunnel, RoutingStrategies.Tunnel);
+        ReadingHost.AddHandler(PointerMovedEvent, OnReadingHostPointerMovedTunnel, RoutingStrategies.Tunnel);
+        ReadingHost.AddHandler(PointerReleasedEvent, OnReadingHostPointerReleasedTunnel, RoutingStrategies.Tunnel);
+        ReadingHost.AddHandler(PointerCaptureLostEvent, OnReadingHostPointerCaptureLost, RoutingStrategies.Bubble);
+        ReadingHost.ContextRequested += OnReadingHostContextRequested;
     }
 
     private void AttachVm(EpubReaderViewModel? vm)
@@ -580,11 +598,25 @@ public partial class EpubReaderView : UserControl
         {
             _scrollChunks = null;
             _blockRenderer.PopulateBlocksPanel(targetPanel, _vm.VisibleBlocks, _vm, forMeasurement: false, out _activeTtsControl);
+            WireTextBlockControls(targetPanel, targetPanel);
         }
         else
         {
             var forced = new List<int>();
-            if (savedSelection is { } sel0) forced.Add(ChunkIndexForBlock(sel0.ChapterBlockIndex));
+            if (savedSelection is { } sel0)
+            {
+                int sChunk = ChunkIndexForBlock(sel0.StartBlockIndex);
+                int eChunk = ChunkIndexForBlock(sel0.EndBlockIndex);
+                if (sChunk >= 0 && eChunk >= sChunk)
+                {
+                    for (int ci = sChunk; ci <= eChunk; ci++)
+                        forced.Add(ci);
+                }
+                else if (sChunk >= 0)
+                {
+                    forced.Add(sChunk);
+                }
+            }
             if (_pendingScrollTarget is { } tgt) forced.Add(ChunkIndexForBlock(tgt.BlockIndex));
             BuildScrollChunks(forced);
             RenderScrollWindow();
@@ -598,9 +630,25 @@ public partial class EpubReaderView : UserControl
             ApplyTtsProgressToActiveControl();
         }
 
-        foreach (var jpc in targetPanel.GetVisualDescendants().OfType<JustifiedParagraphControl>())
+        if (shouldRestoreSelection && savedSelection is { } sel)
+        {
+            ApplyCrossBlockSelectionRange(targetPanel, sel.StartBlockIndex, sel.StartChar, sel.EndBlockIndex, sel.EndChar, out var firstCtrl, out string combinedText);
+            if (firstCtrl is not null && !string.IsNullOrEmpty(combinedText))
+            {
+                _pendingSelection = (sel.StartBlockIndex, sel.StartChar, sel.EndBlockIndex, sel.EndChar, combinedText);
+                ShowSelectionToolbarNear(firstCtrl);
+                if (!_vm.IsSearchOpen && ReadingHost.IsEffectivelyVisible)
+                    Dispatcher.UIThread.Post(() => ReadingHost.Focus(), DispatcherPriority.Input);
+            }
+        }
+    }
+
+    private void WireTextBlockControls(Panel container, Panel targetPanel)
+    {
+        foreach (var jpc in container.GetVisualDescendants().OfType<JustifiedParagraphControl>())
         {
             var current = jpc;
+            current.ExternalSelectionManaged = current.Tag is int tagIdx && tagIdx >= 0;
             current.SelectionStarted += () => ClearOtherSelections(targetPanel, current);
             current.ContextRequested += OnTextControlContextRequested;
             current.LinkClicked += (href, isFootnoteRef, localPt) => HandleLinkClicked(current, href, isFootnoteRef, localPt);
@@ -608,7 +656,7 @@ public partial class EpubReaderView : UserControl
             {
                 if (current.HasSelection && current.Tag is int chBlkIdx)
                 {
-                    _pendingSelection = (chBlkIdx, current.SelectionStart, current.SelectionEnd, current.SelectedText);
+                    _pendingSelection = (chBlkIdx, current.SelectionStart, chBlkIdx, current.SelectionEnd, current.SelectedText);
                     ShowSelectionToolbarNear(current);
                 }
                 else
@@ -619,84 +667,50 @@ public partial class EpubReaderView : UserControl
             };
         }
 
-        foreach (var stb in targetPanel.GetVisualDescendants().OfType<SelectableTextBlock>())
+        foreach (var stb in container.GetVisualDescendants().OfType<SelectableTextBlock>())
         {
             var current = stb;
+            bool isManaged = current.Tag is int tagIdx && tagIdx >= 0;
+            if (current is EpubBlockRenderer.ReaderSelectableTextBlock rstb)
+                rstb.ExternalSelectionManaged = isManaged;
             current.ContextFlyout = null;
             current.ContextRequested += OnTextControlContextRequested;
-            current.AddHandler(PointerPressedEvent, (_, e) =>
+            if (!isManaged)
             {
-                if (e.GetCurrentPoint(current).Properties.IsLeftButtonPressed)
-                    ClearOtherSelections(targetPanel, current);
-            }, RoutingStrategies.Tunnel, handledEventsToo: true);
-            current.PointerReleased += (_, _) =>
-            {
-                if (!string.IsNullOrWhiteSpace(current.SelectedText))
+                current.AddHandler(PointerPressedEvent, (_, e) =>
                 {
-                    int chBlkIdx = current.Tag is int idx ? idx : -1;
-                    if (chBlkIdx < 0 && _vm is not null)
+                    if (e.GetCurrentPoint(current).Properties.IsLeftButtonPressed)
+                        ClearOtherSelections(targetPanel, current);
+                }, RoutingStrategies.Tunnel, handledEventsToo: true);
+                current.PointerReleased += (_, e) =>
+                {
+                    if (e.InitialPressMouseButton != MouseButton.Left)
+                        return;
+                    if (!string.IsNullOrWhiteSpace(current.SelectedText))
                     {
-                        foreach (var vb in _vm.VisibleBlocks)
+                        int chBlkIdx = -1;
+                        if (_vm is not null)
                         {
-                            if (EpubReaderViewModel.ExtractPlainText(vb).Contains(current.SelectedText.Trim(), StringComparison.Ordinal))
+                            foreach (var vb in _vm.VisibleBlocks)
                             {
-                                chBlkIdx = _vm.GetChapterBlockIndex(vb);
-                                break;
+                                if (EpubReaderViewModel.ExtractPlainText(vb).Contains(current.SelectedText.Trim(), StringComparison.Ordinal))
+                                {
+                                    chBlkIdx = _vm.GetChapterBlockIndex(vb);
+                                    break;
+                                }
                             }
                         }
+                        int s = Math.Min(current.SelectionStart, current.SelectionEnd);
+                        int end = Math.Max(current.SelectionStart, current.SelectionEnd);
+                        _pendingSelection = (chBlkIdx, s, chBlkIdx, end, current.SelectedText);
+                        ShowSelectionToolbarNear(current);
                     }
-                    int s = Math.Min(current.SelectionStart, current.SelectionEnd);
-                    int end = Math.Max(current.SelectionStart, current.SelectionEnd);
-                    _pendingSelection = (chBlkIdx, s, end, current.SelectedText);
-                    ShowSelectionToolbarNear(current);
-                }
-                else if (SelectionToolbar.IsVisible)
-                {
-                    SelectionToolbar.IsVisible = false;
-                    _pendingSelection = null;
-                }
-            };
-        }
-
-        if (shouldRestoreSelection && savedSelection is { } sel)
-        {
-            bool restored = false;
-            foreach (var jpc in targetPanel.GetVisualDescendants().OfType<JustifiedParagraphControl>())
-            {
-                if (jpc.Tag is int idx && idx == sel.ChapterBlockIndex)
-                {
-                    jpc.SetSelection(sel.StartChar, sel.EndChar);
-                    if (jpc.HasSelection)
+                    else if (SelectionToolbar.IsVisible)
                     {
-                        _pendingSelection = (idx, jpc.SelectionStart, jpc.SelectionEnd, jpc.SelectedText);
-                        ShowSelectionToolbarNear(jpc);
-                        restored = true;
+                        SelectionToolbar.IsVisible = false;
+                        _pendingSelection = null;
                     }
-                    break;
-                }
-            }
-
-            if (!restored)
-            {
-                foreach (var stb in targetPanel.GetVisualDescendants().OfType<SelectableTextBlock>())
-                {
-                    if (stb.Tag is int idx && idx == sel.ChapterBlockIndex)
-                    {
-                        int len = GetSelectableTextLength(stb);
-                        int s = Math.Clamp(sel.StartChar, 0, len);
-                        int e = Math.Clamp(sel.EndChar, 0, len);
-                        if (e > s)
-                        {
-                            stb.SelectionStart = s;
-                            stb.SelectionEnd = e;
-                            _pendingSelection = (idx, s, e, sel.SelectedText);
-                            ShowSelectionToolbarNear(stb);
-                            if (!_vm.IsSearchOpen)
-                                Dispatcher.UIThread.Post(() => stb.Focus(), DispatcherPriority.Input);
-                        }
-                        break;
-                    }
-                }
+                };
             }
         }
     }
@@ -815,6 +829,7 @@ public partial class EpubReaderView : UserControl
             ScrollBlocksPanel.Children.Add(sp);
         c.Rendered = sp;
         c.Placeholder = null;
+        WireTextBlockControls(sp, ScrollBlocksPanel);
     }
 
     private bool EnsureChunkForBlock(int blockIndex)
@@ -855,9 +870,529 @@ public partial class EpubReaderView : UserControl
 
     private void OnTextControlContextRequested(object? sender, ContextRequestedEventArgs e)
     {
-        if (sender is not Control ctrl) return;
-        EnsureSharedTextContextMenu().Open(ctrl);
+        OpenSharedTextContextMenu();
         e.Handled = true;
+    }
+
+    private void OnReadingHostContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (!HasAnyTextSelection() && _pendingSelection is null)
+            return;
+        OpenSharedTextContextMenu();
+        e.Handled = true;
+    }
+
+    private void OpenSharedTextContextMenu()
+    {
+        // Hide the floating SelectionToolbar without clearing _pendingSelection or visual selection,
+        // so the context menu appears cleanly without overlapping or losing the selected text.
+        SelectionToolbar.IsVisible = false;
+        var menu = EnsureSharedTextContextMenu();
+        if (menu.IsOpen)
+            menu.Close();
+        menu.Open(ReadingHost);
+    }
+
+    // ═══ Coordinador de selección libre multipárrafo ═══
+
+    private Panel GetActiveBlocksPanel()
+        => _vm?.IsPaginatedMode == true ? PaginatedBlocksPanel : ScrollBlocksPanel;
+
+    private static List<SelectableBlockRef> CollectSelectableBlocks(Panel targetPanel)
+    {
+        var result = new List<SelectableBlockRef>();
+        foreach (var ctrl in targetPanel.GetVisualDescendants().OfType<Control>())
+        {
+            if (ctrl is JustifiedParagraphControl jpc && jpc.Tag is int jIdx && jIdx >= 0)
+                result.Add(new SelectableBlockRef(jpc, jIdx, IsJustified: true));
+            else if (ctrl is SelectableTextBlock stb && stb.Tag is int sIdx && sIdx >= 0)
+                result.Add(new SelectableBlockRef(stb, sIdx, IsJustified: false));
+        }
+        return result;
+    }
+
+    private static Control? FindManagedTextControl(Visual? source, out int blockIndex, out bool isJustified)
+    {
+        blockIndex = -1;
+        isJustified = false;
+        if (source is null) return null;
+
+        var jpc = source as JustifiedParagraphControl ?? source.FindAncestorOfType<JustifiedParagraphControl>();
+        if (jpc is not null && jpc.Tag is int jIdx && jIdx >= 0)
+        {
+            blockIndex = jIdx;
+            isJustified = true;
+            return jpc;
+        }
+
+        var stb = source as SelectableTextBlock ?? source.FindAncestorOfType<SelectableTextBlock>();
+        if (stb is not null && stb.Tag is int sIdx && sIdx >= 0)
+        {
+            blockIndex = sIdx;
+            isJustified = false;
+            return stb;
+        }
+
+        return null;
+    }
+
+    private static int GetControlTextLength(Control ctrl) => ctrl switch
+    {
+        JustifiedParagraphControl jpc => jpc.TextLength,
+        SelectableTextBlock stb => GetSelectableTextLength(stb),
+        _ => 0
+    };
+
+    private static int HitTestInControl(Control ctrl, Point localPt)
+    {
+        if (ctrl is JustifiedParagraphControl jpc)
+            return jpc.HitTestCharIndex(localPt);
+
+        if (ctrl is SelectableTextBlock stb)
+        {
+            int len = GetSelectableTextLength(stb);
+            if (len <= 0) return 0;
+            var hit = stb.TextLayout.HitTestPoint(new Point(Math.Max(0, localPt.X), Math.Max(0, localPt.Y)));
+            return Math.Clamp(hit.TextPosition, 0, len);
+        }
+
+        return 0;
+    }
+
+    private static void SetSelectionInControl(Control ctrl, int start, int end)
+    {
+        int len = GetControlTextLength(ctrl);
+        int s = Math.Clamp(Math.Min(start, end), 0, len);
+        int e = Math.Clamp(Math.Max(start, end), 0, len);
+
+        if (ctrl is JustifiedParagraphControl jpc)
+        {
+            jpc.SetSelection(s, e);
+        }
+        else if (ctrl is SelectableTextBlock stb)
+        {
+            if (s == e)
+            {
+                stb.ClearSelection();
+            }
+            else
+            {
+                stb.SelectionStart = s;
+                stb.SelectionEnd = e;
+            }
+        }
+    }
+
+    private static void ClearSelectionInControl(Control ctrl)
+    {
+        if (ctrl is JustifiedParagraphControl jpc)
+            jpc.ClearSelection();
+        else if (ctrl is SelectableTextBlock stb)
+            stb.ClearSelection();
+    }
+
+    private void OnReadingHostPointerPressedTunnel(object? sender, PointerPressedEventArgs e)
+    {
+        if (_vm is null || SelectionToolbar.IsPointerOver)
+            return;
+
+        var props = e.GetCurrentPoint(ReadingHost).Properties;
+        if (!props.IsLeftButtonPressed)
+            return;
+
+        var ctrl = FindManagedTextControl(e.Source as Visual, out int blockIdx, out bool isJustified);
+        if (ctrl is null)
+        {
+            if (e.Source is Visual v &&
+                (v is SelectableTextBlock || v.FindAncestorOfType<SelectableTextBlock>() is not null ||
+                 v is JustifiedParagraphControl || v.FindAncestorOfType<JustifiedParagraphControl>() is not null))
+            {
+                _hadSelectionOnPress = HasAnyTextSelection();
+                return;
+            }
+            ReadingHost.Focus();
+            return;
+        }
+
+        var hostPos = e.GetPosition(ReadingHost);
+        var localPos = e.GetPosition(ctrl);
+
+        _paginatedPressPos = null;
+        _hadSelectionOnPress = HasAnyTextSelection();
+        ClearAllTextSelections();
+        ReadingHost.Focus();
+
+        _crossSelActive = true;
+        _crossSelMoved = false;
+        _crossSelClickCount = e.ClickCount;
+        _crossSelMultiClick = e.ClickCount >= 2;
+        _crossSelAnchorBlock = blockIdx;
+        _crossSelAnchorChar = HitTestInControl(ctrl, localPos);
+        _crossSelPressHostPos = hostPos;
+        _crossSelLastHostPos = hostPos;
+        _crossSelStartControl = ctrl;
+
+        _crossSelLastStartBlock = blockIdx;
+        _crossSelLastEndBlock = blockIdx;
+        _crossSelLastStartChar = _crossSelAnchorChar;
+        _crossSelLastEndChar = _crossSelAnchorChar;
+
+        if (e.ClickCount >= 3)
+        {
+            int len = GetControlTextLength(ctrl);
+            _crossSelAnchorWordStart = 0;
+            _crossSelAnchorWordEnd = len;
+            _crossSelLastStartChar = 0;
+            _crossSelLastEndChar = len;
+            SetSelectionInControl(ctrl, 0, len);
+            e.Handled = true;
+        }
+        else if (e.ClickCount == 2)
+        {
+            var (ws, we) = GetWordBoundsInControl(ctrl, localPos, isJustified);
+            _crossSelAnchorWordStart = ws;
+            _crossSelAnchorWordEnd = we;
+            _crossSelLastStartChar = ws;
+            _crossSelLastEndChar = we;
+            SetSelectionInControl(ctrl, ws, we);
+            e.Handled = true;
+        }
+        else
+        {
+            SetSelectionInControl(ctrl, _crossSelAnchorChar, _crossSelAnchorChar);
+            // Prevent SelectableTextBlock's internal handler from fighting the coordinator.
+            e.Handled = true;
+        }
+
+        e.Pointer.Capture(ReadingHost);
+    }
+
+    private static (int Start, int End) GetWordBoundsInControl(Control ctrl, Point localPos, bool isJustified)
+    {
+        if (isJustified && ctrl is JustifiedParagraphControl jpc)
+            return jpc.GetWordBoundsAtPoint(localPos);
+
+        if (ctrl is SelectableTextBlock stb)
+        {
+            string text = stb.Inlines is { Count: > 0 }
+                ? string.Concat(stb.Inlines.OfType<Run>().Select(r => r.Text))
+                : (stb.Text ?? "");
+            if (text.Length == 0) return (0, 0);
+            int idx = Math.Clamp(HitTestInControl(stb, localPos), 0, text.Length - 1);
+            static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+            if (IsWordChar(text[idx]))
+            {
+                int s = idx;
+                while (s > 0 && IsWordChar(text[s - 1])) s--;
+                int e = idx + 1;
+                while (e < text.Length && IsWordChar(text[e])) e++;
+                return (s, e);
+            }
+            if (char.IsWhiteSpace(text[idx]))
+            {
+                int s = idx;
+                while (s > 0 && char.IsWhiteSpace(text[s - 1])) s--;
+                int e = idx + 1;
+                while (e < text.Length && char.IsWhiteSpace(text[e])) e++;
+                return (s, e);
+            }
+            return (idx, idx + 1);
+        }
+
+        return (0, 0);
+    }
+
+    private void OnReadingHostPointerMovedTunnel(object? sender, PointerEventArgs e)
+    {
+        if (!_crossSelActive || _vm is null)
+            return;
+
+        if (!e.GetCurrentPoint(ReadingHost).Properties.IsLeftButtonPressed)
+        {
+            FinishCrossBlockSelection(e.GetPosition(ReadingHost), e.Pointer);
+            return;
+        }
+
+        var hostPos = e.GetPosition(ReadingHost);
+        _crossSelLastHostPos = hostPos;
+        double dx = hostPos.X - _crossSelPressHostPos.X;
+        double dy = hostPos.Y - _crossSelPressHostPos.Y;
+        if (!_crossSelMoved && dx * dx + dy * dy > 16.0)
+            _crossSelMoved = true;
+
+        if (_crossSelMoved || _crossSelMultiClick)
+        {
+            UpdateCrossBlockSelection(hostPos);
+            UpdateAutoScrollState(hostPos);
+            e.Handled = true;
+        }
+    }
+
+    private void OnReadingHostPointerReleasedTunnel(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_crossSelActive)
+            return;
+
+        FinishCrossBlockSelection(e.GetPosition(ReadingHost), e.Pointer);
+        if (_crossSelMoved || _crossSelMultiClick)
+            e.Handled = true;
+    }
+
+    private void OnReadingHostPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (!_crossSelActive)
+            return;
+
+        _autoScrollTimer.Stop();
+        _crossSelActive = false;
+        FinalizePendingSelectionFromCoordinator();
+    }
+
+    private void FinishCrossBlockSelection(Point hostPos, IPointer pointer)
+    {
+        _autoScrollTimer.Stop();
+        _crossSelLastHostPos = hostPos;
+        if (ReferenceEquals(pointer.Captured, ReadingHost))
+            pointer.Capture(null);
+
+        bool wasMoved = _crossSelMoved;
+        bool wasMultiClick = _crossSelMultiClick;
+        var startCtrl = _crossSelStartControl;
+        _crossSelActive = false;
+        _crossSelStartControl = null;
+
+        if (wasMoved)
+            UpdateCrossBlockSelection(hostPos);
+
+        string selectedText = GetSelectedText();
+        if (!wasMultiClick && !wasMoved && string.IsNullOrEmpty(selectedText) && startCtrl is JustifiedParagraphControl jpc)
+        {
+            var localPt = ReadingHost.TranslatePoint(hostPos, jpc) ?? jpc.TranslatePoint(new Point(0, 0), jpc) ?? default;
+            if (jpc.GetLinkAt(localPt) is { } link)
+            {
+                jpc.RaiseLinkClicked(link.Href, link.IsFootnoteRef, localPt);
+                return;
+            }
+        }
+
+        FinalizePendingSelectionFromCoordinator();
+    }
+
+    private void FinalizePendingSelectionFromCoordinator()
+    {
+        string text = GetSelectedText();
+        if (!string.IsNullOrEmpty(text) && _crossSelLastStartBlock >= 0 && _crossSelLastEndBlock >= 0)
+        {
+            _pendingSelection = (
+                _crossSelLastStartBlock,
+                _crossSelLastStartChar,
+                _crossSelLastEndBlock,
+                _crossSelLastEndChar,
+                text);
+            var targetPanel = GetActiveBlocksPanel();
+            Control? firstSelected = null;
+            foreach (var br in CollectSelectableBlocks(targetPanel))
+            {
+                if ((br.Control is JustifiedParagraphControl jpc && jpc.HasSelection) ||
+                    (br.Control is SelectableTextBlock stb && !string.IsNullOrEmpty(stb.SelectedText)))
+                {
+                    firstSelected = br.Control;
+                    break;
+                }
+            }
+            if (firstSelected is not null)
+                ShowSelectionToolbarNear(firstSelected);
+        }
+        else
+        {
+            SelectionToolbar.IsVisible = false;
+            _pendingSelection = null;
+        }
+    }
+
+    private void UpdateAutoScrollState(Point hostPos)
+    {
+        if (_vm?.IsScrollMode != true || !_crossSelActive)
+        {
+            _autoScrollTimer.Stop();
+            return;
+        }
+
+        const double edgeZone = 28.0;
+        double hostH = ReadingHost.Bounds.Height;
+        bool nearEdge = hostH > 0 && (hostPos.Y < edgeZone || hostPos.Y > hostH - edgeZone);
+        if (nearEdge)
+        {
+            if (!_autoScrollTimer.IsEnabled)
+                _autoScrollTimer.Start();
+        }
+        else
+        {
+            _autoScrollTimer.Stop();
+        }
+    }
+
+    private void OnAutoScrollTick(object? sender, EventArgs e)
+    {
+        if (!_crossSelActive || _vm?.IsScrollMode != true)
+        {
+            _autoScrollTimer.Stop();
+            return;
+        }
+
+        const double edgeZone = 28.0;
+        double hostH = ReadingHost.Bounds.Height;
+        double delta = 0;
+        if (_crossSelLastHostPos.Y < edgeZone)
+            delta = -Math.Max(6.0, (edgeZone - _crossSelLastHostPos.Y) * 0.75);
+        else if (_crossSelLastHostPos.Y > hostH - edgeZone)
+            delta = Math.Max(6.0, (_crossSelLastHostPos.Y - (hostH - edgeZone)) * 0.75);
+
+        if (Math.Abs(delta) < 0.1)
+        {
+            _autoScrollTimer.Stop();
+            return;
+        }
+
+        double maxY = Math.Max(0, ChapterScroll.Extent.Height - ChapterScroll.Viewport.Height);
+        double nextY = Math.Clamp(ChapterScroll.Offset.Y + delta, 0, maxY);
+        if (Math.Abs(nextY - ChapterScroll.Offset.Y) > 0.1)
+        {
+            ChapterScroll.Offset = new Vector(ChapterScroll.Offset.X, nextY);
+            UpdateCrossBlockSelection(_crossSelLastHostPos);
+        }
+    }
+
+    private void UpdateCrossBlockSelection(Point hostPos)
+    {
+        var targetPanel = GetActiveBlocksPanel();
+        var blocks = CollectSelectableBlocks(targetPanel);
+        if (blocks.Count == 0) return;
+
+        // Locate the focus block and char offset by Y coordinate (clamping outside bounds).
+        SelectableBlockRef focusRef = blocks[0];
+        int focusChar = 0;
+        bool found = false;
+
+        double firstTop = double.MaxValue;
+        double lastBottom = double.MinValue;
+        SelectableBlockRef firstRef = blocks[0];
+        SelectableBlockRef lastRef = blocks[^1];
+
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            var br = blocks[i];
+            var tl = br.Control.TranslatePoint(new Point(0, 0), ReadingHost);
+            if (!tl.HasValue) continue;
+            double top = tl.Value.Y;
+            double bottom = top + br.Control.Bounds.Height;
+
+            if (top < firstTop) { firstTop = top; firstRef = br; }
+            if (bottom > lastBottom) { lastBottom = bottom; lastRef = br; }
+
+            if (hostPos.Y >= top && hostPos.Y <= bottom)
+            {
+                focusRef = br;
+                var local = ReadingHost.TranslatePoint(hostPos, br.Control) ?? new Point(hostPos.X - tl.Value.X, hostPos.Y - top);
+                focusChar = HitTestInControl(br.Control, local);
+                found = true;
+                break;
+            }
+            if (hostPos.Y < top)
+            {
+                focusRef = br;
+                focusChar = 0;
+                found = true;
+                break;
+            }
+        }
+
+        if (!found)
+        {
+            if (hostPos.Y < firstTop)
+            {
+                focusRef = firstRef;
+                focusChar = 0;
+            }
+            else
+            {
+                focusRef = lastRef;
+                focusChar = GetControlTextLength(lastRef.Control);
+            }
+        }
+
+        int startBlock = _crossSelAnchorBlock;
+        int startChar = _crossSelAnchorChar;
+        int endBlock = focusRef.BlockIndex;
+        int endChar = focusChar;
+
+        if (_crossSelMultiClick && startBlock == endBlock)
+        {
+            if (_crossSelClickCount >= 3)
+            {
+                startChar = 0;
+                endChar = GetControlTextLength(focusRef.Control);
+            }
+            else
+            {
+                var (ws, we) = GetWordBoundsInControl(focusRef.Control, ReadingHost.TranslatePoint(hostPos, focusRef.Control) ?? default, focusRef.IsJustified);
+                startChar = Math.Min(_crossSelAnchorWordStart, ws);
+                endChar = Math.Max(_crossSelAnchorWordEnd, we);
+            }
+        }
+        else if (endBlock < startBlock || (endBlock == startBlock && endChar < startChar))
+        {
+            (startBlock, endBlock) = (endBlock, startBlock);
+            (startChar, endChar) = (endChar, startChar);
+        }
+
+        _crossSelLastStartBlock = startBlock;
+        _crossSelLastStartChar = startChar;
+        _crossSelLastEndBlock = endBlock;
+        _crossSelLastEndChar = endChar;
+
+        ApplyCrossBlockSelectionRange(targetPanel, startBlock, startChar, endBlock, endChar, out _, out _);
+    }
+
+    internal void ApplyCrossBlockSelectionRange(
+        Panel targetPanel,
+        int startBlock,
+        int startChar,
+        int endBlock,
+        int endChar,
+        out Control? firstSelectedControl,
+        out string combinedText)
+    {
+        firstSelectedControl = null;
+        var selectedParts = new List<string>();
+        var blocks = CollectSelectableBlocks(targetPanel);
+
+        foreach (var br in blocks)
+        {
+            if (br.BlockIndex < startBlock || br.BlockIndex > endBlock)
+            {
+                ClearSelectionInControl(br.Control);
+                continue;
+            }
+
+            int len = GetControlTextLength(br.Control);
+            int s = br.BlockIndex == startBlock ? Math.Clamp(startChar, 0, len) : 0;
+            int e = br.BlockIndex == endBlock ? Math.Clamp(endChar, 0, len) : len;
+
+            SetSelectionInControl(br.Control, s, e);
+            if (e > s)
+            {
+                firstSelectedControl ??= br.Control;
+                if (br.Control is JustifiedParagraphControl jpc && jpc.HasSelection)
+                    selectedParts.Add(jpc.SelectedText);
+                else if (br.Control is SelectableTextBlock stb && !string.IsNullOrEmpty(stb.SelectedText))
+                    selectedParts.Add(stb.SelectedText);
+            }
+        }
+
+        combinedText = selectedParts.Count == 0
+            ? string.Empty
+            : string.Join(Environment.NewLine + Environment.NewLine, selectedParts);
     }
 
     public void FocusReadingSurface()
@@ -869,15 +1404,6 @@ public partial class EpubReaderView : UserControl
     private void RestoreSelectionFocusOrReadingHost()
     {
         if (_vm is null) return;
-        var targetPanel = _vm.IsPaginatedMode ? PaginatedBlocksPanel : ScrollBlocksPanel;
-        foreach (var stb in targetPanel.GetVisualDescendants().OfType<SelectableTextBlock>())
-        {
-            if (!string.IsNullOrEmpty(stb.SelectedText))
-            {
-                stb.Focus();
-                return;
-            }
-        }
         if (ReadingHost.IsEffectivelyVisible)
             ReadingHost.Focus();
         else if (IsEffectivelyVisible)
@@ -906,6 +1432,8 @@ public partial class EpubReaderView : UserControl
     public async Task<bool> TryCopySelectedTextAsync()
     {
         string text = GetSelectedText();
+        if (string.IsNullOrEmpty(text))
+            text = _pendingSelection?.SelectedText ?? string.Empty;
         if (string.IsNullOrEmpty(text)) return false;
 
         var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
@@ -938,6 +1466,8 @@ public partial class EpubReaderView : UserControl
         _ctxDictItem.Click += (_, _) =>
         {
             var sel = GetSelectedText();
+            if (string.IsNullOrWhiteSpace(sel))
+                sel = _pendingSelection?.SelectedText ?? string.Empty;
             HideSelectionToolbar();
             if (!string.IsNullOrWhiteSpace(sel))
                 _vm?.LookupWord(sel);
@@ -960,6 +1490,7 @@ public partial class EpubReaderView : UserControl
 
         _sharedTextContextMenu = new ContextMenu
         {
+            Placement = PlacementMode.Pointer,
             Items = { _ctxCopyItem, _ctxDictItem, new Separator(), _ctxTranslateItem }
         };
         _sharedTextContextMenu.Opening += OnTextContextMenuOpening;
@@ -978,7 +1509,8 @@ public partial class EpubReaderView : UserControl
         if (_ctxDeepLItem is not null) _ctxDeepLItem.Header = _vm?.Loc["epub.translateDeepL"] ?? "DeepL";
         if (_ctxBingItem is not null) _ctxBingItem.Header = _vm?.Loc["epub.translateBing"] ?? "Bing Translator";
 
-        bool hasSelection = !string.IsNullOrWhiteSpace(GetSelectedText());
+        bool hasSelection = !string.IsNullOrWhiteSpace(GetSelectedText()) ||
+                            !string.IsNullOrWhiteSpace(_pendingSelection?.SelectedText);
         _ctxCopyItem.IsEnabled = hasSelection;
         _ctxDictItem.IsEnabled = hasSelection;
         _ctxTranslateItem.IsEnabled = hasSelection;
@@ -1070,6 +1602,8 @@ public partial class EpubReaderView : UserControl
     private void OpenLocalTranslationWindow(TranslationModelInventory inventory, string targetId)
     {
         string text = GetSelectedText();
+        if (string.IsNullOrWhiteSpace(text))
+            text = _pendingSelection?.SelectedText ?? string.Empty;
         HideSelectionToolbar();
         if (string.IsNullOrWhiteSpace(text) || _vm is null) return;
 
@@ -1117,6 +1651,8 @@ public partial class EpubReaderView : UserControl
     private void OpenTranslationInBrowser(string provider)
     {
         string text = GetSelectedText();
+        if (string.IsNullOrWhiteSpace(text))
+            text = _pendingSelection?.SelectedText ?? string.Empty;
         HideSelectionToolbar();
         if (string.IsNullOrWhiteSpace(text)) return;
 
@@ -1318,6 +1854,7 @@ public partial class EpubReaderView : UserControl
         foreach (var stb in RootGrid.GetVisualDescendants().OfType<SelectableTextBlock>())
             stb.ClearSelection();
         SelectionToolbar.IsVisible = false;
+        _activeSelectionControl = null;
         _pendingSelection = null;
     }
 
@@ -1539,10 +2076,10 @@ public partial class EpubReaderView : UserControl
     {
         if (_vm is null || _pendingSelection is not { } sel) return;
         string hex = (sender as Button)?.Tag as string ?? "#FFE066";
-        _vm.AddHighlight(sel.ChapterBlockIndex, sel.StartChar, sel.EndChar, hex, sel.SelectedText);
+        var toAdd = sel;
+        ClearAllTextSelections();
+        _vm.AddHighlight(toAdd.StartBlockIndex, toAdd.StartChar, toAdd.EndChar, hex, toAdd.SelectedText, endBlockIndex: toAdd.EndBlockIndex);
         ReadingHost.Focus();
-        SelectionToolbar.IsVisible = false;
-        _pendingSelection = null;
     }
 
     public bool IsNoteModalOpen => NoteModalOverlay.IsVisible;
@@ -1559,6 +2096,7 @@ public partial class EpubReaderView : UserControl
         if (_pendingSelection is null) return;
         _editingHighlightNote = null;
         NoteInputBox.Text = "";
+        _activeSelectionControl = null;
         SelectionToolbar.IsVisible = false;
         NoteModalOverlay.IsVisible = true;
         Dispatcher.UIThread.Post(() => NoteInputBox.Focus(), DispatcherPriority.Input);
@@ -1566,17 +2104,28 @@ public partial class EpubReaderView : UserControl
 
     private async void SelectionCopy_Click(object? sender, RoutedEventArgs e)
     {
-        try
+        string textToCopy = GetSelectedText();
+        if (string.IsNullOrEmpty(textToCopy))
+            textToCopy = _pendingSelection?.SelectedText ?? string.Empty;
+
+        HideSelectionToolbar();
+
+        if (!string.IsNullOrEmpty(textToCopy))
         {
-            await TryCopySelectedTextAsync();
+            try
+            {
+                var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+                if (clipboard is not null)
+                    await clipboard.SetTextAsync(textToCopy);
+            }
+            catch (Exception ex)
+            {
+                _vm?.Log?.Warn("EPUB", $"Error copiando selección: {ex.Message}");
+            }
         }
-        catch (Exception ex)
-        {
-            _vm?.Log?.Warn("EPUB", $"Error copiando selección: {ex.Message}");
-        }
-        RestoreSelectionFocusOrReadingHost();
-        SelectionToolbar.IsVisible = false;
-        _pendingSelection = null;
+
+        if (ReadingHost.IsEffectivelyVisible)
+            ReadingHost.Focus();
     }
 
     private void AnnotationEditNote_Click(object? sender, RoutedEventArgs e)
@@ -1602,7 +2151,7 @@ public partial class EpubReaderView : UserControl
         }
         else if (_pendingSelection is { } sel)
         {
-            _vm.AddHighlight(sel.ChapterBlockIndex, sel.StartChar, sel.EndChar, "#FFE066", sel.SelectedText, note);
+            _vm.AddHighlight(sel.StartBlockIndex, sel.StartChar, sel.EndChar, "#FFE066", sel.SelectedText, note, endBlockIndex: sel.EndBlockIndex);
         }
 
         _editingHighlightNote = null;
@@ -1798,6 +2347,19 @@ public partial class EpubReaderView : UserControl
 
         double maxX = Math.Max(margin, hostW - barW - margin);
         double maxY = Math.Max(margin, hostH - barH - margin);
+        Rect? unionHostSel = GetCombinedSelectionBoundsInHost();
+        if (unionHostSel is { } u)
+        {
+            double selCenterX = (u.Left + u.Right) * 0.5;
+            _selectionToolbarTransform.X = Math.Clamp(selCenterX - barW * 0.5, margin, maxX);
+
+            double aboveY = u.Top - barH - gap;
+            _selectionToolbarTransform.Y = aboveY >= margin
+                ? Math.Clamp(aboveY, margin, maxY)
+                : Math.Clamp(u.Bottom + gap, margin, maxY);
+            return;
+        }
+
         Rect? localSel = GetSelectionBoundsInControl(_activeSelectionControl);
         if (localSel is { } r && _activeSelectionControl is not null)
         {
@@ -1818,6 +2380,37 @@ public partial class EpubReaderView : UserControl
 
         _selectionToolbarTransform.X = Math.Clamp((hostW - barW) * 0.5, margin, maxX);
         _selectionToolbarTransform.Y = margin;
+    }
+
+    private Rect? GetCombinedSelectionBoundsInHost()
+    {
+        if (_vm is null) return null;
+        var targetPanel = _vm.IsPaginatedMode ? PaginatedBlocksPanel : ScrollBlocksPanel;
+        double minX = double.MaxValue, minY = double.MaxValue;
+        double maxX = double.MinValue, maxY = double.MinValue;
+        bool any = false;
+
+        foreach (var ctrl in targetPanel.GetVisualDescendants().OfType<Control>())
+        {
+            Rect? local = null;
+            if (ctrl is JustifiedParagraphControl jpc && jpc.HasSelection)
+                local = jpc.GetSelectionBounds();
+            else if (ctrl is SelectableTextBlock stb && !string.IsNullOrEmpty(stb.SelectedText))
+                local = GetSelectionBoundsInControl(stb);
+
+            if (local is not { } r) continue;
+            var tl = ctrl.TranslatePoint(new Point(r.Left, r.Top), ReadingHost);
+            var br = ctrl.TranslatePoint(new Point(r.Right, r.Bottom), ReadingHost);
+            if (tl is not { } p1 || br is not { } p2) continue;
+
+            minX = Math.Min(minX, Math.Min(p1.X, p2.X));
+            minY = Math.Min(minY, Math.Min(p1.Y, p2.Y));
+            maxX = Math.Max(maxX, Math.Max(p1.X, p2.X));
+            maxY = Math.Max(maxY, Math.Max(p1.Y, p2.Y));
+            any = true;
+        }
+
+        return any ? new Rect(minX, minY, Math.Max(1, maxX - minX), Math.Max(1, maxY - minY)) : null;
     }
 
     private static Rect? GetSelectionBoundsInControl(Control? control)

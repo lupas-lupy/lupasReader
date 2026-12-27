@@ -1,6 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -63,25 +65,6 @@ internal sealed class EpubBlockRenderer
         out Control? activeTtsControl)
     {
         activeTtsControl = null;
-        var textRunGroup = new List<EpubContentBlock>();
-
-        void FlushTextGroup()
-        {
-            if (textRunGroup.Count == 0) return;
-            panel.Children.Add(BuildGroupedSelectableText(textRunGroup, vm));
-            textRunGroup.Clear();
-        }
-
-        bool needsIndividualBlocks = vm.JustifyText ||
-                                     vm.EffectiveFirstLineIndent > 0.01 ||
-                                     Math.Abs(vm.EffectiveParagraphSpacing - 6) > 0.1 ||
-                                     vm.EffectiveRespectPublisherCss ||
-                                     blocks.Any(HasLinksOrSuperscripts);
-
-        // Hoist outside loop (BOOK-17).
-        bool hasChapterHighlights = !forMeasurement &&
-                                    vm.Highlights.Any(h => h.ChapterIndex == vm.CurrentChapterIndex);
-        bool hasSearchQuery = !forMeasurement && !string.IsNullOrWhiteSpace(vm.SearchQuery);
 
         EpubBlockKind? prevBlockKind = null;
         foreach (var block in blocks)
@@ -91,21 +74,13 @@ internal sealed class EpubBlockRenderer
 
             if (forMeasurement)
             {
-                if (needsIndividualBlocks || block.Kind is EpubBlockKind.Image or EpubBlockKind.Quote or EpubBlockKind.Divider or EpubBlockKind.Table)
-                {
-                    FlushTextGroup();
-                    Control? ctrl = block.Kind == EpubBlockKind.Image
-                        ? (TryGetImageSize(vm, block.ImagePath, out var imgSize)
-                            ? new Border { Height = ComputeInlineImageHeight(imgSize, vm), Margin = new Thickness(0, 8) }
-                            : null)
-                        : BuildBlockControl(block, vm, -1, false, prevKind);
-                    if (ctrl is not null)
-                        panel.Children.Add(ctrl);
-                }
-                else
-                {
-                    textRunGroup.Add(block);
-                }
+                Control? ctrl = block.Kind == EpubBlockKind.Image
+                    ? (TryGetImageSize(vm, block.ImagePath, out var imgSize)
+                        ? new Border { Height = ComputeInlineImageHeight(imgSize, vm), Margin = new Thickness(0, 8) }
+                        : null)
+                    : BuildBlockControl(block, vm, -1, false, prevKind);
+                if (ctrl is not null)
+                    panel.Children.Add(ctrl);
                 continue;
             }
 
@@ -113,28 +88,14 @@ internal sealed class EpubBlockRenderer
             bool isTtsActive = vm.TtsHighlightParagraph && isCurrentTtsBlock;
             int chapterBlockIndex = vm.GetChapterBlockIndex(block);
 
-            if (needsIndividualBlocks ||
-                hasSearchQuery ||
-                isCurrentTtsBlock ||
-                hasChapterHighlights ||
-                block.Kind is EpubBlockKind.Image or EpubBlockKind.Quote or EpubBlockKind.Divider or EpubBlockKind.Table)
+            Control? rendered = BuildBlockControl(block, vm, chapterBlockIndex, isTtsActive, prevKind);
+            if (rendered is not null)
             {
-                FlushTextGroup();
-                Control? ctrl = BuildBlockControl(block, vm, chapterBlockIndex, isTtsActive, prevKind);
-                if (ctrl is not null)
-                {
-                    if (isCurrentTtsBlock)
-                        activeTtsControl = ctrl;
-                    panel.Children.Add(ctrl);
-                }
-            }
-            else
-            {
-                textRunGroup.Add(block);
+                if (isCurrentTtsBlock)
+                    activeTtsControl = rendered;
+                panel.Children.Add(rendered);
             }
         }
-
-        FlushTextGroup();
     }
 
     public double MeasurePageHeight(IReadOnlyList<EpubContentBlock> blocks, EpubReaderViewModel vm)
@@ -208,81 +169,88 @@ internal sealed class EpubBlockRenderer
         return Math.Max(1, Math.Ceiling(imgSize.Height * scale));
     }
 
-    private sealed class ReaderSelectableTextBlock : SelectableTextBlock
+    internal sealed class ReaderSelectableTextBlock : SelectableTextBlock
     {
         protected override Type StyleKeyOverride => typeof(SelectableTextBlock);
 
+        /// <summary>
+        /// When true, pointer selection, keyboard copy (Ctrl+C / Ctrl+Ins) and focus are
+        /// coordinated by EpubReaderView across multiple blocks. Suppresses SelectableTextBlock's
+        /// built-in focus/selection clearing and single-block copy shortcut.
+        /// </summary>
+        public bool ExternalSelectionManaged
+        {
+            get => _externalSelectionManaged;
+            set
+            {
+                _externalSelectionManaged = value;
+                Focusable = !value;
+            }
+        }
+
+        private bool _externalSelectionManaged;
+
+        public ReaderSelectableTextBlock()
+        {
+            // Disable Avalonia's default TextBox/SelectableTextBlock ContextFlyout so
+            // EpubReaderView's shared ContextMenu is always used (including in lazily
+            // rendered scroll chunks).
+            ContextFlyout = null;
+        }
+
+        protected override void OnLostFocus(RoutedEventArgs e)
+        {
+            // Do not clear selection when focus moves to SelectionToolbar buttons or ContextMenu.
+            // EpubReaderView explicitly clears selections when starting a new selection or clicking outside.
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (_externalSelectionManaged)
+                return;
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPointerPressed(PointerPressedEventArgs e)
+        {
+            if (_externalSelectionManaged)
+                return;
+            base.OnPointerPressed(e);
+        }
+
+        protected override void OnPointerMoved(PointerEventArgs e)
+        {
+            if (_externalSelectionManaged)
+                return;
+            base.OnPointerMoved(e);
+        }
+
+        protected override void OnPointerReleased(PointerReleasedEventArgs e)
+        {
+            if (_externalSelectionManaged)
+            {
+                if (e.InitialPressMouseButton == MouseButton.Right)
+                {
+                    var args = new ContextRequestedEventArgs(e);
+                    RaiseEvent(args);
+                    if (args.Handled)
+                        e.Handled = true;
+                }
+                return;
+            }
+            base.OnPointerReleased(e);
+        }
+
         protected override Size ArrangeOverride(Size finalSize)
         {
-            // Pass PositiveInfinity height so Avalonia's TextLayout never drops the last line
-            // when N * LineHeight accumulates a tiny positive IEEE-754 residue (e.g. 15 * 28.8 =
-            // 432.0000000000001 > 432) that MeasureOverride snapped down to finalSize.Height.
-            base.ArrangeOverride(new Size(finalSize.Width, double.PositiveInfinity));
+            // Add a 1px vertical tolerance (keeping height finite so _constraint != (Width, Infinity)
+            // from MeasureOverride) so Avalonia's TextLayout never drops the last line when
+            // N * LineHeight accumulates a tiny positive IEEE-754 residue (e.g. 15 * 28.8 =
+            // 432.0000000000001 > 432), without breaking Avalonia's MeasureOverride re-measurement.
+            double arrangeHeight = double.IsFinite(finalSize.Height) ? finalSize.Height + 1.0 : finalSize.Height;
+            base.ArrangeOverride(new Size(finalSize.Width, arrangeHeight));
             return finalSize;
         }
-    }
-
-    private static SelectableTextBlock BuildGroupedSelectableText(IReadOnlyList<EpubContentBlock> group, EpubReaderViewModel vm)
-    {
-        var tb = new ReaderSelectableTextBlock
-        {
-            FontFamily = vm.ReaderFontFamily,
-            FontSize = vm.FontSize,
-            FontWeight = vm.BaseTextWeight,
-            LineHeight = vm.FontSize * vm.LineHeight,
-            Foreground = vm.PageTextBrush,
-            TextWrapping = TextWrapping.Wrap,
-            TextAlignment = vm.JustifyText ? TextAlignment.Justify : TextAlignment.Left
-        };
-
-        var inlines = tb.Inlines ??= new InlineCollection();
-        for (int b = 0; b < group.Count; b++)
-        {
-            var block = group[b];
-            if (b > 0)
-            {
-                inlines.Add(new Run("\n\n"));
-            }
-
-            double scale = block.Kind switch
-            {
-                EpubBlockKind.Heading1 => 1.55,
-                EpubBlockKind.Heading2 => 1.32,
-                EpubBlockKind.Heading3 => 1.15,
-                _ => 1.0
-            };
-            FontWeight blockWeight = block.Kind switch
-            {
-                EpubBlockKind.Heading1 or EpubBlockKind.Heading2 => FontWeight.Bold,
-                EpubBlockKind.Heading3 => vm.Heading3Weight,
-                _ => vm.BaseTextWeight
-            };
-
-            if (block.Kind == EpubBlockKind.ListItem)
-            {
-                inlines.Add(new Run("• ")
-                {
-                    FontSize = vm.FontSize * scale,
-                    FontWeight = blockWeight
-                });
-            }
-
-            foreach (var span in block.Inlines)
-            {
-                var run = new Run(span.Text)
-                {
-                    FontSize = vm.FontSize * scale,
-                    FontWeight = span.Bold ? FontWeight.Bold : blockWeight
-                };
-                if (span.Italic) run.FontStyle = FontStyle.Italic;
-                if (span.Underline) run.TextDecorations = TextDecorations.Underline;
-                if (span.Code)
-                    run.FontFamily = MonospaceFontFamily;
-                inlines.Add(run);
-            }
-        }
-
-        return tb;
     }
 
     private Control? BuildBlockControl(EpubContentBlock block, EpubReaderViewModel vm, int chapterBlockIndex, bool isTtsActive, EpubBlockKind? prevBlockKind = null)
@@ -618,10 +586,12 @@ internal sealed class EpubBlockRenderer
 
         protected override Size ArrangeOverride(Size finalSize)
         {
-            // Pass PositiveInfinity height so Avalonia's TextLayout never drops the last line
-            // when Border/Grid DPI layout-rounding or IEEE-754 subtraction produces
-            // finalSize.Height slightly below N * LineHeight (e.g. 51.99999999999999 < 52).
-            base.ArrangeOverride(new Size(finalSize.Width, double.PositiveInfinity));
+            // Add a 1px vertical tolerance (keeping height finite so _constraint != (Width, Infinity)
+            // from MeasureOverride) so Avalonia's TextLayout never drops the last line when
+            // Border/Grid DPI layout-rounding or IEEE-754 subtraction produces finalSize.Height
+            // slightly below N * LineHeight, without breaking Avalonia's re-measurement.
+            double arrangeHeight = double.IsFinite(finalSize.Height) ? finalSize.Height + 1.0 : finalSize.Height;
+            base.ArrangeOverride(new Size(finalSize.Width, arrangeHeight));
             return finalSize;
         }
     }
@@ -914,9 +884,29 @@ internal sealed class EpubBlockRenderer
                     continue;
 
                 var brush = new SolidColorBrush(Color.FromArgb(110, col.R, col.G, col.B));
+                int hStartBlock = h.BlockIndex;
+                int hEndBlock = h.EffectiveEndBlockIndex;
+
+                if (hStartBlock >= 0 && hEndBlock > hStartBlock)
+                {
+                    if (chapterBlockIndex < hStartBlock || chapterBlockIndex > hEndBlock)
+                        continue;
+
+                    int segStart = chapterBlockIndex == hStartBlock
+                        ? Math.Clamp(h.StartChar, 0, fullText.Length)
+                        : 0;
+                    int segEnd = chapterBlockIndex == hEndBlock
+                        ? Math.Clamp(h.EndChar, 0, fullText.Length)
+                        : fullText.Length;
+
+                    if (segEnd > segStart)
+                        list.Add((segStart, segEnd, brush));
+                    continue;
+                }
+
                 bool matched = false;
 
-                if (chapterBlockIndex >= 0 && h.BlockIndex == chapterBlockIndex &&
+                if (chapterBlockIndex >= 0 && hStartBlock == chapterBlockIndex &&
                     h.EndChar > h.StartChar && h.EndChar <= fullText.Length)
                 {
                     string slice = fullText[h.StartChar..h.EndChar].Trim();
@@ -928,7 +918,7 @@ internal sealed class EpubBlockRenderer
                 }
 
                 if (!matched && !string.IsNullOrWhiteSpace(h.SelectedText) &&
-                    (h.BlockIndex == chapterBlockIndex || h.BlockIndex < 0))
+                    (hStartBlock == chapterBlockIndex || hStartBlock < 0))
                 {
                     int idx = fullText.IndexOf(h.SelectedText, StringComparison.Ordinal);
                     if (idx >= 0)

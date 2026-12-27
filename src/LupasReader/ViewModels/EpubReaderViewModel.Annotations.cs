@@ -106,7 +106,14 @@ public sealed partial class EpubReaderViewModel
         return -1;
     }
 
-    public EbookHighlightEntry? AddHighlight(int chapterBlockIndex, int startChar, int endChar, string colorHex, string selectedText, string note = "")
+    public EbookHighlightEntry? AddHighlight(
+        int chapterBlockIndex,
+        int startChar,
+        int endChar,
+        string colorHex,
+        string selectedText,
+        string note = "",
+        int endBlockIndex = -1)
     {
         if (_annotationRepo is null || string.IsNullOrWhiteSpace(selectedText)) return null;
         var entry = _annotationRepo.AddHighlight(
@@ -117,7 +124,8 @@ public sealed partial class EpubReaderViewModel
             endChar,
             colorHex,
             selectedText.Trim(),
-            note.Trim());
+            note.Trim(),
+            endBlockIndex);
         Highlights.Add(entry);
         if (!ShowHighlights)
             ShowHighlights = true;
