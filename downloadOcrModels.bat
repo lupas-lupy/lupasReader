@@ -71,45 +71,45 @@ exit /b 0
 :download_one
 set "MID=%~1"
 if /i "%MID%"=="det-v5" (
-    call :fetch "PP-OCRv5_mobile_det_infer.onnx" "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/detection/v5/det.onnx"
+    call :fetch "PP-OCRv5_mobile_det_infer.onnx" "https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/detection/v5/det.onnx" "61824840edf6e74581898930b8091b1b2318f4b2705a2e8a40ad3de7ac480133"
     exit /b !errorlevel!
 )
 if /i "%MID%"=="det-server" (
-    call :fetch "ch_PP-OCRv4_det_server_infer.onnx" "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_server_infer.onnx"
+    call :fetch "ch_PP-OCRv4_det_server_infer.onnx" "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv4/ch_PP-OCRv4_det_server_infer.onnx" "cfa39a3f298f6d3fc71789834d15da36d11a6c59b489fc16ea4733728012f786"
     exit /b !errorlevel!
 )
 if /i "%MID%"=="det" (
-    call :fetch "ch_PP-OCRv4_det_infer.onnx" "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx"
+    call :fetch "ch_PP-OCRv4_det_infer.onnx" "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx" "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9"
     exit /b !errorlevel!
 )
 if /i "%MID%"=="latin-v5" (
-    call :fetch "latin_PP-OCRv5_rec_mobile_infer.onnx" "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/latin/rec.onnx"
+    call :fetch "latin_PP-OCRv5_rec_mobile_infer.onnx" "https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/latin/rec.onnx" "614ffc2d6d3902d360fad7f1b0dd455ee45e877069d14c4e51a99dc4ef144409"
     if errorlevel 1 exit /b 1
-    call :fetch "latin_PP-OCRv5_rec_mobile_infer.txt" "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/latin/dict.txt"
+    call :fetch "latin_PP-OCRv5_rec_mobile_infer.txt" "https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/latin/dict.txt" "3c0a8a79b612653c25f765271714f71281e4e955962c153e272b7b8c1d2b13ff"
     exit /b !errorlevel!
 )
 if /i "%MID%"=="en-v5" (
-    call :fetch "en_PP-OCRv5_rec_mobile_infer.onnx" "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/english/rec.onnx"
+    call :fetch "en_PP-OCRv5_rec_mobile_infer.onnx" "https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/english/rec.onnx" "4e16deb22c4da6468bdca539b2cd3c8687825538b67109177c47d359ab994cd7"
     if errorlevel 1 exit /b 1
-    call :fetch "en_PP-OCRv5_rec_mobile_infer.txt" "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/english/dict.txt"
+    call :fetch "en_PP-OCRv5_rec_mobile_infer.txt" "https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/english/dict.txt" "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6"
     exit /b !errorlevel!
 )
 if /i "%MID%"=="en" (
-    call :fetch "en_PP-OCRv3_rec_infer.onnx" "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv3/en_PP-OCRv3_rec_infer.onnx"
+    call :fetch "en_PP-OCRv3_rec_infer.onnx" "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv3/en_PP-OCRv3_rec_infer.onnx" "ef7abd8bd3629ae57ea2c28b425c1bd258a871b93fd2fe7c433946ade9b5d9ea"
     if errorlevel 1 exit /b 1
-    call :fetch "en_PP-OCRv3_rec_infer.txt" "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/en_dict.txt"
+    call :fetch "en_PP-OCRv3_rec_infer.txt" "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/5cf92330404ea5860077b488557bdce2268e980e/ppocr/utils/en_dict.txt" "5662df9d2d03f0e8ca0d3b0649d6acbab904b6a14b3d3521463c71c37c668ce3"
     exit /b !errorlevel!
 )
 if /i "%MID%"=="es" (
-    call :fetch "spanish_rec_v19.onnx" "https://huggingface.co/alfonsodlg/rapidocr-spanish/resolve/main/spanish_rec_v19.onnx"
+    call :fetch "spanish_rec_v19.onnx" "https://huggingface.co/alfonsodlg/rapidocr-spanish/resolve/a49dbea6a54ccecc0d67c8e5d4358c54f295a3df/spanish_rec_v19.onnx" "861d912c0ded7fb119bdbad8ad8d23fdffed65aca2b928d6734cb8f2b704d6af"
     if errorlevel 1 exit /b 1
-    call :fetch "spanish_rec_v19.txt" "https://huggingface.co/alfonsodlg/rapidocr-spanish/resolve/main/ppocr_keys_es.txt"
+    call :fetch "spanish_rec_v19.txt" "https://huggingface.co/alfonsodlg/rapidocr-spanish/resolve/a49dbea6a54ccecc0d67c8e5d4358c54f295a3df/ppocr_keys_es.txt" "2b1aff015bf7f021baef0f41f3cc7b7e8441bce0bbe5c773f8aae24866177704"
     exit /b !errorlevel!
 )
 if /i "%MID%"=="multi" (
-    call :fetch "ch_PP-OCRv4_rec_infer.onnx" "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx"
+    call :fetch "ch_PP-OCRv4_rec_infer.onnx" "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx" "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b"
     if errorlevel 1 exit /b 1
-    call :fetch "ch_PP-OCRv4_rec_infer.txt" "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/ppocr_keys_v1.txt"
+    call :fetch "ch_PP-OCRv4_rec_infer.txt" "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/5cf92330404ea5860077b488557bdce2268e980e/ppocr/utils/ppocr_keys_v1.txt" "a1c84d9bdb9ab29043c58896224d32941783eb821629618416dcb08f12886492"
     exit /b !errorlevel!
 )
 exit /b 1
@@ -117,6 +117,7 @@ exit /b 1
 :fetch
 set "FNAME=%~1"
 set "FURL=%~2"
+set "EXPECTED_SHA=%~3"
 set "DEST=%OUT%\%FNAME%"
 if "!FORCE!"=="0" if exist "%DEST%" (
     echo [SALTADA] %FNAME% ya existe en "%OUT%"
@@ -131,8 +132,31 @@ if errorlevel 1 (
     set /a FAILED+=1
     exit /b 1
 )
+if not "!EXPECTED_SHA!"=="" (
+    call :verify_sha256 "%DEST%.tmp" "!EXPECTED_SHA!" "%FNAME%"
+    if errorlevel 1 (
+        if exist "%DEST%.tmp" del "%DEST%.tmp" >nul 2>nul
+        set /a FAILED+=1
+        exit /b 1
+    )
+)
 move /y "%DEST%.tmp" "%DEST%" >nul
 echo [OK] %DEST%
+exit /b 0
+
+:verify_sha256
+set "VFILE=%~1"
+set "VEXP=%~2"
+set "VNAME=%~3"
+set "ACTUAL_SHA="
+for /f "skip=1 delims=" %%H in ('certutil -hashfile "%VFILE%" SHA256 2^>nul') do (
+    if not defined ACTUAL_SHA set "ACTUAL_SHA=%%H"
+)
+set "ACTUAL_SHA=!ACTUAL_SHA: =!"
+if /i not "!ACTUAL_SHA!"=="!VEXP!" (
+    echo [ERROR] SHA-256 no coincide para !VNAME! ^(esperado !VEXP!, obtenido !ACTUAL_SHA!^)
+    exit /b 1
+)
 exit /b 0
 
 :list

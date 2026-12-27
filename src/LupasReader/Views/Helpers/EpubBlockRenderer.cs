@@ -175,15 +175,15 @@ internal sealed class EpubBlockRenderer
             return false;
         }
 
-        var bytes = vm.Book.ReadResourceBytes(imagePath);
-        if (bytes is null || bytes.Length == 0)
-        {
-            _imageSizeCache[imagePath] = null;
-            return false;
-        }
-
         try
         {
+            var bytes = vm.Book.ReadResourceBytes(imagePath);
+            if (bytes is null || bytes.Length == 0)
+            {
+                _imageSizeCache[imagePath] = null;
+                return false;
+            }
+
             using var ms = new MemoryStream(bytes);
             using var bmp = new Bitmap(ms);
             size = bmp.Size;
@@ -361,10 +361,11 @@ internal sealed class EpubBlockRenderer
 
             case EpubBlockKind.Image:
                 if (string.IsNullOrEmpty(block.ImagePath)) return null;
-                var bytes = vm.Book.ReadResourceBytes(block.ImagePath);
-                if (bytes is null || bytes.Length == 0) return null;
                 try
                 {
+                    var bytes = vm.Book.ReadResourceBytes(block.ImagePath);
+                    if (bytes is null || bytes.Length == 0) return null;
+
                     using var ms = new MemoryStream(bytes);
                     var bmp = new Bitmap(ms);
                     _renderedBitmaps.Add(bmp);

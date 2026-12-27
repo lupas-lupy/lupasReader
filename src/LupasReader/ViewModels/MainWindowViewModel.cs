@@ -212,11 +212,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         BatchExportVm = batchExportVm;
 
         _loc.SetLanguage(_settings.Language);
-        _loc.PropertyChanged += (_, _) =>
-        {
-            OnPropertyChanged(nameof(WindowTitle));
-            OnPropertyChanged(nameof(MaximizeRestoreToolTip));
-        };
+        _loc.PropertyChanged += OnLocalizationChanged;
         AttachExplorer(Explorer);
         UpdateNightOverlay();
 
@@ -1855,7 +1851,15 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
 
         DetachExplorer(Explorer);
+        _loc.PropertyChanged -= OnLocalizationChanged;
         if (_ownsOcrService)
             (_ocrService as IDisposable)?.Dispose();
+    }
+
+    private void OnLocalizationChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (_disposed) return;
+        OnPropertyChanged(nameof(WindowTitle));
+        OnPropertyChanged(nameof(MaximizeRestoreToolTip));
     }
 }

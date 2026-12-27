@@ -357,4 +357,21 @@ public sealed class EpubMediumFixesTests : IDisposable
             Assert.Equal([0, 2, 2, 2, 2, 2, 3], map);
         }
     }
+
+    // BUG-06: EpubCssParser.ParseDeclarations respects semicolons inside quotes and url(...)
+    [Fact]
+    public void EpubCssParser_ParseDeclarations_PreservesSemicolonsInDataUriAndQuotes()
+    {
+        const string cssBody =
+            "background: url(data:image/png;base64,iVBORw0KGgo=) no-repeat; " +
+            "font-family: \"A; B\", 'C\\'; D'; " +
+            "color: #112233 !important;";
+
+        var decls = EpubStylesheet.ParseDeclarations(cssBody);
+
+        Assert.Equal(3, decls.Count);
+        Assert.Equal("url(data:image/png;base64,iVBORw0KGgo=) no-repeat", decls["background"]);
+        Assert.Equal("\"A; B\", 'C\\'; D'", decls["font-family"]);
+        Assert.Equal("#112233", decls["color"]);
+    }
 }

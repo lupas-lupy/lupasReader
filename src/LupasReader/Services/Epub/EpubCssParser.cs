@@ -371,7 +371,7 @@ public sealed partial class EpubStylesheet
     public static Dictionary<string, string> ParseDeclarations(string body)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var raw in body.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var raw in SplitDeclarations(body))
         {
             int colon = raw.IndexOf(':');
             if (colon <= 0) continue;
@@ -384,6 +384,62 @@ public sealed partial class EpubStylesheet
             map[prop] = val;
         }
         return map;
+    }
+
+    private static List<string> SplitDeclarations(string body)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrWhiteSpace(body))
+            return result;
+
+        int start = 0;
+        char quote = '\0';
+        int parenDepth = 0;
+
+        for (int i = 0; i < body.Length; i++)
+        {
+            char c = body[i];
+            if (quote != '\0')
+            {
+                if (c == '\\' && i + 1 < body.Length)
+                {
+                    i++;
+                    continue;
+                }
+                if (c == quote)
+                    quote = '\0';
+                continue;
+            }
+
+            if (c is '"' or '\'')
+            {
+                quote = c;
+            }
+            else if (c == '(')
+            {
+                parenDepth++;
+            }
+            else if (c == ')' && parenDepth > 0)
+            {
+                parenDepth--;
+            }
+            else if (c == ';' && parenDepth == 0)
+            {
+                string part = body[start..i];
+                if (!string.IsNullOrWhiteSpace(part))
+                    result.Add(part);
+                start = i + 1;
+            }
+        }
+
+        if (start < body.Length)
+        {
+            string tail = body[start..];
+            if (!string.IsNullOrWhiteSpace(tail))
+                result.Add(tail);
+        }
+
+        return result;
     }
 
     public Dictionary<string, string> ResolveElementDeclarations(XElement el, IReadOnlyList<XElement> ancestors)

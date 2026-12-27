@@ -202,4 +202,35 @@ public sealed class TtsAndAudioExportFixesTests
         Assert.True(done.Wait(TimeSpan.FromSeconds(10)), "WindowsTtsService deadlocked on unpumped STA thread.");
         Assert.Null(workerException);
     }
+
+    // ------------------------------------------------------------------
+    // BUG-02: WindowsTtsService constructor timeout (no startup hang)
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public void WindowsTtsService_WhenComInitHangs_ThrowsTimeoutExceptionAndCleansUp()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var releaseFactory = new ManualResetEventSlim(false);
+        using var factoryEntered = new ManualResetEventSlim(false);
+
+        Assert.Throws<TimeoutException>(() =>
+        {
+            _ = new WindowsTtsService(
+                log: null,
+                voiceFactory: () =>
+                {
+                    factoryEntered.Set();
+                    releaseFactory.Wait(TimeSpan.FromSeconds(5));
+                    return new object();
+                },
+                initTimeout: TimeSpan.FromMilliseconds(80));
+        });
+
+        Assert.True(factoryEntered.IsSet);
+        // Unblock the stalled STA thread after timeout to confirm it exits without throwing.
+        releaseFactory.Set();
+    }
 }

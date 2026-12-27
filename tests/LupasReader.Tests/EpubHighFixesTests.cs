@@ -246,6 +246,31 @@ public sealed class EpubHighFixesTests : IDisposable
         Assert.Equal(extracted, File.ReadAllBytes(targetExe));
     }
 
+    // ═══════════════════════════════════════════════════════════════
+    // BUG-03: ReadResourceBytes degrades oversized EPUB entry to null
+    // ═══════════════════════════════════════════════════════════════
+
+    [Fact]
+    public void EpubBook_ReadResourceBytes_WhenEntryExceedsMaxBytes_ReturnsNullInsteadOfThrowing()
+    {
+        string epubPath = Path.Combine(_tempDir, "oversized_resource.epub");
+        using (var fs = File.Create(epubPath))
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            WriteZipText(zip, "mimetype", "application/epub+zip");
+            WriteZipText(zip, "META-INF/container.xml",
+                """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""");
+            WriteZipText(zip, "OEBPS/content.opf",
+                """<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>BigRes</dc:title><dc:identifier id="uid">uid-big</dc:identifier></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>""");
+            WriteZipText(zip, "OEBPS/ch1.xhtml",
+                """<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Contenido suficientemente largo para superar el límite.</p></body></html>""");
+        }
+
+        using var book = EpubBook.Open(epubPath);
+        Assert.NotNull(book.ReadResourceBytes("OEBPS/ch1.xhtml"));
+        Assert.Null(book.ReadResourceBytes("OEBPS/ch1.xhtml", maxBytes: 16));
+    }
+
     private static void WriteZipText(ZipArchive zip, string name, string content)
     {
         var entry = zip.CreateEntry(name, CompressionLevel.NoCompression);

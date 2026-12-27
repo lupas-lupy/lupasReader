@@ -466,4 +466,63 @@ public sealed class CoreAndOcrSecurityFixesTests : IDisposable
         var result = await svc.RecognizeAsync(bmp, "es");
         Assert.False(result.Success);
     }
+
+    // ═══════════════════════════════════════════════════════════════
+    // BUG-05: SHA-256 verification and pinned commit URLs in catalogs
+    // ═══════════════════════════════════════════════════════════════
+
+    [Fact]
+    public async Task VerifyDownloadedFileAsync_AcceptsMatchingHash_AndRejectsMismatch()
+    {
+        string path = Path.Combine(_tempDir, "payload.bin");
+        byte[] data = "LupasReader integrity check"u8.ToArray();
+        await File.WriteAllBytesAsync(path, data);
+
+        string expected = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
+        await PluginDownloadService.VerifyDownloadedFileAsync(path, expected.ToUpperInvariant(), "payload.bin", CancellationToken.None);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PluginDownloadService.VerifyDownloadedFileAsync(path, new string('0', 64), "payload.bin", CancellationToken.None));
+    }
+
+    [Fact]
+    public void ModelAndVoiceCatalogs_UsePinnedCommitUrlsAndValidSha256()
+    {
+        static void AssertValidSha256(string? sha, string label)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(sha), $"Missing SHA-256 for {label}");
+            Assert.Equal(64, sha!.Length);
+            Assert.All(sha, c => Assert.True(Uri.IsHexDigit(c), $"Non-hex char '{c}' in SHA-256 for {label}"));
+        }
+
+        foreach (var model in OcrModelCatalog.Models)
+        {
+            foreach (var file in model.Files)
+            {
+                Assert.DoesNotContain("/resolve/main/", file.Url, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("/PaddleOCR/main/", file.Url, StringComparison.OrdinalIgnoreCase);
+                AssertValidSha256(file.Sha256, $"OCR {model.Id}/{file.LocalFileName}");
+            }
+        }
+
+        foreach (var voice in LupasReader.Services.Epub.PiperVoiceCatalog.Voices)
+        {
+            AssertValidSha256(voice.OnnxSha256, $"Piper {voice.Id}.onnx");
+            AssertValidSha256(voice.JsonSha256, $"Piper {voice.Id}.onnx.json");
+            AssertValidSha256(voice.ModelCardSha256, $"Piper {voice.Id}/MODEL_CARD");
+        }
+
+        foreach (var tr in LupasReader.Services.Translation.TranslationModelCatalog.Models)
+        {
+            Assert.NotEqual("main", tr.CommitSha);
+            Assert.Equal(40, tr.CommitSha.Length);
+            foreach (var file in tr.Files)
+            {
+                string url = LupasReader.Services.Translation.TranslationModelCatalog.GetRemoteUrl(tr, file);
+                Assert.DoesNotContain("/resolve/main/", url, StringComparison.OrdinalIgnoreCase);
+                string? sha = LupasReader.Services.Translation.TranslationModelCatalog.GetFileSha256(tr, file);
+                AssertValidSha256(sha, $"Translation {tr.Id}/{file.RemotePath}");
+            }
+        }
+    }
 }

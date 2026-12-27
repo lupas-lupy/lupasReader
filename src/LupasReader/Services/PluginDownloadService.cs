@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -33,9 +34,11 @@ public static class PluginDownloadService
 
     private const string EspeakUrl =
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/espeak-ng-data.tar.bz2";
+    private const string EspeakSha256 =
+        "4135ccf82e1f40613491c0874d4945ae9e9c7840933d8e25a6f9e003d9ebf533";
 
     private const string PiperBaseUrl =
-        "https://huggingface.co/rhasspy/piper-voices/resolve/main";
+        "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6";
 
     private static readonly HttpClient SharedHttpClient = CreateSharedHttpClient();
 
@@ -232,7 +235,7 @@ public static class PluginDownloadService
             string arcPath = Path.Combine(targetRoot, "espeak-ng-data.tar.bz2");
             try
             {
-                await DownloadFileAsync(http, EspeakUrl, arcPath, ct).ConfigureAwait(false);
+                await DownloadFileAsync(http, EspeakUrl, arcPath, ct, EspeakSha256).ConfigureAwait(false);
                 await ExtractArchiveAsync(arcPath, targetRoot, ct).ConfigureAwait(false);
             }
             finally
@@ -260,15 +263,16 @@ public static class PluginDownloadService
 
         string onnxDest = Path.Combine(dest, $"{voiceId}.onnx");
         string jsonDest = Path.Combine(dest, $"{voiceId}.onnx.json");
+        var descriptor = PiperVoiceCatalog.FindById(voiceId);
 
         status?.Report($"{voiceId}...");
-        await DownloadFileAsync(http, baseUrl + ".onnx", onnxDest, ct).ConfigureAwait(false);
-        await DownloadFileAsync(http, baseUrl + ".onnx.json", jsonDest, ct).ConfigureAwait(false);
+        await DownloadFileAsync(http, baseUrl + ".onnx", onnxDest, ct, descriptor?.OnnxSha256).ConfigureAwait(false);
+        await DownloadFileAsync(http, baseUrl + ".onnx.json", jsonDest, ct, descriptor?.JsonSha256).ConfigureAwait(false);
 
         try
         {
             string cardUrl = $"{PiperBaseUrl}/{fam}/{locale}/{voiceName}/{quality}/MODEL_CARD";
-            await DownloadFileAsync(http, cardUrl, Path.Combine(dest, "MODEL_CARD"), ct).ConfigureAwait(false);
+            await DownloadFileAsync(http, cardUrl, Path.Combine(dest, "MODEL_CARD"), ct, descriptor?.ModelCardSha256).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -345,7 +349,7 @@ public static class PluginDownloadService
                 await DownloadFileWithProgressAsync(http, file.Url, dest, pct =>
                 {
                     status?.Report(pct.HasValue ? $"{prefix} ({pct.Value:0}%)" : $"{prefix}...");
-                }, ct).ConfigureAwait(false);
+                }, ct, file.Sha256).ConfigureAwait(false);
             }
 
             completed++;
@@ -386,6 +390,7 @@ public static class PluginDownloadService
                     continue;
 
                 string url = TranslationModelCatalog.GetRemoteUrl(model, file);
+                string? sha256 = TranslationModelCatalog.GetFileSha256(model, file);
                 string prefix = $"[{i + 1}/{descriptors.Count}] {model.Id}: {file.LocalFileName}";
                 status?.Report(prefix + "...");
 
@@ -394,7 +399,7 @@ public static class PluginDownloadService
                     await DownloadFileWithProgressAsync(http, url, dest, pct =>
                     {
                         status?.Report(pct.HasValue ? $"{prefix} ({pct.Value:0}%)" : $"{prefix}...");
-                    }, ct).ConfigureAwait(false);
+                    }, ct, sha256).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (file.Optional && ex is not OperationCanceledException)
                 {
@@ -408,12 +413,34 @@ public static class PluginDownloadService
         return completed;
     }
 
+    internal static async Task<string> ComputeFileSha256Async(string filePath, CancellationToken ct)
+    {
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        byte[] hash = await SHA256.HashDataAsync(fs, ct).ConfigureAwait(false);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    internal static void VerifySha256OrThrow(string actualSha256, string expectedSha256, string label)
+    {
+        if (!string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"SHA-256 mismatch for {label}: expected {expectedSha256}, got {actualSha256}.");
+    }
+
+    internal static async Task VerifyDownloadedFileAsync(string tmpPath, string? expectedSha256, string label, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(expectedSha256))
+            return;
+        string actual = await ComputeFileSha256Async(tmpPath, ct).ConfigureAwait(false);
+        VerifySha256OrThrow(actual, expectedSha256, label);
+    }
+
     private static async Task DownloadFileWithProgressAsync(
         HttpClient http,
         string url,
         string destPath,
         Action<double?>? onProgress,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? expectedSha256 = null)
     {
         string tmpPath = destPath + ".dl.tmp";
         try
@@ -446,6 +473,7 @@ public static class PluginDownloadService
                 }
             }
 
+            await VerifyDownloadedFileAsync(tmpPath, expectedSha256, Path.GetFileName(destPath), ct).ConfigureAwait(false);
             File.Move(tmpPath, destPath, overwrite: true);
         }
         finally
@@ -454,7 +482,12 @@ public static class PluginDownloadService
         }
     }
 
-    private static async Task DownloadFileAsync(HttpClient http, string url, string destPath, CancellationToken ct)
+    private static async Task DownloadFileAsync(
+        HttpClient http,
+        string url,
+        string destPath,
+        CancellationToken ct,
+        string? expectedSha256 = null)
     {
         string tmpPath = destPath + ".dl.tmp";
         try
@@ -466,6 +499,7 @@ public static class PluginDownloadService
             {
                 await remote.CopyToAsync(local, 81920, ct).ConfigureAwait(false);
             }
+            await VerifyDownloadedFileAsync(tmpPath, expectedSha256, Path.GetFileName(destPath), ct).ConfigureAwait(false);
             File.Move(tmpPath, destPath, overwrite: true);
         }
         finally

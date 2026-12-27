@@ -322,9 +322,16 @@ public sealed class WindowsTtsService : ITtsService
 
     public event Action<int, int>? SpeechProgress;
 
+    private static readonly TimeSpan DefaultInitTimeout = TimeSpan.FromSeconds(5);
+
     private readonly LogService? _log;
 
     public WindowsTtsService(LogService? log = null)
+        : this(log, voiceFactory: null, DefaultInitTimeout)
+    {
+    }
+
+    internal WindowsTtsService(LogService? log, Func<object?>? voiceFactory, TimeSpan initTimeout)
     {
         _log = log;
         var spVoiceType = Type.GetTypeFromProgID("SAPI.SpVoice")
@@ -332,24 +339,40 @@ public sealed class WindowsTtsService : ITtsService
         _spTokenType = Type.GetTypeFromProgID("SAPI.SpObjectToken")
             ?? throw new PlatformNotSupportedException("SAPI.SpObjectToken COM class is not available.");
 
-        using var initDone = new ManualResetEventSlim(false);
+        var initDone = new ManualResetEventSlim(false);
         Exception? initError = null;
+        bool timedOut = false;
 
         _workerThread = new Thread(() =>
         {
             try
             {
-                _voice = Activator.CreateInstance(spVoiceType)
+                object? voice = voiceFactory is not null
+                    ? voiceFactory()
+                    : Activator.CreateInstance(spVoiceType);
+                _voice = voice
                     ?? throw new PlatformNotSupportedException("Failed to create SAPI.SpVoice instance.");
             }
             catch (Exception ex)
             {
                 initError = ex;
-                initDone.Set();
+                try { initDone.Set(); } catch (ObjectDisposedException) { }
                 return;
             }
 
-            initDone.Set();
+            if (Volatile.Read(ref timedOut))
+            {
+                try
+                {
+                    if (_voice is not null && Marshal.IsComObject(_voice))
+                        Marshal.FinalReleaseComObject(_voice);
+                }
+                catch { }
+                _voice = null;
+                return;
+            }
+
+            try { initDone.Set(); } catch (ObjectDisposedException) { }
             WorkerLoop();
         })
         {
@@ -358,7 +381,17 @@ public sealed class WindowsTtsService : ITtsService
         };
         _workerThread.SetApartmentState(ApartmentState.STA);
         _workerThread.Start();
-        initDone.Wait();
+
+        if (!initDone.Wait(initTimeout))
+        {
+            Volatile.Write(ref timedOut, true);
+            _shutdownRequested = true;
+            Interlocked.Exchange(ref _disposed, 1);
+            _wakeEvent.Dispose();
+            throw new TimeoutException($"SAPI.SpVoice initialization timed out after {initTimeout.TotalSeconds:0.#}s.");
+        }
+
+        initDone.Dispose();
 
         if (initError is not null)
         {

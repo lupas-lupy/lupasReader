@@ -7,8 +7,9 @@ rem  y las guarda en  voices\<idioma>\<voz>\
 rem  Requiere Windows 10/11 (usa curl.exe incluido en el sistema).
 rem ============================================================
 
-set "BASE=https://huggingface.co/rhasspy/piper-voices/resolve/main"
+set "BASE=https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6"
 set "ESPEAK_URL=https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/espeak-ng-data.tar.bz2"
+set "ESPEAK_SHA256=4135ccf82e1f40613491c0874d4945ae9e9c7840933d8e25a6f9e003d9ebf533"
 set "OUT=%~dp0voices"
 set "QUALITY=medium"
 set "LANGS="
@@ -107,6 +108,17 @@ set "ARCHIVE=%OUT%\espeak-ng-data.tar.bz2"
 curl.exe -L --fail --retry 3 -# -o "!ARCHIVE!" "!ESPEAK_URL!"
 if errorlevel 1 (
     echo [ERROR] Fallo al descargar espeak-ng-data.tar.bz2
+    if exist "!ARCHIVE!" del "!ARCHIVE!" >nul 2>nul
+    set /a FAILED+=1
+    exit /b 1
+)
+set "ACTUAL_SHA="
+for /f "skip=1 delims=" %%H in ('certutil -hashfile "!ARCHIVE!" SHA256 2^>nul') do (
+    if not defined ACTUAL_SHA set "ACTUAL_SHA=%%H"
+)
+set "ACTUAL_SHA=!ACTUAL_SHA: =!"
+if /i not "!ACTUAL_SHA!"=="!ESPEAK_SHA256!" (
+    echo [ERROR] SHA-256 no coincide para espeak-ng-data.tar.bz2 ^(esperado !ESPEAK_SHA256!, obtenido !ACTUAL_SHA!^)
     if exist "!ARCHIVE!" del "!ARCHIVE!" >nul 2>nul
     set /a FAILED+=1
     exit /b 1

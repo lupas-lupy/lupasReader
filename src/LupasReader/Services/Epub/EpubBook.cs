@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Text;
@@ -497,6 +498,9 @@ public sealed partial class EpubBook : IDisposable
     }
 
     public byte[]? ReadResourceBytes(string normalizedPath)
+        => ReadResourceBytes(normalizedPath, MaxResourceEntryBytes);
+
+    internal byte[]? ReadResourceBytes(string normalizedPath, long maxBytes)
     {
         if (_disposed) return null;
         if (_resourceResolver is not null)
@@ -506,7 +510,15 @@ public sealed partial class EpubBook : IDisposable
         lock (_zipLock)
         {
             if (_disposed) return null;
-            return ReadBytesStatic(_entryMap, clean);
+            try
+            {
+                return ReadBytesStatic(_entryMap, clean, maxBytes);
+            }
+            catch (InvalidDataException ex)
+            {
+                Trace.TraceWarning($"[EPUB] {ex.Message}");
+                return null;
+            }
         }
     }
 

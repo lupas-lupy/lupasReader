@@ -302,4 +302,22 @@ public sealed class ShellMediumFixesTests : IDisposable
             Assert.Equal("Second", main.ToastMessage);
         }
     }
+
+    // BUG-04: MainWindowViewModel unsubscribes from LocalizationService.PropertyChanged on Dispose
+    [Fact]
+    public void MainWindowViewModel_Dispose_UnsubscribesLocalizationChanged()
+    {
+        var (main, _, _, _, _, _, _, _) = CreateShell("bug04.db");
+        var locField = typeof(MainWindowViewModel).GetField("_loc", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var loc = (LocalizationService)locField.GetValue(main)!;
+        var propChangedField = typeof(LocalizationService).GetField("PropertyChanged", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        int beforeForMain = ((Delegate?)propChangedField.GetValue(loc))?.GetInvocationList().Count(d => ReferenceEquals(d.Target, main)) ?? 0;
+        Assert.Equal(1, beforeForMain);
+
+        main.Dispose();
+
+        int afterForMain = ((Delegate?)propChangedField.GetValue(loc))?.GetInvocationList().Count(d => ReferenceEquals(d.Target, main)) ?? 0;
+        Assert.Equal(0, afterForMain);
+    }
 }
