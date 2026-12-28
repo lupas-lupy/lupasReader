@@ -709,18 +709,9 @@ public partial class EpubReaderView : UserControl
                         return;
                     if (!string.IsNullOrWhiteSpace(current.SelectedText))
                     {
-                        int chBlkIdx = -1;
-                        if (_vm is not null)
-                        {
-                            foreach (var vb in _vm.VisibleBlocks)
-                            {
-                                if (EpubReaderViewModel.ExtractPlainText(vb).Contains(current.SelectedText.Trim(), StringComparison.Ordinal))
-                                {
-                                    chBlkIdx = _vm.GetChapterBlockIndex(vb);
-                                    break;
-                                }
-                            }
-                        }
+                        // UI-02: coincidencia única o nada (-1); nunca adivinar la
+                        // primera ocurrencia de un texto repetido.
+                        int chBlkIdx = _vm?.ResolveUniqueBlockIndexByText(current.SelectedText.Trim()) ?? -1;
                         int s = Math.Min(current.SelectionStart, current.SelectionEnd);
                         int end = Math.Max(current.SelectionStart, current.SelectionEnd);
                         _pendingSelection = (chBlkIdx, s, chBlkIdx, end, current.SelectedText);

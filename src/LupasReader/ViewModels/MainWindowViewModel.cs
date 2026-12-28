@@ -555,7 +555,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(IsExplorerActive));
         OnPropertyChanged(nameof(IsAnyReaderActive));
         if (value?.IsExplorerMode == true)
-            (value.Explorer ?? Explorer).RefreshLibraryBadges();
+            _ = (value.Explorer ?? Explorer).RefreshLibraryBadgesAsync(); // PERF-08: I/O fuera de UI
         else if (value is not null && !value.IsAnyReaderMode && !_libraryLoadedOnce && !_isRestoringSession)
         {
             _libraryLoadedOnce = true;
@@ -1266,7 +1266,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         RefreshActiveTabView(renderComic: false);
         _ = Library.RefreshAsync();
         foreach (var exp in GetAllExplorers())
-            exp.RefreshLibraryBadges();
+            _ = exp.RefreshLibraryBadgesAsync(); // PERF-08: I/O fuera de UI
         PersistSession();
     }
 

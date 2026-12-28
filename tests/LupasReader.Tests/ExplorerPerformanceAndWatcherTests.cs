@@ -103,6 +103,52 @@ public sealed class ExplorerPerformanceAndWatcherTests : IDisposable
     }
 
     [Fact]
+    public async Task RefreshLibraryBadgesAsync_AppliesBadgesAndQuickAccess()
+    {
+        // PERF-08: la variante async aplica el mismo resultado que la sync
+        // (snapshot SQLite y Directory.Exists fuera del hilo de la UI).
+        var (vm, libRepo, _) = CreateHarness("lib_cache_async.db");
+        var folder = Path.Combine(_tempDir, "BooksDirAsync");
+        Directory.CreateDirectory(folder);
+        var filePath = CreateValidCbz(folder, "01.cbz");
+
+        vm.NavigateTo(folder, recordHistory: false);
+        vm.EnqueueWatcherChangeForTest(WatcherChangeTypes.Created, filePath);
+        vm.ProcessPendingFsChanges();
+
+        var item = Assert.Single(vm.Files);
+        Assert.False(item.IsInLibrary);
+
+        libRepo.TouchOpened(filePath, 10, new ComicImageSettings());
+        await vm.RefreshLibraryBadgesAsync();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs(); // aplica el QuickAccess posteado
+
+        Assert.True(item.IsInLibrary);
+        Assert.Contains(vm.QuickAccess, q => string.Equals(q.FolderPath, folder, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task InvalidateLibraryCache_WarmsSnapshotInBackground()
+    {
+        // PERF-09: al invalidar, el snapshot se precalienta en background sin
+        // necesidad de ninguna llamada desde la UI.
+        var (vm, libRepo, _) = CreateHarness("cache_warm.db");
+        var folder = Path.Combine(_tempDir, "WarmDir");
+        Directory.CreateDirectory(folder);
+        CreateValidCbz(folder, "01.cbz");
+        libRepo.TouchOpened(Path.Combine(folder, "01.cbz"), 1, new ComicImageSettings());
+
+        vm.InvalidateLibraryCache();
+        Assert.False(vm.IsLibraryCacheWarm);
+
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (!vm.IsLibraryCacheWarm && DateTime.UtcNow < deadline)
+            await Task.Delay(50);
+
+        Assert.True(vm.IsLibraryCacheWarm); // precalentado en background
+    }
+
+    [Fact]
     public void IncrementalWatcher_IgnoresUnsupportedFilesAndPreservesSelectionAcrossCreateRenameDelete()
     {
         var (vm, _, _) = CreateHarness("inc_watcher.db");

@@ -691,8 +691,16 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     {
         DisplayRows.Clear();
         int cols = Math.Max(1, ColumnsPerRow);
-        for (int i = 0; i < DisplayItems.Count; i += cols)
-            DisplayRows.Add(DisplayItems.Skip(i).Take(cols).ToList());
+        // PERF-05: troceado O(n) por índice (Skip(i) era O(n²) en cada rebuild).
+        int n = DisplayItems.Count;
+        for (int i = 0; i < n; i += cols)
+        {
+            int rowSize = Math.Min(cols, n - i);
+            var row = new List<ViewModelBase>(rowSize);
+            for (int j = 0; j < rowSize; j++)
+                row.Add(DisplayItems[i + j]);
+            DisplayRows.Add(row);
+        }
     }
 
     public ObservableCollection<LibraryBreadcrumbItem> Breadcrumbs { get; } = [];
@@ -807,7 +815,50 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         SetCardScaleIndex(next, persist: true);
     }
 
-    partial void OnSearchQueryChanged(string value) { if (!_suppressFilterRebuild) RebuildDisplayItems(); }
+    // PERF-05: debounce del buscador (igual que el Explorador). El TextBox sigue
+    // vinculando SearchQuery al instante; lo que se difiere es la reconstrucción.
+    private DispatcherTimer? _searchDebounce;
+    internal int SearchDebounceMs { get; set; } = 180;
+
+    partial void OnSearchQueryChanged(string value)
+    {
+        if (_suppressFilterRebuild)
+        {
+            _searchDebounce?.Stop();
+            return;
+        }
+        if (string.IsNullOrEmpty(value) || SearchDebounceMs <= 0)
+        {
+            // Borrar la búsqueda debe mostrar todo de inmediato.
+            _searchDebounce?.Stop();
+            RebuildDisplayItems();
+            return;
+        }
+
+        if (_searchDebounce is null)
+        {
+            _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(SearchDebounceMs) };
+            _searchDebounce.Tick += (_, _) =>
+            {
+                _searchDebounce!.Stop();
+                RebuildDisplayItems();
+            };
+        }
+        _searchDebounce.Interval = TimeSpan.FromMilliseconds(SearchDebounceMs);
+        _searchDebounce.Stop();
+        _searchDebounce.Start();
+    }
+
+    /// <summary>Ejecuta la rebuild pendiente del debounce (tests y flush forzado).</summary>
+    internal void FlushSearchDebounce()
+    {
+        RebuildDisplayItems();
+    }
+
+    // Contador de reconstrucciones para pruebas del debounce (PERF-05).
+    private int _displayRebuildCount;
+    internal int DisplayRebuildCount => _displayRebuildCount;
+
     partial void OnSortIndexChanged(int value) { if (!_suppressFilterRebuild) RebuildDisplayItems(); }
     partial void OnReadingStateFilterIndexChanged(int value) { if (!_suppressFilterRebuild) RebuildDisplayItems(); }
     partial void OnFavoritesOnlyChanged(bool value) { if (!_suppressFilterRebuild) RebuildDisplayItems(); }
@@ -1000,6 +1051,11 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
 
     private void RebuildDisplayItems()
     {
+        // Una reconstrucción inmediata (filtro, orden, flush…) cancela la pendiente
+        // del debounce y cuenta la rebuild (PERF-05).
+        _searchDebounce?.Stop();
+        _displayRebuildCount++;
+
         // Marcar las tarjetas viejas como desconectadas (para que sus
         // decodificados en vuelo liberen su bitmap) y liberar sus bitmaps
         // DESPUÉS de que la UI procese el Clear (prioridad Background),
@@ -1587,6 +1643,54 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         if (paths.Count == 0) return;
         _libraryRepo.SetItemsCollection(paths, collectionId);
         Refresh();
+    }
+
+    // UI-01: variantes async (menú contextual): escrituras SQLite en background
+    // y refresco con RefreshAsync. No lanzan: los errores se loguean.
+
+    public async Task SetFavoritesForPathsAsync(IReadOnlyList<string> paths, bool isFavorite)
+    {
+        if (paths.Count == 0) return;
+        try
+        {
+            await Task.Run(() => _libraryRepo.SetFavorites(paths, isFavorite));
+        }
+        catch (Exception ex)
+        {
+            _log.Error("Library", "Error al marcar favoritos", ex);
+            return;
+        }
+        await RefreshAsync();
+    }
+
+    public async Task SetReadingStateForPathsAsync(IReadOnlyList<string> paths, LibraryReadingState state)
+    {
+        if (paths.Count == 0) return;
+        try
+        {
+            await Task.Run(() => _libraryRepo.SetReadingStates(paths, state));
+        }
+        catch (Exception ex)
+        {
+            _log.Error("Library", "Error al cambiar el estado de lectura", ex);
+            return;
+        }
+        await RefreshAsync();
+    }
+
+    public async Task MovePathsToCollectionAsync(IReadOnlyList<string> paths, long? collectionId)
+    {
+        if (paths.Count == 0) return;
+        try
+        {
+            await Task.Run(() => _libraryRepo.SetItemsCollection(paths, collectionId));
+        }
+        catch (Exception ex)
+        {
+            _log.Error("Library", "Error al mover a la colección", ex);
+            return;
+        }
+        await RefreshAsync();
     }
 
     public bool CanDropSelectionOnCollection(

@@ -62,6 +62,7 @@ public sealed class LibraryCollectionIndexTests : IDisposable
         _ = CreateItem("parent_b_item.cbz", parentB.Id);
 
         var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc, null!);
+        vm.SearchDebounceMs = 0; // PERF-05: rebuild inmediata en tests de búsqueda
         vm.Refresh();
 
         var rootCols = vm.DisplayItems.OfType<LibraryCollectionCardViewModel>().ToList();
@@ -74,7 +75,7 @@ public sealed class LibraryCollectionIndexTests : IDisposable
         Assert.Equal(1, parentBCard.ItemCount);
         Assert.Single(vm.DisplayItems.OfType<LibraryCardViewModel>());
 
-        // Navegación dentro de ParentA y ChildA1
+        // NavegaciÃ³n dentro de ParentA y ChildA1
         vm.EnterCollection(parentA.Id);
         var parentAChildren = vm.DisplayItems.OfType<LibraryCollectionCardViewModel>().ToList();
         Assert.Equal(2, parentAChildren.Count);
@@ -84,7 +85,7 @@ public sealed class LibraryCollectionIndexTests : IDisposable
         Assert.Equal(1, parentAChildren.Single(c => c.Id == childA2.Id).ItemCount);
         Assert.Single(vm.DisplayItems.OfType<LibraryCardViewModel>());
 
-        // Búsqueda dentro de ParentA encuentra subcolección nieta y obra nieta
+        // BÃºsqueda dentro de ParentA encuentra subcolecciÃ³n nieta y obra nieta
         vm.SearchQuery = "GrandChildA1a";
         var searchedCol = Assert.Single(vm.DisplayItems.OfType<LibraryCollectionCardViewModel>());
         Assert.Equal(grandChildA1a.Id, searchedCol.Id);
@@ -99,14 +100,14 @@ public sealed class LibraryCollectionIndexTests : IDisposable
         Assert.Equal(grandChildA1a.Id, gcCard.Id);
         Assert.Equal(1, gcCard.ItemCount);
 
-        // Mutación: mover obra de ParentA a ParentB y volver a raíz
+        // MutaciÃ³n: mover obra de ParentA a ParentB y volver a raÃ­z
         vm.GoHome();
         vm.MovePathsToCollection([parentAItem], parentB.Id);
         rootCols = vm.DisplayItems.OfType<LibraryCollectionCardViewModel>().ToList();
         Assert.Equal(3, rootCols.Single(c => c.Id == parentA.Id).ItemCount);
         Assert.Equal(2, rootCols.Single(c => c.Id == parentB.Id).ItemCount);
 
-        // Mutación: mover subcolección ChildA1 (con 2 obras) bajo ParentB
+        // MutaciÃ³n: mover subcolecciÃ³n ChildA1 (con 2 obras) bajo ParentB
         vm.MoveCollectionToParent(childA1.Id, parentB.Id);
         rootCols = vm.DisplayItems.OfType<LibraryCollectionCardViewModel>().ToList();
         Assert.Equal(1, rootCols.Single(c => c.Id == parentA.Id).SubCollectionCount);
@@ -145,6 +146,7 @@ public sealed class LibraryCollectionIndexTests : IDisposable
         }
 
         var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc, null!);
+        vm.SearchDebounceMs = 0; // PERF-05: rebuild inmediata en tests de búsqueda
         vm.Refresh();
 
         var rootCards = vm.DisplayItems.OfType<LibraryCollectionCardViewModel>().ToList();
@@ -156,7 +158,7 @@ public sealed class LibraryCollectionIndexTests : IDisposable
             Assert.Equal(60, card.ItemCount);
         }
 
-        // Reconstrucciones por búsqueda repetida mantienen conteos y resultados exactos
+        // Reconstrucciones por bÃºsqueda repetida mantienen conteos y resultados exactos
         vm.SearchQuery = "Child_03_02";
         var filteredCol = Assert.Single(vm.DisplayItems.OfType<LibraryCollectionCardViewModel>());
         Assert.Equal("Child_03_02", filteredCol.Name);

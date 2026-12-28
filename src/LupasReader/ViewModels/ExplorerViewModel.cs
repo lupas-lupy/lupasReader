@@ -417,6 +417,27 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             _cachedLibraryEntries = null;
             _cachedLibraryMap = null;
         }
+
+        // PERF-09: precalienta el snapshot en background para que el flush del
+        // watcher (ProcessPendingFsChanges) no pague el GetAll en el hilo de la UI.
+        if (!_disposed)
+        {
+            _ = Task.Run(() =>
+            {
+                try { GetLibrarySnapshot(); }
+                catch (Exception ex) { _log?.Warn("Explorer", "No se pudo precalentar el snapshot de biblioteca", ex); }
+            });
+        }
+    }
+
+    /// <summary>Caché de biblioteca ya cargada (PERF-09; verificación en tests).</summary>
+    internal bool IsLibraryCacheWarm
+    {
+        get
+        {
+            lock (_libraryCacheLock)
+                return _cachedLibraryEntries is not null && _cachedLibraryMap is not null;
+        }
     }
 
     private (IReadOnlyList<LibraryEntry> Entries, Dictionary<string, LibraryEntry> Map) GetLibrarySnapshot()
@@ -442,6 +463,25 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     {
         InvalidateLibraryCache();
         var (_, libMap) = GetLibrarySnapshot();
+        ApplyLibraryBadges(libMap);
+        RefreshQuickAccess();
+    }
+
+    /// <summary>
+    /// PERF-08: variante off-UI — la lectura SQLite del snapshot y los
+    /// Directory.Exists del acceso rápido corren en background; badges y
+    /// QuickAccess se aplican de vuelta en el hilo de la UI.
+    /// </summary>
+    public async Task RefreshLibraryBadgesAsync()
+    {
+        InvalidateLibraryCache();
+        var (_, libMap) = await Task.Run(() => GetLibrarySnapshot());
+        ApplyLibraryBadges(libMap);
+        await RefreshQuickAccessAsync();
+    }
+
+    private void ApplyLibraryBadges(IReadOnlyDictionary<string, LibraryEntry> libMap)
+    {
         foreach (var file in _allFilesInDir)
         {
             if (libMap.TryGetValue(file.FilePath, out var entry))
@@ -457,7 +497,6 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                 file.ReadingProgressPercent = 0;
             }
         }
-        RefreshQuickAccess();
     }
 
     public void RefreshDrives()

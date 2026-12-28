@@ -120,8 +120,11 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         _pitch = pitch;
         _paragraphPauseMs = paragraphPauseMs;
 
-        IsFfmpegAvailable = !string.IsNullOrEmpty(FfmpegHelper.FindFfmpegPath());
-        _formatIndex = IsFfmpegAvailable ? 0 : 2;
+        // PERF-10: la disponibilidad de FFmpeg se resuelve en background — la
+        // primera extracción del binario embebido (decenas de MB) no debe
+        // bloquear la UI al abrir el diálogo. WAV queda seleccionable de inmediato.
+        _formatIndex = 2;
+        _ = ResolveFfmpegAvailabilityAsync();
 
         for (int i = 0; i < book.Chapters.Count; i++)
         {
@@ -181,6 +184,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
 
     partial void OnFormatIndexChanged(int value)
     {
+        _formatTouchedByUser = true;
         ResetCompleted();
         OnPropertyChanged(nameof(IsMp3Selected));
         OnPropertyChanged(nameof(IsM4bSelected));
@@ -244,6 +248,35 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         OnPropertyChanged(nameof(NeedsFfmpeg));
         OnPropertyChanged(nameof(CanStartExport));
         OnPropertyChanged(nameof(CanClickPrimaryButton));
+    }
+
+    // PERF-10: detección asíncrona de FFmpeg (extracción embebida fuera de UI).
+    private bool _formatTouchedByUser;
+    private volatile bool _ffmpegCheckCompleted;
+    internal bool IsFfmpegCheckCompleted => _ffmpegCheckCompleted;
+
+    private async Task ResolveFfmpegAvailabilityAsync()
+    {
+        try
+        {
+            string? path = await Task.Run(() => FfmpegHelper.FindFfmpegPath());
+            // Aplicación en el hilo de la UI (evita pisar colecciones observables
+            // del constructor desde el hilo de continuación del Task.Run).
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                IsFfmpegAvailable = !string.IsNullOrEmpty(path);
+                if (IsFfmpegAvailable && !_formatTouchedByUser)
+                    FormatIndex = 0; // restaura el formato por defecto (MP3)
+            });
+        }
+        catch
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => IsFfmpegAvailable = false);
+        }
+        finally
+        {
+            _ffmpegCheckCompleted = true;
+        }
     }
 
     partial void OnIsDownloadingFfmpegChanged(bool value)

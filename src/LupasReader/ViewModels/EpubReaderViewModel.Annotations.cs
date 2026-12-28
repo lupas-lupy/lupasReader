@@ -106,6 +106,24 @@ public sealed partial class EpubReaderViewModel
         return -1;
     }
 
+    /// <summary>
+    /// UI-02: resolución del índice de bloque para una selección de texto.
+    /// Solo acepta coincidencia única: 0 o varias coincidencias → -1
+    /// (sin anclar; evita pintar la primera ocurrencia de un texto repetido).
+    /// </summary>
+    internal int ResolveUniqueBlockIndexByText(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return -1;
+        int found = -1;
+        for (int i = 0; i < _chapterBlocks.Count; i++)
+        {
+            if (!ExtractPlainText(_chapterBlocks[i]).Contains(text, StringComparison.Ordinal)) continue;
+            if (found >= 0) return -1; // ambigua: el texto aparece en varios bloques
+            found = i;
+        }
+        return found;
+    }
+
     public EbookHighlightEntry? AddHighlight(
         int chapterBlockIndex,
         int startChar,
@@ -116,6 +134,13 @@ public sealed partial class EpubReaderViewModel
         int endBlockIndex = -1)
     {
         if (_annotationRepo is null || string.IsNullOrWhiteSpace(selectedText)) return null;
+        // UI-02: un resaltaje sin bloque anclado no se puede pintar nunca;
+        // persistirlo crearía una anotación fantasma en la BD.
+        if (chapterBlockIndex < 0)
+        {
+            _logService?.Warn("EpubReader", "Resaltaje descartado: la selección no está anclada a un bloque identificable");
+            return null;
+        }
         var entry = _annotationRepo.AddHighlight(
             BookPath,
             CurrentChapterIndex,

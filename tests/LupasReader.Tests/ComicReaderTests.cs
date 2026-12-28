@@ -1953,6 +1953,7 @@ public sealed class ComicReaderTests : IDisposable
         libRepo.TouchOpened(f3, 10, new ComicImageSettings(), new ComicMetadata { Title = "Dune", Writer = "Frank Herbert" });
 
         var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc, null!);
+        vm.SearchDebounceMs = 0; // PERF-05: rebuild inmediata en tests de búsqueda
         vm.Refresh();
         Assert.Equal(3, vm.DisplayItems.Count);
 
@@ -2045,6 +2046,7 @@ public sealed class ComicReaderTests : IDisposable
         libRepo.CreateCollection("Col 2");
 
         var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc, null!);
+        vm.SearchDebounceMs = 0; // PERF-05: rebuild inmediata en tests de búsqueda
         vm.Refresh();
 
         var cols = vm.DisplayItems.OfType<LibraryCollectionCardViewModel>().ToList();
@@ -2144,6 +2146,7 @@ public sealed class ComicReaderTests : IDisposable
         Assert.False(libRepo.MoveCollection(dc.Id, batman.Id));
 
         var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc, null!);
+        vm.SearchDebounceMs = 0; // PERF-05: rebuild inmediata en tests de búsqueda
         vm.Refresh();
 
         // Raíz muestra solo DC y Marvel
@@ -2244,6 +2247,7 @@ public sealed class ComicReaderTests : IDisposable
 
         var existing = libRepo.CreateCollection("Marvel");
         var vm = new LibraryViewModel(libRepo, settingsRepo, settings, loc, null!);
+        vm.SearchDebounceMs = 0; // PERF-05: rebuild inmediata en tests de búsqueda
         vm.Refresh();
 
         vm.BeginCreateCollectionForMovingCollection(existing.Id);

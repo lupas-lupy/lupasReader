@@ -26,6 +26,10 @@ public sealed class LibraryBackupCollection
     public long Id { get; set; }
     public long? ParentId { get; set; }
     public string Name { get; set; } = "";
+
+    /// <summary>Portada custom de la colección (PERS-01). Nullable: los respaldos
+    /// anteriores a este campo no lo incluyen y las colecciones sin portada lo serializan como ausente.</summary>
+    public byte[]? CustomCoverBytes { get; set; }
 }
 
 public sealed class LibraryBackupItem
@@ -145,7 +149,7 @@ public sealed class LibraryBackupService
             {
                 cmd.Transaction = tx;
                 cmd.CommandText = """
-                    SELECT Id, Name, ParentCollectionId
+                    SELECT Id, Name, ParentCollectionId, CustomCoverBlob
                     FROM LibraryCollections
                     ORDER BY Id ASC;
                     """;
@@ -156,7 +160,8 @@ public sealed class LibraryBackupService
                     {
                         Id = r.GetInt64(0),
                         Name = r.GetString(1),
-                        ParentId = r.IsDBNull(2) ? null : r.GetInt64(2)
+                        ParentId = r.IsDBNull(2) ? null : r.GetInt64(2),
+                        CustomCoverBytes = r.IsDBNull(3) ? null : (byte[])r.GetValue(3)
                     });
                 }
             }
@@ -436,6 +441,23 @@ public sealed class LibraryBackupService
                         collectionMap[c.Id] = InsertCollection(conn, tx, c.Name, null);
                     pending.Clear();
                 }
+            }
+
+            // ── Portadas custom de colecciones (PERS-01) ──
+            // No son regenerables (pueden provenir de un archivo externo arbitrario),
+            // así que viajan en el respaldo y se reescriben sobre las filas nuevas.
+            foreach (var c in validCollections)
+            {
+                if (c.CustomCoverBytes is not { Length: > 0 })
+                    continue;
+                if (!collectionMap.TryGetValue(c.Id, out var newId))
+                    continue;
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "UPDATE LibraryCollections SET CustomCoverBlob = $blob WHERE Id = $id;";
+                cmd.Parameters.Add("$blob", SqliteType.Blob).Value = c.CustomCoverBytes;
+                cmd.Parameters.AddWithValue("$id", newId);
+                cmd.ExecuteNonQuery();
             }
 
             // ── Elementos ──
