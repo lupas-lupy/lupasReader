@@ -29,25 +29,28 @@ public sealed class LibraryRepository
     public List<LibraryEntry> GetAll()
     {
         var list = new List<LibraryEntry>();
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            var tagMap = LoadAllItemTagsMap(conn);
+        using var conn = _db.CreateConnection();
+        var tagMap = LoadAllItemTagsMap(conn);
 
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"""
-                SELECT {LibraryBaseSelectColumns}
-                FROM Library
-                ORDER BY LastOpenedUtc DESC;
-                """;
-            using var reader = cmd.ExecuteReader();
-            while (reader.Read())
-            {
-                var fp = reader.GetString(0);
-                var tags = tagMap.TryGetValue(fp, out var existingTags) ? existingTags : [];
-                list.Add(ReadLibraryEntry(reader, tags, includeCover: false));
-            }
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            SELECT {LibraryBaseSelectColumns}
+            FROM Library
+            ORDER BY LastOpenedUtc DESC;
+            """;
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var fp = reader.GetString(0);
+            var tags = tagMap.TryGetValue(fp, out var existingTags) ? existingTags : [];
+            list.Add(ReadLibraryEntry(reader, tags, includeCover: false));
         }
+
+        // PERF-01: el título exige Directory.Exists por fila; se calcula fuera
+        // del lock global para no sostenerlo durante I/O de filesystem.
+        foreach (var entry in list)
+            entry.Title = ComputeTitle(entry.FilePath);
+
         return list;
     }
 
@@ -56,54 +59,45 @@ public sealed class LibraryRepository
     /// <summary>Rutas de elementos con portada almacenada (consulta ligera, sin BLOBs).</summary>
     public HashSet<string> GetCoveredPaths()
     {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT FilePath FROM Library WHERE CoverBlob IS NOT NULL;";
-            using var r = cmd.ExecuteReader();
-            var set = new HashSet<string>(OperatingSystem.IsWindows()
-                ? StringComparer.OrdinalIgnoreCase
-                : StringComparer.Ordinal);
-            while (r.Read())
-                set.Add(r.GetString(0));
-            return set;
-        }
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT FilePath FROM Library WHERE CoverBlob IS NOT NULL;";
+        using var r = cmd.ExecuteReader();
+        var set = new HashSet<string>(OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal);
+        while (r.Read())
+            set.Add(r.GetString(0));
+        return set;
     }
 
     /// <summary>Portada (JPEG) de un elemento, o null si no tiene. Consulta puntual.</summary>
     public byte[]? GetCoverBytes(string filePath)
     {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"SELECT CoverBlob FROM Library {PathWhereClause};";
-            cmd.Parameters.AddWithValue("$fp", filePath);
-            using var r = cmd.ExecuteReader();
-            return r.Read() && !r.IsDBNull(0) ? (byte[])r.GetValue(0) : null;
-        }
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT CoverBlob FROM Library {PathWhereClause};";
+        cmd.Parameters.AddWithValue("$fp", filePath);
+        using var r = cmd.ExecuteReader();
+        return r.Read() && !r.IsDBNull(0) ? (byte[])r.GetValue(0) : null;
     }
 
     public LibraryEntry? GetByPath(string filePath)
     {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"""
-                SELECT {LibraryBaseSelectColumns}, CoverBlob
-                FROM Library {PathWhereClause}
-                LIMIT 1;
-                """;
-            cmd.Parameters.AddWithValue("$fp", filePath);
-            using var reader = cmd.ExecuteReader();
-            if (!reader.Read()) return null;
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            SELECT {LibraryBaseSelectColumns}, CoverBlob
+            FROM Library {PathWhereClause}
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$fp", filePath);
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read()) return null;
 
-            var storedPath = reader.GetString(0);
-            var tags = LoadItemTags(conn, storedPath);
-            return ReadLibraryEntry(reader, tags, includeCover: true);
-        }
+        var storedPath = reader.GetString(0);
+        var tags = LoadItemTags(conn, storedPath);
+        return ReadLibraryEntry(reader, tags, includeCover: true);
     }
 
     private LibraryEntry ReadLibraryEntry(SqliteDataReader reader, List<string> tags, bool includeCover)
@@ -126,9 +120,7 @@ public sealed class LibraryRepository
         return new LibraryEntry
         {
             FilePath = fp,
-            Title = Directory.Exists(fp)
-                ? Path.GetFileName(fp.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-                : Path.GetFileNameWithoutExtension(fp),
+            Title = ComputeTitle(fp),
             CurrentPage = currentPage,
             TotalPages = totalPages,
             CoverBytes = cover,
@@ -141,6 +133,17 @@ public sealed class LibraryRepository
             Tags = tags,
             LastOpenedUtc = lastUtc
         };
+    }
+
+    /// <summary>
+    /// Título de la entrada: nombre de carpeta si la ruta es un directorio,
+    /// nombre de archivo sin extensión en caso contrario.
+    /// </summary>
+    public static string ComputeTitle(string filePath)
+    {
+        return Directory.Exists(filePath)
+            ? Path.GetFileName(filePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            : Path.GetFileNameWithoutExtension(filePath);
     }
 
     private T? DeserializeJson<T>(string? json, string filePath) where T : class
@@ -159,178 +162,157 @@ public sealed class LibraryRepository
 
     public void TouchOpened(string filePath, int totalPages, ComicImageSettings defaultImageSettings, ComicMetadata? metadata = null)
     {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, null, filePath);
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                INSERT INTO Library (FilePath, CurrentPage, TotalPages, ImageSettingsJson, MetadataJson, LastOpenedUtc)
-                VALUES ($fp, 0, $total, $json, $meta, $now)
-                ON CONFLICT(FilePath) DO UPDATE SET
-                    TotalPages = excluded.TotalPages,
-                    LastOpenedUtc = excluded.LastOpenedUtc,
-                    ImageSettingsJson = COALESCE(Library.ImageSettingsJson, excluded.ImageSettingsJson),
-                    MetadataJson = COALESCE(Library.MetadataJson, excluded.MetadataJson);
-                """;
-            cmd.Parameters.AddWithValue("$fp", canonicalPath);
-            cmd.Parameters.AddWithValue("$total", totalPages);
-            cmd.Parameters.AddWithValue("$json", JsonSerializer.Serialize(defaultImageSettings));
-            cmd.Parameters.AddWithValue("$meta", metadata is null ? DBNull.Value : JsonSerializer.Serialize(metadata));
-            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-            cmd.ExecuteNonQuery();
-        }
+        using var conn = _db.CreateConnection();
+        string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, null, filePath);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO Library (FilePath, CurrentPage, TotalPages, ImageSettingsJson, MetadataJson, LastOpenedUtc)
+            VALUES ($fp, 0, $total, $json, $meta, $now)
+            ON CONFLICT(FilePath) DO UPDATE SET
+                TotalPages = excluded.TotalPages,
+                LastOpenedUtc = excluded.LastOpenedUtc,
+                ImageSettingsJson = COALESCE(Library.ImageSettingsJson, excluded.ImageSettingsJson),
+                MetadataJson = COALESCE(Library.MetadataJson, excluded.MetadataJson);
+            """;
+        cmd.Parameters.AddWithValue("$fp", canonicalPath);
+        cmd.Parameters.AddWithValue("$total", totalPages);
+        cmd.Parameters.AddWithValue("$json", JsonSerializer.Serialize(defaultImageSettings));
+        cmd.Parameters.AddWithValue("$meta", metadata is null ? DBNull.Value : JsonSerializer.Serialize(metadata));
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        cmd.ExecuteNonQuery();
     }
 
     public void UpdateProgress(string filePath, int currentPage, int totalPages)
     {
         var state = ComputeReadingStateFromProgress(currentPage, totalPages);
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, null, filePath);
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                INSERT INTO Library (FilePath, CurrentPage, TotalPages, ReadingState, LastOpenedUtc)
-                VALUES ($fp, $page, $total, $state, $now)
-                ON CONFLICT(FilePath) DO UPDATE SET
-                    CurrentPage = excluded.CurrentPage,
-                    TotalPages = excluded.TotalPages,
-                    ReadingState = excluded.ReadingState,
-                    LastOpenedUtc = excluded.LastOpenedUtc;
-                """;
-            cmd.Parameters.AddWithValue("$fp", canonicalPath);
-            cmd.Parameters.AddWithValue("$page", currentPage);
-            cmd.Parameters.AddWithValue("$total", totalPages);
-            cmd.Parameters.AddWithValue("$state", (int)state);
-            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-            cmd.ExecuteNonQuery();
-        }
+        using var conn = _db.CreateConnection();
+        string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, null, filePath);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO Library (FilePath, CurrentPage, TotalPages, ReadingState, LastOpenedUtc)
+            VALUES ($fp, $page, $total, $state, $now)
+            ON CONFLICT(FilePath) DO UPDATE SET
+                CurrentPage = excluded.CurrentPage,
+                TotalPages = excluded.TotalPages,
+                ReadingState = excluded.ReadingState,
+                LastOpenedUtc = excluded.LastOpenedUtc;
+            """;
+        cmd.Parameters.AddWithValue("$fp", canonicalPath);
+        cmd.Parameters.AddWithValue("$page", currentPage);
+        cmd.Parameters.AddWithValue("$total", totalPages);
+        cmd.Parameters.AddWithValue("$state", (int)state);
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        cmd.ExecuteNonQuery();
     }
 
     public void UpdateCoverIfMissing(string filePath, byte[] coverJpegBytes)
     {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"""
-                UPDATE Library
-                SET CoverBlob = $blob
-                {PathWhereClause} AND CoverBlob IS NULL;
-                """;
-            cmd.Parameters.AddWithValue("$fp", filePath);
-            cmd.Parameters.Add("$blob", SqliteType.Blob).Value = coverJpegBytes;
-            cmd.ExecuteNonQuery();
-        }
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            UPDATE Library
+            SET CoverBlob = $blob
+            {PathWhereClause} AND CoverBlob IS NULL;
+            """;
+        cmd.Parameters.AddWithValue("$fp", filePath);
+        cmd.Parameters.Add("$blob", SqliteType.Blob).Value = coverJpegBytes;
+        cmd.ExecuteNonQuery();
     }
 
     public void UpdateCover(string filePath, byte[] coverJpegBytes)
     {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"""
-                UPDATE Library
-                SET CoverBlob = $blob
-                {PathWhereClause};
-                """;
-            cmd.Parameters.AddWithValue("$fp", filePath);
-            cmd.Parameters.Add("$blob", SqliteType.Blob).Value = coverJpegBytes;
-            cmd.ExecuteNonQuery();
-        }
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            UPDATE Library
+            SET CoverBlob = $blob
+            {PathWhereClause};
+            """;
+        cmd.Parameters.AddWithValue("$fp", filePath);
+        cmd.Parameters.Add("$blob", SqliteType.Blob).Value = coverJpegBytes;
+        cmd.ExecuteNonQuery();
     }
 
     public void SaveImageSettings(string filePath, ComicImageSettings? settings)
     {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"""
-                UPDATE Library
-                SET ImageSettingsJson = $json
-                {PathWhereClause};
-                """;
-            cmd.Parameters.AddWithValue("$fp", filePath);
-            cmd.Parameters.AddWithValue("$json", settings is null ? DBNull.Value : JsonSerializer.Serialize(settings));
-            cmd.ExecuteNonQuery();
-        }
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            UPDATE Library
+            SET ImageSettingsJson = $json
+            {PathWhereClause};
+            """;
+        cmd.Parameters.AddWithValue("$fp", filePath);
+        cmd.Parameters.AddWithValue("$json", settings is null ? DBNull.Value : JsonSerializer.Serialize(settings));
+        cmd.ExecuteNonQuery();
     }
 
     public void SaveEbookSettings(string filePath, EbookReaderSettings? settings)
     {
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        var jsonVal = settings is null ? (object)DBNull.Value : JsonSerializer.Serialize(settings);
+        using (var cmd = conn.CreateCommand())
         {
-            using var conn = _db.CreateConnection();
-            var jsonVal = settings is null ? (object)DBNull.Value : JsonSerializer.Serialize(settings);
-            using (var cmd = conn.CreateCommand())
-            {
-                cmd.CommandText = $"""
-                    UPDATE Library
-                    SET EbookSettingsJson = $json
-                    {PathWhereClause};
-                    """;
-                cmd.Parameters.AddWithValue("$fp", filePath);
-                cmd.Parameters.AddWithValue("$json", jsonVal);
-                int affected = cmd.ExecuteNonQuery();
-                if (affected > 0) return;
-            }
-
-            using var insertCmd = conn.CreateCommand();
-            insertCmd.CommandText = """
-                INSERT INTO Library (FilePath, CurrentPage, TotalPages, EbookSettingsJson, LastOpenedUtc)
-                VALUES ($fp, 0, 0, $json, $now)
-                ON CONFLICT(FilePath) DO UPDATE SET EbookSettingsJson = excluded.EbookSettingsJson;
+            cmd.CommandText = $"""
+                UPDATE Library
+                SET EbookSettingsJson = $json
+                {PathWhereClause};
                 """;
-            insertCmd.Parameters.AddWithValue("$fp", filePath);
-            insertCmd.Parameters.AddWithValue("$json", jsonVal);
-            insertCmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-            insertCmd.ExecuteNonQuery();
+            cmd.Parameters.AddWithValue("$fp", filePath);
+            cmd.Parameters.AddWithValue("$json", jsonVal);
+            int affected = cmd.ExecuteNonQuery();
+            if (affected > 0) return;
         }
+
+        using var insertCmd = conn.CreateCommand();
+        insertCmd.CommandText = """
+            INSERT INTO Library (FilePath, CurrentPage, TotalPages, EbookSettingsJson, LastOpenedUtc)
+            VALUES ($fp, 0, 0, $json, $now)
+            ON CONFLICT(FilePath) DO UPDATE SET EbookSettingsJson = excluded.EbookSettingsJson;
+            """;
+        insertCmd.Parameters.AddWithValue("$fp", filePath);
+        insertCmd.Parameters.AddWithValue("$json", jsonVal);
+        insertCmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        insertCmd.ExecuteNonQuery();
     }
 
     public void Remove(string filePath)
     {
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var tx = conn.BeginTransaction();
+        using (var cmd = conn.CreateCommand())
         {
-            using var conn = _db.CreateConnection();
-            using var tx = conn.BeginTransaction();
-            using (var cmd = conn.CreateCommand())
-            {
-                cmd.Transaction = tx;
-                cmd.CommandText = $"DELETE FROM Library {PathWhereClause};";
-                cmd.Parameters.AddWithValue("$fp", filePath);
-                cmd.ExecuteNonQuery();
-            }
-            using (var cmdTags = conn.CreateCommand())
-            {
-                cmdTags.Transaction = tx;
-                cmdTags.CommandText = $"DELETE FROM LibraryItemTags {PathWhereClause};";
-                cmdTags.Parameters.AddWithValue("$fp", filePath);
-                cmdTags.ExecuteNonQuery();
-            }
-            using (var cmdCache = conn.CreateCommand())
-            {
-                cmdCache.Transaction = tx;
-                cmdCache.CommandText = $"DELETE FROM ThumbnailCache {PathWhereClause};";
-                cmdCache.Parameters.AddWithValue("$fp", filePath);
-                cmdCache.ExecuteNonQuery();
-            }
-            using (var cmdNotes = conn.CreateCommand())
-            {
-                cmdNotes.Transaction = tx;
-                cmdNotes.CommandText = $"""
-                    DELETE FROM EbookBookmarks {PathWhereClause};
-                    DELETE FROM ComicBookmarks {PathWhereClause};
-                    DELETE FROM EbookHighlights {PathWhereClause};
-                    """;
-                cmdNotes.Parameters.AddWithValue("$fp", filePath);
-                cmdNotes.ExecuteNonQuery();
-            }
-            tx.Commit();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"DELETE FROM Library {PathWhereClause};";
+            cmd.Parameters.AddWithValue("$fp", filePath);
+            cmd.ExecuteNonQuery();
         }
+        using (var cmdTags = conn.CreateCommand())
+        {
+            cmdTags.Transaction = tx;
+            cmdTags.CommandText = $"DELETE FROM LibraryItemTags {PathWhereClause};";
+            cmdTags.Parameters.AddWithValue("$fp", filePath);
+            cmdTags.ExecuteNonQuery();
+        }
+        using (var cmdCache = conn.CreateCommand())
+        {
+            cmdCache.Transaction = tx;
+            cmdCache.CommandText = $"DELETE FROM ThumbnailCache {PathWhereClause};";
+            cmdCache.Parameters.AddWithValue("$fp", filePath);
+            cmdCache.ExecuteNonQuery();
+        }
+        using (var cmdNotes = conn.CreateCommand())
+        {
+            cmdNotes.Transaction = tx;
+            cmdNotes.CommandText = $"""
+                DELETE FROM EbookBookmarks {PathWhereClause};
+                DELETE FROM ComicBookmarks {PathWhereClause};
+                DELETE FROM EbookHighlights {PathWhereClause};
+                """;
+            cmdNotes.Parameters.AddWithValue("$fp", filePath);
+            cmdNotes.ExecuteNonQuery();
+        }
+        tx.Commit();
     }
 
     public void RemoveMany(IEnumerable<string> filePaths)
@@ -341,54 +323,48 @@ public sealed class LibraryRepository
             .ToList();
         if (paths.Count == 0) return;
 
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var tx = conn.BeginTransaction();
+        foreach (var fp in paths)
         {
-            using var conn = _db.CreateConnection();
-            using var tx = conn.BeginTransaction();
-            foreach (var fp in paths)
-            {
-                using var cmd = conn.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText = $"""
-                    DELETE FROM Library {PathWhereClause};
-                    DELETE FROM ThumbnailCache {PathWhereClause};
-                    DELETE FROM LibraryItemTags {PathWhereClause};
-                    DELETE FROM EbookBookmarks {PathWhereClause};
-                    DELETE FROM ComicBookmarks {PathWhereClause};
-                    DELETE FROM EbookHighlights {PathWhereClause};
-                    """;
-                cmd.Parameters.AddWithValue("$fp", fp);
-                cmd.ExecuteNonQuery();
-            }
-            tx.Commit();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"""
+                DELETE FROM Library {PathWhereClause};
+                DELETE FROM ThumbnailCache {PathWhereClause};
+                DELETE FROM LibraryItemTags {PathWhereClause};
+                DELETE FROM EbookBookmarks {PathWhereClause};
+                DELETE FROM ComicBookmarks {PathWhereClause};
+                DELETE FROM EbookHighlights {PathWhereClause};
+                """;
+            cmd.Parameters.AddWithValue("$fp", fp);
+            cmd.ExecuteNonQuery();
         }
+        tx.Commit();
     }
 
     public void ClearAll()
     {
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var tx = conn.BeginTransaction();
+        foreach (var sql in new[]
         {
-            using var conn = _db.CreateConnection();
-            using var tx = conn.BeginTransaction();
-            foreach (var sql in new[]
-            {
-                "DELETE FROM Library;",
-                "DELETE FROM LibraryItemTags;",
-                "DELETE FROM LibraryTags;",
-                "DELETE FROM LibraryCollections;",
-                "DELETE FROM ThumbnailCache;",
-                "DELETE FROM ComicBookmarks;",
-                "DELETE FROM EbookBookmarks;",
-                "DELETE FROM EbookHighlights;"
-            })
-            {
-                using var cmd = conn.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText = sql;
-                cmd.ExecuteNonQuery();
-            }
-            tx.Commit();
+            "DELETE FROM Library;",
+            "DELETE FROM LibraryItemTags;",
+            "DELETE FROM LibraryTags;",
+            "DELETE FROM LibraryCollections;",
+            "DELETE FROM ThumbnailCache;",
+            "DELETE FROM ComicBookmarks;",
+            "DELETE FROM EbookBookmarks;",
+            "DELETE FROM EbookHighlights;"
+        })
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
         }
+        tx.Commit();
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -418,21 +394,18 @@ public sealed class LibraryRepository
         var paths = filePaths.Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
         if (paths.Count == 0) return;
 
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var tx = conn.BeginTransaction();
+        foreach (var fp in paths)
         {
-            using var conn = _db.CreateConnection();
-            using var tx = conn.BeginTransaction();
-            foreach (var fp in paths)
-            {
-                using var cmd = conn.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText = $"UPDATE Library SET IsFavorite = $fav {PathWhereClause};";
-                cmd.Parameters.AddWithValue("$fav", isFavorite ? 1 : 0);
-                cmd.Parameters.AddWithValue("$fp", fp);
-                cmd.ExecuteNonQuery();
-            }
-            tx.Commit();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"UPDATE Library SET IsFavorite = $fav {PathWhereClause};";
+            cmd.Parameters.AddWithValue("$fav", isFavorite ? 1 : 0);
+            cmd.Parameters.AddWithValue("$fp", fp);
+            cmd.ExecuteNonQuery();
         }
+        tx.Commit();
     }
 
     public void SetReadingStates(IEnumerable<string> filePaths, LibraryReadingState state)
@@ -440,56 +413,63 @@ public sealed class LibraryRepository
         var paths = filePaths.Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
         if (paths.Count == 0) return;
 
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var tx = conn.BeginTransaction();
+        foreach (var fp in paths)
         {
-            using var conn = _db.CreateConnection();
-            using var tx = conn.BeginTransaction();
-            foreach (var fp in paths)
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = state switch
             {
-                using var cmd = conn.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText = state switch
-                {
-                    LibraryReadingState.Read => $"UPDATE Library SET ReadingState = 2, CurrentPage = CASE WHEN TotalPages > 0 THEN TotalPages - 1 ELSE CurrentPage END {PathWhereClause};",
-                    LibraryReadingState.Unread => $"UPDATE Library SET ReadingState = 0, CurrentPage = 0 {PathWhereClause};",
-                    _ => $"UPDATE Library SET ReadingState = 1 {PathWhereClause};"
-                };
-                cmd.Parameters.AddWithValue("$fp", fp);
-                cmd.ExecuteNonQuery();
-            }
-            tx.Commit();
+                LibraryReadingState.Read => $"UPDATE Library SET ReadingState = 2, CurrentPage = CASE WHEN TotalPages > 0 THEN TotalPages - 1 ELSE CurrentPage END {PathWhereClause};",
+                LibraryReadingState.Unread => $"UPDATE Library SET ReadingState = 0, CurrentPage = 0 {PathWhereClause};",
+                _ => $"UPDATE Library SET ReadingState = 1 {PathWhereClause};"
+            };
+            cmd.Parameters.AddWithValue("$fp", fp);
+            cmd.ExecuteNonQuery();
         }
+        tx.Commit();
     }
 
+    /// <summary>Listado ligero de colecciones: sin BLOBs de portada.
+    /// PERF-06: los BLOBs se cargan bajo demanda con <see cref="GetCollectionCover"/>.</summary>
     public List<LibraryCollection> GetAllCollections()
     {
         var list = new List<LibraryCollection>();
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT Id, Name, CustomCoverBlob IS NOT NULL, CreatedUtc, UpdatedUtc, ParentCollectionId
+            FROM LibraryCollections
+            ORDER BY Name COLLATE NOCASE ASC;
+            """;
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
         {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                SELECT Id, Name, CustomCoverBlob, CreatedUtc, UpdatedUtc, ParentCollectionId
-                FROM LibraryCollections
-                ORDER BY Name COLLATE NOCASE ASC;
-                """;
-            using var reader = cmd.ExecuteReader();
-            while (reader.Read())
+            DateTime.TryParse(reader.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var created);
+            DateTime.TryParse(reader.GetString(4), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var updated);
+            list.Add(new LibraryCollection
             {
-                DateTime.TryParse(reader.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var created);
-                DateTime.TryParse(reader.GetString(4), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var updated);
-                list.Add(new LibraryCollection
-                {
-                    Id = reader.GetInt64(0),
-                    Name = reader.GetString(1),
-                    CustomCoverBytes = reader.IsDBNull(2) ? null : (byte[])reader.GetValue(2),
-                    CreatedUtc = created,
-                    UpdatedUtc = updated,
-                    ParentCollectionId = reader.IsDBNull(5) ? null : reader.GetInt64(5)
-                });
-            }
+                Id = reader.GetInt64(0),
+                Name = reader.GetString(1),
+                HasCustomCover = reader.GetBoolean(2),
+                CreatedUtc = created,
+                UpdatedUtc = updated,
+                ParentCollectionId = reader.IsDBNull(5) ? null : reader.GetInt64(5)
+            });
         }
         return list;
+    }
+
+    /// <summary>Portada custom (BLOB) de una colección, o null si no tiene.</summary>
+    public byte[]? GetCollectionCover(long collectionId)
+    {
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT CustomCoverBlob FROM LibraryCollections WHERE Id = $id;";
+        cmd.Parameters.AddWithValue("$id", collectionId);
+        using var r = cmd.ExecuteReader();
+        return r.Read() && !r.IsDBNull(0) ? (byte[])r.GetValue(0) : null;
     }
 
     public LibraryCollection CreateCollection(string name, long? parentCollectionId = null)
@@ -501,100 +481,94 @@ public sealed class LibraryRepository
         var now = DateTime.UtcNow;
         var nowStr = now.ToString("O", CultureInfo.InvariantCulture);
 
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using (var existingCmd = conn.CreateCommand())
         {
-            using var conn = _db.CreateConnection();
-            using (var existingCmd = conn.CreateCommand())
-            {
-                existingCmd.CommandText = """
-                    SELECT Id, Name, CustomCoverBlob, CreatedUtc, UpdatedUtc, ParentCollectionId
-                    FROM LibraryCollections
-                    WHERE COALESCE(ParentCollectionId, 0) = COALESCE($pid, 0) AND Name = $name COLLATE NOCASE
-                    LIMIT 1;
-                    """;
-                existingCmd.Parameters.AddWithValue("$pid", parentCollectionId.HasValue ? parentCollectionId.Value : DBNull.Value);
-                existingCmd.Parameters.AddWithValue("$name", clean);
-                using var r = existingCmd.ExecuteReader();
-                if (r.Read())
-                {
-                    DateTime.TryParse(r.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var c);
-                    DateTime.TryParse(r.GetString(4), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var u);
-                    return new LibraryCollection
-                    {
-                        Id = r.GetInt64(0),
-                        Name = r.GetString(1),
-                        CustomCoverBytes = r.IsDBNull(2) ? null : (byte[])r.GetValue(2),
-                        CreatedUtc = c,
-                        UpdatedUtc = u,
-                        ParentCollectionId = r.IsDBNull(5) ? null : r.GetInt64(5)
-                    };
-                }
-            }
-
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                INSERT INTO LibraryCollections (Name, ParentCollectionId, CreatedUtc, UpdatedUtc)
-                VALUES ($name, $pid, $now, $now);
-                SELECT last_insert_rowid();
+            existingCmd.CommandText = """
+                SELECT Id, Name, CustomCoverBlob, CreatedUtc, UpdatedUtc, ParentCollectionId
+                FROM LibraryCollections
+                WHERE COALESCE(ParentCollectionId, 0) = COALESCE($pid, 0) AND Name = $name COLLATE NOCASE
+                LIMIT 1;
                 """;
-            cmd.Parameters.AddWithValue("$name", clean);
-            cmd.Parameters.AddWithValue("$pid", parentCollectionId.HasValue ? parentCollectionId.Value : DBNull.Value);
-            cmd.Parameters.AddWithValue("$now", nowStr);
-            long id = (long)(cmd.ExecuteScalar() ?? 0L);
-
-            return new LibraryCollection
+            existingCmd.Parameters.AddWithValue("$pid", parentCollectionId.HasValue ? parentCollectionId.Value : DBNull.Value);
+            existingCmd.Parameters.AddWithValue("$name", clean);
+            using var r = existingCmd.ExecuteReader();
+            if (r.Read())
             {
-                Id = id,
-                Name = clean,
-                ParentCollectionId = parentCollectionId,
-                CreatedUtc = now,
-                UpdatedUtc = now
-            };
+                DateTime.TryParse(r.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var c);
+                DateTime.TryParse(r.GetString(4), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var u);
+                return new LibraryCollection
+                {
+                    Id = r.GetInt64(0),
+                    Name = r.GetString(1),
+                    CustomCoverBytes = r.IsDBNull(2) ? null : (byte[])r.GetValue(2),
+                    CreatedUtc = c,
+                    UpdatedUtc = u,
+                    ParentCollectionId = r.IsDBNull(5) ? null : r.GetInt64(5)
+                };
+            }
         }
+
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO LibraryCollections (Name, ParentCollectionId, CreatedUtc, UpdatedUtc)
+            VALUES ($name, $pid, $now, $now);
+            SELECT last_insert_rowid();
+            """;
+        cmd.Parameters.AddWithValue("$name", clean);
+        cmd.Parameters.AddWithValue("$pid", parentCollectionId.HasValue ? parentCollectionId.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("$now", nowStr);
+        long id = (long)(cmd.ExecuteScalar() ?? 0L);
+
+        return new LibraryCollection
+        {
+            Id = id,
+            Name = clean,
+            ParentCollectionId = parentCollectionId,
+            CreatedUtc = now,
+            UpdatedUtc = now
+        };
     }
 
     public bool MoveCollection(long collectionId, long? newParentCollectionId)
     {
         if (newParentCollectionId == collectionId) return false;
 
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+
+        if (newParentCollectionId.HasValue)
         {
-            using var conn = _db.CreateConnection();
-
-            if (newParentCollectionId.HasValue)
+            var parentMap = new Dictionary<long, long?>();
+            using (var mapCmd = conn.CreateCommand())
             {
-                var parentMap = new Dictionary<long, long?>();
-                using (var mapCmd = conn.CreateCommand())
-                {
-                    mapCmd.CommandText = "SELECT Id, ParentCollectionId FROM LibraryCollections;";
-                    using var r = mapCmd.ExecuteReader();
-                    while (r.Read())
-                        parentMap[r.GetInt64(0)] = r.IsDBNull(1) ? null : r.GetInt64(1);
-                }
-
-                long? cursor = newParentCollectionId;
-                var visited = new HashSet<long>();
-                while (cursor.HasValue)
-                {
-                    if (cursor.Value == collectionId) return false;
-                    if (!visited.Add(cursor.Value)) return false;
-                    cursor = parentMap.TryGetValue(cursor.Value, out var next) ? next : null;
-                }
+                mapCmd.CommandText = "SELECT Id, ParentCollectionId FROM LibraryCollections;";
+                using var r = mapCmd.ExecuteReader();
+                while (r.Read())
+                    parentMap[r.GetInt64(0)] = r.IsDBNull(1) ? null : r.GetInt64(1);
             }
 
-            try
+            long? cursor = newParentCollectionId;
+            var visited = new HashSet<long>();
+            while (cursor.HasValue)
             {
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = "UPDATE LibraryCollections SET ParentCollectionId = $pid, UpdatedUtc = $now WHERE Id = $id;";
-                cmd.Parameters.AddWithValue("$pid", newParentCollectionId.HasValue ? newParentCollectionId.Value : DBNull.Value);
-                cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-                cmd.Parameters.AddWithValue("$id", collectionId);
-                return cmd.ExecuteNonQuery() > 0;
+                if (cursor.Value == collectionId) return false;
+                if (!visited.Add(cursor.Value)) return false;
+                cursor = parentMap.TryGetValue(cursor.Value, out var next) ? next : null;
             }
-            catch (SqliteException)
-            {
-                return false;
-            }
+        }
+
+        try
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE LibraryCollections SET ParentCollectionId = $pid, UpdatedUtc = $now WHERE Id = $id;";
+            cmd.Parameters.AddWithValue("$pid", newParentCollectionId.HasValue ? newParentCollectionId.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue("$id", collectionId);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+        catch (SqliteException)
+        {
+            return false;
         }
     }
 
@@ -603,134 +577,125 @@ public sealed class LibraryRepository
         string clean = newName.Trim();
         if (string.IsNullOrWhiteSpace(clean)) return false;
 
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        try
         {
-            using var conn = _db.CreateConnection();
-            try
-            {
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = "UPDATE LibraryCollections SET Name = $name, UpdatedUtc = $now WHERE Id = $id;";
-                cmd.Parameters.AddWithValue("$name", clean);
-                cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-                cmd.Parameters.AddWithValue("$id", collectionId);
-                return cmd.ExecuteNonQuery() > 0;
-            }
-            catch (SqliteException)
-            {
-                return false;
-            }
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE LibraryCollections SET Name = $name, UpdatedUtc = $now WHERE Id = $id;";
+            cmd.Parameters.AddWithValue("$name", clean);
+            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue("$id", collectionId);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+        catch (SqliteException)
+        {
+            return false;
         }
     }
 
     public void SetCollectionCover(long collectionId, byte[]? coverBytes)
     {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "UPDATE LibraryCollections SET CustomCoverBlob = $blob, UpdatedUtc = $now WHERE Id = $id;";
-            cmd.Parameters.Add("$blob", SqliteType.Blob).Value = coverBytes is { Length: > 0 } ? coverBytes : DBNull.Value;
-            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-            cmd.Parameters.AddWithValue("$id", collectionId);
-            cmd.ExecuteNonQuery();
-        }
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE LibraryCollections SET CustomCoverBlob = $blob, UpdatedUtc = $now WHERE Id = $id;";
+        cmd.Parameters.Add("$blob", SqliteType.Blob).Value = coverBytes is { Length: > 0 } ? coverBytes : DBNull.Value;
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$id", collectionId);
+        cmd.ExecuteNonQuery();
     }
 
     public void DeleteCollection(long collectionId)
     {
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var tx = conn.BeginTransaction();
+
+        long? parentId = null;
+        using (var cmdParent = conn.CreateCommand())
         {
-            using var conn = _db.CreateConnection();
-            using var tx = conn.BeginTransaction();
-
-            long? parentId = null;
-            using (var cmdParent = conn.CreateCommand())
-            {
-                cmdParent.Transaction = tx;
-                cmdParent.CommandText = "SELECT ParentCollectionId FROM LibraryCollections WHERE Id = $id;";
-                cmdParent.Parameters.AddWithValue("$id", collectionId);
-                using var r = cmdParent.ExecuteReader();
-                if (!r.Read())
-                    return;
-                parentId = r.IsDBNull(0) ? null : r.GetInt64(0);
-            }
-
-            var occupiedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            using (var cmdSiblings = conn.CreateCommand())
-            {
-                cmdSiblings.Transaction = tx;
-                cmdSiblings.CommandText = """
-                    SELECT Name FROM LibraryCollections
-                    WHERE COALESCE(ParentCollectionId, 0) = COALESCE($pid, 0) AND Id <> $id;
-                    """;
-                cmdSiblings.Parameters.AddWithValue("$pid", parentId.HasValue ? parentId.Value : DBNull.Value);
-                cmdSiblings.Parameters.AddWithValue("$id", collectionId);
-                using var r = cmdSiblings.ExecuteReader();
-                while (r.Read())
-                    occupiedNames.Add(r.GetString(0));
-            }
-
-            var children = new List<(long Id, string Name)>();
-            using (var cmdListChildren = conn.CreateCommand())
-            {
-                cmdListChildren.Transaction = tx;
-                cmdListChildren.CommandText = """
-                    SELECT Id, Name FROM LibraryCollections
-                    WHERE ParentCollectionId = $id
-                    ORDER BY Id ASC;
-                    """;
-                cmdListChildren.Parameters.AddWithValue("$id", collectionId);
-                using var r = cmdListChildren.ExecuteReader();
-                while (r.Read())
-                    children.Add((r.GetInt64(0), r.GetString(1)));
-            }
-
-            using (var cmdItems = conn.CreateCommand())
-            {
-                cmdItems.Transaction = tx;
-                cmdItems.CommandText = "UPDATE Library SET CollectionId = $pid WHERE CollectionId = $id;";
-                cmdItems.Parameters.AddWithValue("$pid", parentId.HasValue ? parentId.Value : DBNull.Value);
-                cmdItems.Parameters.AddWithValue("$id", collectionId);
-                cmdItems.ExecuteNonQuery();
-            }
-
-            // Delete the parent before reparenting children so a child with the exact
-            // same name as the deleted parent can be promoted cleanly without colliding.
-            using (var cmdDel = conn.CreateCommand())
-            {
-                cmdDel.Transaction = tx;
-                cmdDel.CommandText = "DELETE FROM LibraryCollections WHERE Id = $id;";
-                cmdDel.Parameters.AddWithValue("$id", collectionId);
-                cmdDel.ExecuteNonQuery();
-            }
-
-            string nowStr = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-            foreach (var (childId, childName) in children)
-            {
-                string targetName = childName;
-                int suffix = 2;
-                while (occupiedNames.Contains(targetName))
-                {
-                    targetName = $"{childName} ({suffix++})";
-                }
-                occupiedNames.Add(targetName);
-
-                using var cmdChildren = conn.CreateCommand();
-                cmdChildren.Transaction = tx;
-                cmdChildren.CommandText = """
-                    UPDATE LibraryCollections
-                    SET ParentCollectionId = $pid, Name = $name, UpdatedUtc = $now
-                    WHERE Id = $cid;
-                    """;
-                cmdChildren.Parameters.AddWithValue("$pid", parentId.HasValue ? parentId.Value : DBNull.Value);
-                cmdChildren.Parameters.AddWithValue("$name", targetName);
-                cmdChildren.Parameters.AddWithValue("$now", nowStr);
-                cmdChildren.Parameters.AddWithValue("$cid", childId);
-                cmdChildren.ExecuteNonQuery();
-            }
-
-            tx.Commit();
+            cmdParent.Transaction = tx;
+            cmdParent.CommandText = "SELECT ParentCollectionId FROM LibraryCollections WHERE Id = $id;";
+            cmdParent.Parameters.AddWithValue("$id", collectionId);
+            using var r = cmdParent.ExecuteReader();
+            if (!r.Read())
+                return;
+            parentId = r.IsDBNull(0) ? null : r.GetInt64(0);
         }
+
+        var occupiedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var cmdSiblings = conn.CreateCommand())
+        {
+            cmdSiblings.Transaction = tx;
+            cmdSiblings.CommandText = """
+                SELECT Name FROM LibraryCollections
+                WHERE COALESCE(ParentCollectionId, 0) = COALESCE($pid, 0) AND Id <> $id;
+                """;
+            cmdSiblings.Parameters.AddWithValue("$pid", parentId.HasValue ? parentId.Value : DBNull.Value);
+            cmdSiblings.Parameters.AddWithValue("$id", collectionId);
+            using var r = cmdSiblings.ExecuteReader();
+            while (r.Read())
+                occupiedNames.Add(r.GetString(0));
+        }
+
+        var children = new List<(long Id, string Name)>();
+        using (var cmdListChildren = conn.CreateCommand())
+        {
+            cmdListChildren.Transaction = tx;
+            cmdListChildren.CommandText = """
+                SELECT Id, Name FROM LibraryCollections
+                WHERE ParentCollectionId = $id
+                ORDER BY Id ASC;
+                """;
+            cmdListChildren.Parameters.AddWithValue("$id", collectionId);
+            using var r = cmdListChildren.ExecuteReader();
+            while (r.Read())
+                children.Add((r.GetInt64(0), r.GetString(1)));
+        }
+
+        using (var cmdItems = conn.CreateCommand())
+        {
+            cmdItems.Transaction = tx;
+            cmdItems.CommandText = "UPDATE Library SET CollectionId = $pid WHERE CollectionId = $id;";
+            cmdItems.Parameters.AddWithValue("$pid", parentId.HasValue ? parentId.Value : DBNull.Value);
+            cmdItems.Parameters.AddWithValue("$id", collectionId);
+            cmdItems.ExecuteNonQuery();
+        }
+
+        // Delete the parent before reparenting children so a child with the exact
+        // same name as the deleted parent can be promoted cleanly without colliding.
+        using (var cmdDel = conn.CreateCommand())
+        {
+            cmdDel.Transaction = tx;
+            cmdDel.CommandText = "DELETE FROM LibraryCollections WHERE Id = $id;";
+            cmdDel.Parameters.AddWithValue("$id", collectionId);
+            cmdDel.ExecuteNonQuery();
+        }
+
+        string nowStr = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        foreach (var (childId, childName) in children)
+        {
+            string targetName = childName;
+            int suffix = 2;
+            while (occupiedNames.Contains(targetName))
+            {
+                targetName = $"{childName} ({suffix++})";
+            }
+            occupiedNames.Add(targetName);
+
+            using var cmdChildren = conn.CreateCommand();
+            cmdChildren.Transaction = tx;
+            cmdChildren.CommandText = """
+                UPDATE LibraryCollections
+                SET ParentCollectionId = $pid, Name = $name, UpdatedUtc = $now
+                WHERE Id = $cid;
+                """;
+            cmdChildren.Parameters.AddWithValue("$pid", parentId.HasValue ? parentId.Value : DBNull.Value);
+            cmdChildren.Parameters.AddWithValue("$name", targetName);
+            cmdChildren.Parameters.AddWithValue("$now", nowStr);
+            cmdChildren.Parameters.AddWithValue("$cid", childId);
+            cmdChildren.ExecuteNonQuery();
+        }
+
+        tx.Commit();
     }
 
     /// <summary>
@@ -739,14 +704,11 @@ public sealed class LibraryRepository
     /// </summary>
     public int GetCollectionItemCount(long collectionId)
     {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT COUNT(*) FROM Library WHERE CollectionId = $id;";
-            cmd.Parameters.AddWithValue("$id", collectionId);
-            return Convert.ToInt32(cmd.ExecuteScalar() ?? 0L);
-        }
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM Library WHERE CollectionId = $id;";
+        cmd.Parameters.AddWithValue("$id", collectionId);
+        return Convert.ToInt32(cmd.ExecuteScalar() ?? 0L);
     }
 
     /// <summary>
@@ -755,67 +717,61 @@ public sealed class LibraryRepository
     /// </summary>
     public void DeleteCollectionWithContents(long collectionId)
     {
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var tx = conn.BeginTransaction();
+
+        // 1. Subárbol completo de colecciones (la propia + descendientes)
+        var ids = GetSubtreeIds(conn, collectionId, tx);
+
+        // 2. Rutas de los elementos del subárbol
+        var paths = new List<string>();
+        foreach (var id in ids)
         {
-            using var conn = _db.CreateConnection();
-            using var tx = conn.BeginTransaction();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "SELECT FilePath FROM Library WHERE CollectionId = $id;";
+            cmd.Parameters.AddWithValue("$id", id);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                paths.Add(r.GetString(0));
+        }
 
-            // 1. Subárbol completo de colecciones (la propia + descendientes)
-            var ids = GetSubtreeIds(conn, collectionId, tx);
-
-            // 2. Rutas de los elementos del subárbol
-            var paths = new List<string>();
-            foreach (var id in ids)
+        // 3. Eliminar los elementos con todos sus datos asociados
+        foreach (var fp in paths)
+        {
+            using (var cmd = conn.CreateCommand())
             {
-                using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
-                cmd.CommandText = "SELECT FilePath FROM Library WHERE CollectionId = $id;";
-                cmd.Parameters.AddWithValue("$id", id);
-                using var r = cmd.ExecuteReader();
-                while (r.Read())
-                    paths.Add(r.GetString(0));
-            }
-
-            // 3. Eliminar los elementos con todos sus datos asociados
-            foreach (var fp in paths)
-            {
-                using (var cmd = conn.CreateCommand())
-                {
-                    cmd.Transaction = tx;
-                    cmd.CommandText = $"""
-                        DELETE FROM EbookBookmarks {PathWhereClause};
-                        DELETE FROM ComicBookmarks {PathWhereClause};
-                        DELETE FROM EbookHighlights {PathWhereClause};
-                        DELETE FROM LibraryItemTags {PathWhereClause};
-                        DELETE FROM ThumbnailCache {PathWhereClause};
-                        DELETE FROM Library {PathWhereClause};
-                        """;
-                    cmd.Parameters.AddWithValue("$fp", fp);
-                    cmd.ExecuteNonQuery();
-                }
-            }
-
-            // 4. Eliminar las colecciones del subárbol
-            foreach (var id in ids)
-            {
-                using var cmd = conn.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText = "DELETE FROM LibraryCollections WHERE Id = $id;";
-                cmd.Parameters.AddWithValue("$id", id);
+                cmd.CommandText = $"""
+                    DELETE FROM EbookBookmarks {PathWhereClause};
+                    DELETE FROM ComicBookmarks {PathWhereClause};
+                    DELETE FROM EbookHighlights {PathWhereClause};
+                    DELETE FROM LibraryItemTags {PathWhereClause};
+                    DELETE FROM ThumbnailCache {PathWhereClause};
+                    DELETE FROM Library {PathWhereClause};
+                    """;
+                cmd.Parameters.AddWithValue("$fp", fp);
                 cmd.ExecuteNonQuery();
             }
-
-            tx.Commit();
         }
+
+        // 4. Eliminar las colecciones del subárbol
+        foreach (var id in ids)
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "DELETE FROM LibraryCollections WHERE Id = $id;";
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.ExecuteNonQuery();
+        }
+
+        tx.Commit();
     }
 
     internal List<long> GetSubtreeIdsForTest(long collectionId)
     {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            return GetSubtreeIds(conn, collectionId);
-        }
+        using var conn = _db.CreateConnection();
+        return GetSubtreeIds(conn, collectionId);
     }
 
     internal static List<long> GetSubtreeIds(SqliteConnection conn, long collectionId, SqliteTransaction? tx = null)
@@ -853,40 +809,34 @@ public sealed class LibraryRepository
         var paths = filePaths.Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
         if (paths.Count == 0) return;
 
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var tx = conn.BeginTransaction();
+        foreach (var fp in paths)
         {
-            using var conn = _db.CreateConnection();
-            using var tx = conn.BeginTransaction();
-            foreach (var fp in paths)
-            {
-                using var cmd = conn.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText = $"UPDATE Library SET CollectionId = $cid {PathWhereClause};";
-                cmd.Parameters.AddWithValue("$cid", collectionId.HasValue ? collectionId.Value : DBNull.Value);
-                cmd.Parameters.AddWithValue("$fp", fp);
-                cmd.ExecuteNonQuery();
-            }
-            tx.Commit();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"UPDATE Library SET CollectionId = $cid {PathWhereClause};";
+            cmd.Parameters.AddWithValue("$cid", collectionId.HasValue ? collectionId.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("$fp", fp);
+            cmd.ExecuteNonQuery();
         }
+        tx.Commit();
     }
 
     public List<string> GetAllTags()
     {
         var list = new List<string>();
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                SELECT DISTINCT t.Name
-                FROM LibraryTags t
-                INNER JOIN LibraryItemTags it ON it.TagId = t.Id
-                ORDER BY t.Name COLLATE NOCASE ASC;
-                """;
-            using var reader = cmd.ExecuteReader();
-            while (reader.Read())
-                list.Add(reader.GetString(0));
-        }
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT DISTINCT t.Name
+            FROM LibraryTags t
+            INNER JOIN LibraryItemTags it ON it.TagId = t.Id
+            ORDER BY t.Name COLLATE NOCASE ASC;
+            """;
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+            list.Add(reader.GetString(0));
         return list;
     }
 
@@ -898,35 +848,32 @@ public sealed class LibraryRepository
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var tx = conn.BeginTransaction();
+
+        string canonicalPath = ResolveCanonicalPath(conn, tx, filePath);
+
+        using (var del = conn.CreateCommand())
         {
-            using var conn = _db.CreateConnection();
-            using var tx = conn.BeginTransaction();
-
-            string canonicalPath = ResolveCanonicalPath(conn, tx, filePath);
-
-            using (var del = conn.CreateCommand())
-            {
-                del.Transaction = tx;
-                del.CommandText = $"DELETE FROM LibraryItemTags {PathWhereClause};";
-                del.Parameters.AddWithValue("$fp", canonicalPath);
-                del.ExecuteNonQuery();
-            }
-
-            foreach (var tag in cleanTags)
-            {
-                long tagId = GetOrCreateTagId(conn, tx, tag);
-                using var ins = conn.CreateCommand();
-                ins.Transaction = tx;
-                ins.CommandText = "INSERT OR IGNORE INTO LibraryItemTags (FilePath, TagId) VALUES ($fp, $tid);";
-                ins.Parameters.AddWithValue("$fp", canonicalPath);
-                ins.Parameters.AddWithValue("$tid", tagId);
-                ins.ExecuteNonQuery();
-            }
-
-            CleanupOrphanTags(conn, tx);
-            tx.Commit();
+            del.Transaction = tx;
+            del.CommandText = $"DELETE FROM LibraryItemTags {PathWhereClause};";
+            del.Parameters.AddWithValue("$fp", canonicalPath);
+            del.ExecuteNonQuery();
         }
+
+        foreach (var tag in cleanTags)
+        {
+            long tagId = GetOrCreateTagId(conn, tx, tag);
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = "INSERT OR IGNORE INTO LibraryItemTags (FilePath, TagId) VALUES ($fp, $tid);";
+            ins.Parameters.AddWithValue("$fp", canonicalPath);
+            ins.Parameters.AddWithValue("$tid", tagId);
+            ins.ExecuteNonQuery();
+        }
+
+        CleanupOrphanTags(conn, tx);
+        tx.Commit();
     }
 
     public void AddTagToItems(IEnumerable<string> filePaths, string tagName)
@@ -936,23 +883,20 @@ public sealed class LibraryRepository
         var paths = filePaths.Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
         if (paths.Count == 0) return;
 
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var tx = conn.BeginTransaction();
+        long tagId = GetOrCreateTagId(conn, tx, clean);
+        foreach (var fp in paths)
         {
-            using var conn = _db.CreateConnection();
-            using var tx = conn.BeginTransaction();
-            long tagId = GetOrCreateTagId(conn, tx, clean);
-            foreach (var fp in paths)
-            {
-                string canonicalPath = ResolveCanonicalPath(conn, tx, fp);
-                using var ins = conn.CreateCommand();
-                ins.Transaction = tx;
-                ins.CommandText = "INSERT OR IGNORE INTO LibraryItemTags (FilePath, TagId) VALUES ($fp, $tid);";
-                ins.Parameters.AddWithValue("$fp", canonicalPath);
-                ins.Parameters.AddWithValue("$tid", tagId);
-                ins.ExecuteNonQuery();
-            }
-            tx.Commit();
+            string canonicalPath = ResolveCanonicalPath(conn, tx, fp);
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = "INSERT OR IGNORE INTO LibraryItemTags (FilePath, TagId) VALUES ($fp, $tid);";
+            ins.Parameters.AddWithValue("$fp", canonicalPath);
+            ins.Parameters.AddWithValue("$tid", tagId);
+            ins.ExecuteNonQuery();
         }
+        tx.Commit();
     }
 
     public void RemoveTagFromItems(IEnumerable<string> filePaths, string tagName)
@@ -962,25 +906,22 @@ public sealed class LibraryRepository
         var paths = filePaths.Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
         if (paths.Count == 0) return;
 
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var tx = conn.BeginTransaction();
-            long? tagId = FindTagId(conn, tx, clean);
-            if (tagId is null) return;
+        using var conn = _db.CreateConnection();
+        using var tx = conn.BeginTransaction();
+        long? tagId = FindTagId(conn, tx, clean);
+        if (tagId is null) return;
 
-            foreach (var fp in paths)
-            {
-                using var del = conn.CreateCommand();
-                del.Transaction = tx;
-                del.CommandText = $"DELETE FROM LibraryItemTags {PathWhereClause} AND TagId = $tid;";
-                del.Parameters.AddWithValue("$fp", fp);
-                del.Parameters.AddWithValue("$tid", tagId.Value);
-                del.ExecuteNonQuery();
-            }
-            CleanupOrphanTags(conn, tx);
-            tx.Commit();
+        foreach (var fp in paths)
+        {
+            using var del = conn.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = $"DELETE FROM LibraryItemTags {PathWhereClause} AND TagId = $tid;";
+            del.Parameters.AddWithValue("$fp", fp);
+            del.Parameters.AddWithValue("$tid", tagId.Value);
+            del.ExecuteNonQuery();
         }
+        CleanupOrphanTags(conn, tx);
+        tx.Commit();
     }
 
     private static string ResolveCanonicalPath(SqliteConnection conn, SqliteTransaction tx, string filePath)

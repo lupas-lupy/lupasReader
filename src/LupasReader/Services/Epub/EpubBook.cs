@@ -336,7 +336,7 @@ public sealed partial class EpubBook : IDisposable
         string css = "";
         var bytes = ReadResourceBytes(resolvedPath);
         if (bytes is { Length: > 0 })
-            css = Encoding.UTF8.GetString(bytes);
+            css = DecodeTextBytes(bytes); // EBOOK-06: respeta BOM/declaración
 
         lock (_cssTextCache)
         {
@@ -365,8 +365,47 @@ public sealed partial class EpubBook : IDisposable
         if (chapterIndex < 0 || chapterIndex >= Chapters.Count)
             return "";
         var bytes = ReadResourceBytes(Chapters[chapterIndex].Href);
-        return bytes is null ? "" : Encoding.UTF8.GetString(bytes);
+        return bytes is null ? "" : DecodeTextBytes(bytes); // EBOOK-06: respeta BOM/declaración
     }
+
+    // EBOOK-06: decodifica respetando BOM y la codificación declarada en el XML;
+    // fallback UTF-8. Antes se asumía UTF-8 siempre (UTF-16/CP-1251 ilegibles).
+    internal static string DecodeTextBytes(byte[] bytes)
+    {
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        if (bytes.Length >= 2)
+        {
+            if (bytes[0] == 0xFF && bytes[1] == 0xFE)
+                return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+            if (bytes[0] == 0xFE && bytes[1] == 0xFF)
+                return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+        }
+
+        // Declaración XML: <?xml ... encoding="..."?> (solo en los primeros bytes).
+        int scan = Math.Min(bytes.Length, 512);
+        string head = Encoding.UTF8.GetString(bytes, 0, scan);
+        Match m = XmlEncodingDeclarationRegex().Match(head);
+        if (m.Success)
+        {
+            try
+            {
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                Encoding enc = Encoding.GetEncoding(m.Groups[1].Value);
+                if (enc.CodePage != Encoding.UTF8.CodePage)
+                    return enc.GetString(bytes);
+            }
+            catch
+            {
+                // Codificación desconocida: fallback UTF-8.
+            }
+        }
+
+        return Encoding.UTF8.GetString(bytes);
+    }
+
+    [GeneratedRegex("encoding\\s*=\\s*[\"']([A-Za-z0-9_\\-:.]+)[\"']", RegexOptions.IgnoreCase)]
+    private static partial Regex XmlEncodingDeclarationRegex();
 
     public int FindChapterIndexByHref(string resolvedHref)
     {
@@ -682,12 +721,17 @@ public sealed partial class EpubBook : IDisposable
         var seenImages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int totalVisibleChars = 0;
         int imageChapters = 0;
+        int scanned = 0;
 
+        // EBOOK-05: limitar el escaneo a los primeros 12 capítulos (suficiente
+        // para clasificar y evitar decodificar libros grandes enteros al abrir).
         foreach (var ch in chapters)
         {
+            if (scanned >= 12) break;
+            scanned++;
             var bytes = ReadBytesStatic(entryMap, ch.Href);
             if (bytes is null) continue;
-            var html = Encoding.UTF8.GetString(bytes);
+            var html = DecodeTextBytes(bytes);
 
             var imgs = ExtractImageSources(html, ch.Href, entryMap);
             if (imgs.Count > 0)
@@ -701,16 +745,16 @@ public sealed partial class EpubBook : IDisposable
             }
 
             totalVisibleChars += GetVisibleBodyTextLength(html);
-            if (totalVisibleChars >= chapters.Count * 120)
+            if (totalVisibleChars >= scanned * 120)
                 return (false, []);
         }
 
         if (comicImages.Count < 2)
             return (false, []);
 
-        double avgChars = (double)totalVisibleChars / chapters.Count;
-        double imgRatio = (double)imageChapters / chapters.Count;
-        bool isComic = avgChars < 80 || (imgRatio >= 0.7 && totalVisibleChars < chapters.Count * 120);
+        double avgChars = (double)totalVisibleChars / scanned;
+        double imgRatio = (double)imageChapters / scanned;
+        bool isComic = avgChars < 80 || (imgRatio >= 0.7 && totalVisibleChars < scanned * 120);
         return (isComic, isComic ? comicImages : []);
     }
 

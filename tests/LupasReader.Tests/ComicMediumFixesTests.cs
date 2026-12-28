@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using LupasReader.Controls;
 using LupasReader.Data;
 using LupasReader.Models;
@@ -6,6 +7,7 @@ using LupasReader.Services.Epub;
 using LupasReader.Services.Ocr;
 using LupasReader.Services.Sources;
 using LupasReader.ViewModels;
+using LupasReader.Views;
 using Microsoft.Data.Sqlite;
 using SkiaSharp;
 using Xunit;
@@ -366,5 +368,76 @@ public sealed class ComicMediumFixesTests : IDisposable
             await ReleaseSecond.Task.WaitAsync(ct);
             return new OcrRecognitionResult(true, "Second");
         }
+    }
+}
+
+// COMP-04: mapping del resaltado guiado — modo simple centrado, doble página con offset del par.
+public sealed class ComicGuidedAndWebtoonFixTests
+{
+    [Fact]
+    public void MapGuidedRect_SingleMode_CentersOnPage()
+    {
+        // Imagen 100×200 a escala 2 → wL=200, hL=400; página centrada: leftPageX=-100, halfH=200.
+        var dest = ComicCanvasControl.MapGuidedRect(new SKRect(50, 100, 60, 120), 2f, -100f, 200f);
+        Assert.Equal(-4f, dest.Left, 3);
+        Assert.Equal(-3f, dest.Top, 3);
+        Assert.Equal(24f, dest.Right, 3);
+        Assert.Equal(43f, dest.Bottom, 3);
+    }
+
+    [Fact]
+    public void MapGuidedRect_DoubleMode_UsesPairOffset()
+    {
+        // Par 100+100 a escala 2 → total 400 → leftPageX=-200 (la izquierda se desplaza wR/2=100).
+        var single = ComicCanvasControl.MapGuidedRect(new SKRect(50, 100, 60, 120), 2f, -100f, 200f);
+        var dbl = ComicCanvasControl.MapGuidedRect(new SKRect(50, 100, 60, 120), 2f, -200f, 200f);
+        Assert.Equal(single.Left - 100f, dbl.Left, 3);
+        Assert.Equal(single.Right - 100f, dbl.Right, 3);
+        Assert.Equal(single.Top, dbl.Top, 3);
+    }
+
+    // COMP-03: offset acumulado por alturas estimadas (× zoom, + márgenes, clamp de índice).
+    [Fact]
+    public void ComputeWebtoonOffsetY_AccumulatesHeightsZoomAndMargins()
+    {
+        var heights = new double[] { 100, 200, 300 };
+
+        // gap 4 por item previo + margen top 8.
+        Assert.Equal(316, ReaderView.ComputeWebtoonOffsetY(heights, 2, 1.0), 3);   // 100+4+200+4+8
+        Assert.Equal(632, ReaderView.ComputeWebtoonOffsetY(heights, 2, 2.0), 3);   // zoom aplicado
+        Assert.Equal(8, ReaderView.ComputeWebtoonOffsetY(heights, 0, 1.0), 3);     // sin previas
+        Assert.Equal(8, ReaderView.ComputeWebtoonOffsetY([], 5, 1.0), 3);          // lista vacía
+        Assert.Equal(620, ReaderView.ComputeWebtoonOffsetY(heights, 99, 1.0), 3);  // índice clamp → incluye las 3
+        Assert.Equal(0, ReaderView.ComputeWebtoonOffsetY([-100], 1, 1.0), 3);      // nunca negativo
+    }
+
+    // COMP-02/03: altura estimada = altura visible con dims conocidas; placeholder sin ellas.
+    [Fact]
+    public void WebtoonPageViewModel_EstimatedHeight_KnownAndPlaceholder()
+    {
+        var vm = (WebtoonPageViewModel)RuntimeHelpers.GetUninitializedObject(typeof(WebtoonPageViewModel));
+
+        vm.KnownWidth = 0;
+        vm.KnownHeight = 0;
+        Assert.Equal(WebtoonPageViewModel.PlaceholderHeight, vm.EstimatedHeight);
+
+        vm.KnownWidth = 800;
+        vm.KnownHeight = 1200; // ancho < 1100 → altura íntegra
+        Assert.Equal(1200, vm.EstimatedHeight, 3);
+
+        vm.KnownWidth = 2000;
+        vm.KnownHeight = 1000; // ancho > 1100 → escala 0.55 → 550
+        Assert.Equal(550, vm.EstimatedHeight, 3);
+    }
+
+    // Fix jitter teclado: el asentamiento para al converger (sin re-posicionar en vano).
+    [Fact]
+    public void IsWebtoonSettleConverged_StopsWithinTolerance()
+    {
+        Assert.True(ReaderView.IsWebtoonSettleConverged(1000.0, 1000.5));   // dentro de tolerance por defecto
+        Assert.True(ReaderView.IsWebtoonSettleConverged(1000.0, 999.2));    // también al revés
+        Assert.False(ReaderView.IsWebtoonSettleConverged(1000.0, 1001.0));  // límite → no converge
+        Assert.False(ReaderView.IsWebtoonSettleConverged(1000.0, 500.0));   // objetivo lejos → sigue ajustando
+        Assert.True(ReaderView.IsWebtoonSettleConverged(1000.0, 1004.0, 5.0));  // tolerance personalizada
     }
 }

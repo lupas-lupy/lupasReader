@@ -96,7 +96,9 @@ public sealed class EpubExportService
                 await Parallel.ForEachAsync(Enumerable.Range(0, exportTotal), parallelOpts, async (slot, token) =>
                 {
                     byte[]? rawBytes = await source.GetPageBytesAsync(pageIndexes[slot], token).ConfigureAwait(false);
-                    if (!ComicSourceHelpers.IsValidImageBytes(rawBytes))
+                    // EXP-01: sin pre-validación redundante — ProcessForExport valida
+                    // cabecera + límites SEC-02 y lanza en bytes no-imagen (catch → omite).
+                    if (rawBytes is null || rawBytes.Length == 0)
                     {
                         _log?.Warn("EpubExport", $"Página #{pageIndexes[slot] + 1} omitida (bytes de imagen inválidos)");
                         int skippedDone = Interlocked.Increment(ref completed);
@@ -154,7 +156,8 @@ public sealed class EpubExportService
                 if (pages.Count == 0)
                     throw new InvalidOperationException("El cómic no tiene páginas de imagen válidas.");
 
-                // Metadatos: ComicInfo.xml del origen → OPF del EPUB
+                // Metadatos: ComicInfo.xml del origen → OPF del EPUB (EXP-02: esperar metadata asíncrona en sólidos)
+                await source.WaitForMetadataAsync(ct).ConfigureAwait(false);
                 byte[]? comicInfoBytes = source.GetComicInfoXmlBytes();
                 ComicMetadata? meta = comicInfoBytes is { Length: > 0 } ? ComicInfoParser.Parse(comicInfoBytes) : null;
                 meta ??= source.Metadata;

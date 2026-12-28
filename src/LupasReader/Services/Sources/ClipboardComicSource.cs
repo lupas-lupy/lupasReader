@@ -36,7 +36,7 @@ public sealed class ClipboardComicSource : IComicSource
     {
         if (index != 0) return Task.FromResult<SKBitmap?>(null);
         ct.ThrowIfCancellationRequested();
-        return Task.FromResult<SKBitmap?>(SKBitmap.Decode(_imageBytes));
+        return Task.FromResult(ComicSourceHelpers.DecodeBitmap(_imageBytes));
     }
 
     public Task<ImageMetadataInfo?> GetPageInfoAsync(int index, CancellationToken ct = default)

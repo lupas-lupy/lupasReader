@@ -228,6 +228,38 @@ public sealed class CoreAndOcrSecurityFixesTests : IDisposable
         Assert.False(File.Exists(escaped));
     }
 
+    [Fact]
+    public async Task CopyWithLimitAsync_AndExtract_AppliesSizeCaps()
+    {
+        // SEC-05: CopyWithLimitAsync aborta al superar el techo y copia todo si cabe.
+        using var src = new MemoryStream(new byte[10]);
+        using var dst = new MemoryStream();
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PluginDownloadService.CopyWithLimitAsync(src, dst, 5, "test", CancellationToken.None));
+
+        using var src2 = new MemoryStream(new byte[5]);
+        using var dst2 = new MemoryStream();
+        await PluginDownloadService.CopyWithLimitAsync(src2, dst2, 5, "test", CancellationToken.None);
+        Assert.Equal(5L, dst2.Length);
+
+        // SEC-05: extracción ZIP con techo por entrada.
+        string bigZip = Path.Combine(_tempDir, "big_entry.zip");
+        string bigDest = Path.Combine(_tempDir, "big_out");
+        using (var zip = ZipFile.Open(bigZip, ZipArchiveMode.Create))
+        {
+            var entry = zip.CreateEntry("big.bin");
+            using var es = entry.Open();
+            es.Write(new byte[200]);
+        }
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PluginDownloadService.ExtractArchiveAsync(bigZip, bigDest, CancellationToken.None, maxEntryBytes: 100));
+
+        // Con techo suficiente, el mismo archivo extrae con normalidad.
+        await PluginDownloadService.ExtractArchiveAsync(bigZip, bigDest, CancellationToken.None, maxEntryBytes: 1000);
+        Assert.Equal(200L, new FileInfo(Path.Combine(bigDest, "big.bin")).Length);
+    }
+
     private static byte[] BuildSingleEntryTar(string name, byte[] content)
     {
         byte[] header = new byte[512];
@@ -449,6 +481,96 @@ public sealed class CoreAndOcrSecurityFixesTests : IDisposable
 
         detNew.Dispose();
         rec2.Dispose();
+    }
+
+    // CONC-06: creación fuera del lock; una sola sesión publicada por ruta,
+    // las huérfanas liberadas (sin fuga de sesiones nativas).
+    [Fact]
+    public void OnnxSessionPool_ConcurrentAcquire_PublishesOneSessionPerPath_AndDisposesOrphans()
+    {
+        using var pool = new OnnxSessionPool<TrackingSession>();
+        const int Threads = 8;
+        var createdDet = new System.Collections.Concurrent.ConcurrentBag<TrackingSession>();
+        var createdRec = new System.Collections.Concurrent.ConcurrentBag<TrackingSession>();
+        var leases = new System.Collections.Concurrent.ConcurrentBag<(SessionLease<TrackingSession> Det, SessionLease<TrackingSession> Rec)>();
+        var barrier = new Barrier(Threads);
+
+        var tasks = Enumerable.Range(0, Threads).Select(_ => Task.Run(() =>
+        {
+            barrier.SignalAndWait();
+            var (det, rec, _) = pool.Acquire(
+                "detA", "recA",
+                p => { var s = new TrackingSession(p); createdDet.Add(s); return s; },
+                p => { var s = new TrackingSession(p); createdRec.Add(s); return (s, Array.Empty<string>()); });
+            leases.Add((det, rec));
+        })).ToArray();
+
+        Task.WaitAll(tasks, TimeSpan.FromSeconds(10));
+        Assert.Equal(Threads, leases.Count);
+
+        // Todas las leases comparten la misma sesión publicada por ruta.
+        var first = leases.First();
+        Assert.All(leases, l => Assert.Same(first.Det.Value, l.Det.Value));
+        Assert.All(leases, l => Assert.Same(first.Rec.Value, l.Rec.Value));
+
+        // Exactamente una det y un rec quedan vivos (publicados); el resto, huérfanos, liberados.
+        Assert.Equal(1, createdDet.Count(s => !s.IsDisposed));
+        Assert.Equal(1, createdRec.Count(s => !s.IsDisposed));
+
+        foreach (var (det, rec) in leases)
+        {
+            det.Dispose();
+            rec.Dispose();
+        }
+    }
+
+    // CONC-07: evicción de recognizers idle; los con lease activo se conservan.
+    [Fact]
+    public void OnnxSessionPool_EvictsIdleRecognizers_KeepsLeasedOnes()
+    {
+        using var pool = new OnnxSessionPool<TrackingSession>();
+
+        var (det1, rec1, _) = pool.Acquire("detA", "rec1",
+            p => new TrackingSession(p), p => (new TrackingSession(p), Array.Empty<string>()));
+        var rec1Session = rec1.Value;
+
+        var (det2, rec2, _) = pool.Acquire("detA", "rec2",
+            p => new TrackingSession(p), p => (new TrackingSession(p), Array.Empty<string>()));
+        var rec2Session = rec2.Value;
+        det2.Dispose();
+        rec2.Dispose(); // rec2 queda idle (solo pin del pool)
+
+        var (det3, rec3, _) = pool.Acquire("detA", "rec3",
+            p => new TrackingSession(p), p => (new TrackingSession(p), Array.Empty<string>()));
+        var rec3Session = rec3.Value;
+        det3.Dispose();
+        rec3.Dispose(); // al publicar rec3 el diccionario llega a 3 → evicta rec2 (idle)
+
+        Assert.True(rec2Session.IsDisposed);          // evictado
+        Assert.False(rec1Session.IsDisposed);         // lease activo: intocable
+        Assert.False(rec3Session.IsDisposed);         // el recién usado
+
+        det1.Dispose();
+        rec1.Dispose();
+        // El pin del pool mantiene rec1 cacheada (no disposed) hasta Refresh/Dispose.
+        Assert.Equal(0, rec1Session.DisposeCount);
+    }
+
+    // CONC-08: TryRunWithTimeout expira sin bloquear y libera el resultado tardío.
+    [Fact]
+    public void OnnxSessionPool_TryRunWithTimeout_ExpiresAndDisposesLateResult()
+    {
+        Assert.True(OnnxOcrService.TryRunWithTimeout(() => 42, TimeSpan.FromSeconds(5), out var ok));
+        Assert.Equal(42, ok);
+
+        var slow = new TrackingSession("slow");
+        Assert.False(OnnxOcrService.TryRunWithTimeout(
+            () => { Thread.Sleep(600); return slow; }, TimeSpan.FromMilliseconds(100), out _));
+
+        // Best effort: al terminar el Run tardío, el resultado se disposea.
+        for (int i = 0; i < 50 && !slow.IsDisposed; i++)
+            Thread.Sleep(50);
+        Assert.True(slow.IsDisposed);
     }
 
     [Fact]

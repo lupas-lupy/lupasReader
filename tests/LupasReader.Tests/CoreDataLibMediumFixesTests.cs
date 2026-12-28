@@ -53,9 +53,13 @@ public sealed class CoreDataLibMediumFixesTests : IDisposable
             evt.Set();
         });
 
-        Assert.True(svc.SendToPrimary("C:\\comics\\sample.cbz", timeoutMs: 1000));
+        // SEC-07 (B): el payload debe ser una ruta existente con extensión de cómic.
+        string comicPath = Path.Combine(_tempDir, "sample.cbz");
+        File.WriteAllBytes(comicPath, [1, 2, 3]);
+
+        Assert.True(svc.SendToPrimary(comicPath, timeoutMs: 1000));
         Assert.True(evt.Wait(2000));
-        Assert.Equal("C:\\comics\\sample.cbz", received);
+        Assert.Equal(comicPath, received);
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -126,6 +130,33 @@ public sealed class CoreDataLibMediumFixesTests : IDisposable
         Assert.True(File.Exists(Path.Combine(dest, "sample.ifo")));
         Assert.True(File.Exists(Path.Combine(dest, "res", "image.png")));
         Assert.False(Directory.Exists(nested));
+    }
+
+    [Theory]
+    [InlineData("https://example.com/a.zip")]
+    [InlineData("HTTPS://example.com/a.zip")]
+    public void PluginDownloadService_RequireHttps_AcceptsHttps(string url)
+    {
+        Assert.Equal(url, PluginDownloadService.RequireHttps(url));
+    }
+
+    [Theory]
+    [InlineData("http://example.com/a.zip")]
+    [InlineData("ftp://example.com/a.zip")]
+    [InlineData("file:///c:/a.zip")]
+    [InlineData("no-absoluto")]
+    public void PluginDownloadService_RequireHttps_RejectsNonHttps(string url)
+    {
+        Assert.Throws<InvalidOperationException>(() => PluginDownloadService.RequireHttps(url));
+    }
+
+    [Fact]
+    public async Task PluginDownloadService_DownloadPiperVoice_RejectsOutOfCatalogId()
+    {
+        // SEC-04: voces fuera del catálogo (sin SHA-256) se rechazan antes de descargar.
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            PluginDownloadService.DownloadPiperVoiceAsync(
+                "es_ES-noexiste-xhigh", _tempDir, ensureEspeak: false, status: null, CancellationToken.None));
     }
 
     // ═══════════════════════════════════════════════════════════════

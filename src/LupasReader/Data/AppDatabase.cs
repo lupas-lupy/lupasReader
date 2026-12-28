@@ -6,7 +6,6 @@ namespace LupasReader.Data;
 public sealed class AppDatabase
 {
     public string DatabasePath { get; }
-    public object SyncRoot { get; } = new();
     internal string ConnectionString => _connectionString;
     private readonly string _connectionString;
 
@@ -108,13 +107,10 @@ public sealed class AppDatabase
 
     public void CompactDatabase()
     {
-        lock (SyncRoot)
-        {
-            using var conn = CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;";
-            cmd.ExecuteNonQuery();
-        }
+        using var conn = CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;";
+        cmd.ExecuteNonQuery();
     }
 
     private void Initialize()

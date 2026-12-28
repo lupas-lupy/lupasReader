@@ -54,6 +54,11 @@ public interface ITtsService : IDisposable
     void Pause();
     void Resume();
     void Stop();
+
+    /// <summary>
+    /// CONC-12: todos los eventos de este contrato pueden dispararse desde hilos de
+    /// fondo; los consumidores deben marshallar al hilo de UI antes de tocar estado.
+    /// </summary>
     event EventHandler? SpeakCompleted;
     event Action<bool>? IsLoadingChanged { add { } remove { } }
 
@@ -373,7 +378,16 @@ public sealed class WindowsTtsService : ITtsService
             }
 
             try { initDone.Set(); } catch (ObjectDisposedException) { }
-            WorkerLoop();
+            try
+            {
+                WorkerLoop();
+            }
+            catch (Exception ex)
+            {
+                // CONC-01: ninguna excepción debe escapar de este hilo de fondo
+                // (terminaría el proceso); loguear y salir limpiamente.
+                LogWarn("Error fatal en worker Windows TTS", ex);
+            }
         })
         {
             IsBackground = true,
@@ -513,7 +527,16 @@ public sealed class WindowsTtsService : ITtsService
                     }
                 }
 
-                _wakeEvent.WaitOne(_isSpeaking && !_paused ? 25 : 250);
+                try
+                {
+                    _wakeEvent.WaitOne(_isSpeaking && !_paused ? 25 : 250);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // CONC-01: el hilo principal puede disposed _wakeEvent en la
+                    // ruta de timeout del ctor; tratarlo como shutdown y salir.
+                    break;
+                }
             }
         }
         finally

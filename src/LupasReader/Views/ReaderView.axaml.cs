@@ -24,6 +24,9 @@ public partial class ReaderView : UserControl
     private int _resizeStartColumns;
     private bool _isScrubbing;
     private int _scrubTargetIndex;
+    // COMP-07: ancho del tooltip cacheado; solo se re-mide al cambiar su texto.
+    private bool _scrubTooltipWidthDirty = true;
+    private double _scrubTooltipWidth;
     private readonly DispatcherTimer _topHideTimer;
     private readonly DispatcherTimer _bottomHideTimer;
     private readonly DispatcherTimer _cursorHideTimer;
@@ -33,6 +36,13 @@ public partial class ReaderView : UserControl
     private TimeSpan _lastSmoothFrameTime;
     private bool _isSyncingWebtoonPage;
     private int _webtoonSyncSeq;
+    // COMP-03: timer de asentamiento tras un salto — reajusta el offset mientras
+    // las páginas del destino cargan sus alturas reales.
+    private DispatcherTimer? _webtoonSettleTimer;
+    private int _webtoonSettleTargetIndex = -1;
+    private int _webtoonSettleSeq = -1;
+    private int _webtoonSettleTicks;
+    private int _webtoonSettleStableTicks;
     private bool _isShiftDown;
     private TopLevel? _shiftTrackingWindow;
 
@@ -152,6 +162,7 @@ public partial class ReaderView : UserControl
         _topHideTimer.Stop();
         _bottomHideTimer.Stop();
         _cursorHideTimer.Stop();
+        StopWebtoonSettle();
         _hasSmoothWebtoonTarget = false;
         Cursor = Cursor.Default;
         UnsubscribeVmEvents();
@@ -384,6 +395,8 @@ public partial class ReaderView : UserControl
         _lastSmoothFrameTime = default;
         _vm.EnsureWebtoonRangeLoaded(Math.Max(0, targetIndex - 1), ahead: 3);
 
+        StartWebtoonSettle(targetIndex, seq);
+
         Dispatcher.UIThread.Post(() =>
         {
             if (seq != _webtoonSyncSeq || _vm is null || !_vm.IsWebtoonMode)
@@ -392,22 +405,25 @@ public partial class ReaderView : UserControl
                 return;
             }
 
-            foreach (var b in WebtoonItems.GetVisualDescendants().OfType<Border>())
+            // COMP-03: offset por alturas estimadas primero — funciona aunque el
+            // border objetivo aún no esté materializado (virtualización).
+            ApplyWebtoonOffsetForTarget(targetIndex);
+
+            double? exactY = GetWebtoonTargetOffsetY(targetIndex);
+            if (exactY is not null)
             {
-                if (b.DataContext is WebtoonPageViewModel page && page.Index == targetIndex)
+                double maxY = Math.Max(0, WebtoonScroll.Extent.Height - WebtoonScroll.Viewport.Height);
+                WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, Math.Min(exactY.Value, maxY));
+            }
+            else
+            {
+                foreach (var b in WebtoonItems.GetVisualDescendants().OfType<Border>())
                 {
-                    var pt = b.TranslatePoint(new Point(0, 0), WebtoonScroll);
-                    if (pt.HasValue)
-                    {
-                        double targetY = Math.Max(0, WebtoonScroll.Offset.Y + pt.Value.Y);
-                        double maxY = Math.Max(0, WebtoonScroll.Extent.Height - WebtoonScroll.Viewport.Height);
-                        WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, Math.Min(targetY, maxY));
-                    }
-                    else
+                    if (b.DataContext is WebtoonPageViewModel page && page.Index == targetIndex)
                     {
                         b.BringIntoView();
+                        break;
                     }
-                    break;
                 }
             }
 
@@ -422,9 +438,105 @@ public partial class ReaderView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
+    // COMP-03: tras el salto, reajusta el offset durante ~2.4 s conforme cargan
+    // las imágenes reales (más altas que los placeholders) para clavar el destino.
+    private void StartWebtoonSettle(int targetIndex, int seq)
+    {
+        _webtoonSettleTargetIndex = targetIndex;
+        _webtoonSettleSeq = seq;
+        _webtoonSettleTicks = 0;
+        _webtoonSettleStableTicks = 0;
+        _webtoonSettleTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _webtoonSettleTimer.Tick -= OnWebtoonSettleTick;
+        _webtoonSettleTimer.Tick += OnWebtoonSettleTick;
+        _webtoonSettleTimer.Start();
+    }
+
+    private void StopWebtoonSettle()
+    {
+        if (_webtoonSettleTimer is null) return;
+        _webtoonSettleTimer.Stop();
+        _webtoonSettleTimer.Tick -= OnWebtoonSettleTick;
+    }
+
+    private void OnWebtoonSettleTick(object? sender, EventArgs e)
+    {
+        if (++_webtoonSettleTicks > 20 || _vm is null || !_vm.IsWebtoonMode || _webtoonSettleSeq != _webtoonSyncSeq)
+        {
+            StopWebtoonSettle();
+            return;
+        }
+
+        // Fix jitter de teclado: el reajuste usa la posición real del layout
+        // (TranslatePoint), no las alturas estimadas — así no sobrescribe el offset
+        // con valores divergentes mientras el usuario se mueve. Si cargan imágenes
+        // y el objetivo se desplaza, se corrige de nuevo.
+        double? exactY = GetWebtoonTargetOffsetY(_webtoonSettleTargetIndex);
+        if (exactY is null)
+        {
+            ApplyWebtoonOffsetForTarget(_webtoonSettleTargetIndex);
+            return;
+        }
+
+        double maxY = Math.Max(0, WebtoonScroll.Extent.Height - WebtoonScroll.Viewport.Height);
+        double clamped = Math.Clamp(exactY.Value, 0, maxY);
+        if (IsWebtoonSettleConverged(WebtoonScroll.Offset.Y, clamped))
+        {
+            // Estable varios ticks seguidos → parar para no re-posicionar en vano.
+            if (++_webtoonSettleStableTicks >= 3) StopWebtoonSettle();
+            return;
+        }
+        _webtoonSettleStableTicks = 0;
+        WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, clamped);
+    }
+
+    // Devuelve el offset de scroll que deja el border objetivo en el borde superior
+    // del viewport según el layout real (con StackPanel el border está materializado;
+    // null si no está disponible).
+    private double? GetWebtoonTargetOffsetY(int targetIndex)
+    {
+        foreach (var b in WebtoonItems.GetVisualDescendants().OfType<Border>())
+        {
+            if (b.DataContext is WebtoonPageViewModel page && page.Index == targetIndex)
+            {
+                var pt = b.TranslatePoint(new Point(0, 0), WebtoonScroll);
+                return pt is null ? null : Math.Max(0, WebtoonScroll.Offset.Y + pt.Value.Y);
+            }
+        }
+        return null;
+    }
+
+    // Condición pura de parada: converge cuando el offset actual está a menos de
+    // tolerance del objetivo (evita correcciones visibles una vez estabilizado).
+    internal static bool IsWebtoonSettleConverged(double currentY, double targetY, double tolerance = 1.0)
+        => Math.Abs(targetY - currentY) < tolerance;
+
+    private void ApplyWebtoonOffsetForTarget(int targetIndex)
+    {
+        if (_vm is null) return;
+        int n = Math.Clamp(targetIndex, 0, _vm.WebtoonPages.Count);
+        var heights = new double[n];
+        for (int i = 0; i < n; i++) heights[i] = _vm.WebtoonPages[i].EstimatedHeight;
+        double y = ComputeWebtoonOffsetY(heights, targetIndex, _vm.ZoomFactor);
+        double maxY = Math.Max(0, WebtoonScroll.Extent.Height - WebtoonScroll.Viewport.Height);
+        WebtoonScroll.Offset = new Vector(WebtoonScroll.Offset.X, Math.Clamp(y, 0, maxY));
+    }
+
+    // COMP-03: offset = suma de alturas estimadas de las páginas previas (+ huecos) × zoom.
+    internal static double ComputeWebtoonOffsetY(
+        IReadOnlyList<double> pageHeights, int targetIndex, double zoom,
+        double itemGap = 4.0, double topMargin = 8.0)
+    {
+        double sum = 0;
+        int n = Math.Clamp(targetIndex, 0, pageHeights.Count);
+        for (int i = 0; i < n; i++) sum += pageHeights[i] + itemGap;
+        return Math.Max(0, (sum + topMargin) * zoom);
+    }
+
     public void ScrollWebtoonToEdge(bool toEnd)
     {
         if (_vm is null || !_vm.IsWebtoonMode) return;
+        StopWebtoonSettle();
         _hasSmoothWebtoonTarget = false;
         _lastSmoothFrameTime = default;
 
@@ -471,6 +583,7 @@ public partial class ReaderView : UserControl
     public void SmoothScrollWebtoonBy(double deltaY)
     {
         if (_vm is null || !_vm.IsWebtoonMode) return;
+        StopWebtoonSettle(); // cualquier desplazamiento manual (teclado/rueda) cancela el asentamiento
         double maxY = Math.Max(0, WebtoonScroll.Extent.Height - WebtoonScroll.Viewport.Height);
         if (!_hasSmoothWebtoonTarget)
             _targetWebtoonOffsetY = WebtoonScroll.Offset.Y;
@@ -483,6 +596,7 @@ public partial class ReaderView : UserControl
     private void WebtoonScroll_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
     {
         if (_vm is null || !_vm.IsWebtoonMode) return;
+        StopWebtoonSettle(); // COMP-03: scroll manual cancela el asentamiento
         if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
             if (e.Delta.Y > 0) _vm.ZoomIn();
@@ -816,10 +930,17 @@ public partial class ReaderView : UserControl
             : 0;
         _scrubTargetIndex = Math.Clamp(targetIdx, 0, _vm.TotalPages - 1);
 
-        ScrubPageText.Text = $"{_scrubTargetIndex + 1} / {_vm.TotalPages}";
+        string pageText = $"{_scrubTargetIndex + 1} / {_vm.TotalPages}";
         string? chapter = _vm.GetChapterNameForPage(_scrubTargetIndex);
-        ScrubChapterText.Text = chapter ?? "";
-        ScrubChapterText.IsVisible = !string.IsNullOrEmpty(chapter);
+        string chapterText = chapter ?? "";
+        // COMP-07: solo marcar el tooltip para re-medir cuando su texto cambia.
+        if (ScrubPageText.Text != pageText || ScrubChapterText.Text != chapterText)
+        {
+            ScrubPageText.Text = pageText;
+            ScrubChapterText.Text = chapterText;
+            ScrubChapterText.IsVisible = !string.IsNullOrEmpty(chapterText);
+            _scrubTooltipWidthDirty = true;
+        }
 
         if (updateBar)
         {
@@ -833,9 +954,15 @@ public partial class ReaderView : UserControl
             thumbTt.X = thumbX;
 
         // Posicionar el tooltip centrado encima del cursor y acotado a los bordes de ReaderView
-        ScrubTooltip.InvalidateMeasure();
-        ScrubTooltip.Measure(Size.Infinity);
-        double tipW = ScrubTooltip.DesiredSize.Width;
+        // COMP-07: el ancho solo se re-mide cuando cambió el texto (antes: cada mouse-move).
+        if (_scrubTooltipWidthDirty)
+        {
+            ScrubTooltip.InvalidateMeasure();
+            ScrubTooltip.Measure(Size.Infinity);
+            _scrubTooltipWidth = ScrubTooltip.DesiredSize.Width;
+            _scrubTooltipWidthDirty = false;
+        }
+        double tipW = _scrubTooltipWidth;
         var originInRoot = ProgressTrack.TranslatePoint(new Point(clampedX, 0), this);
         if (originInRoot.HasValue && ScrubTooltip.RenderTransform is TranslateTransform tipTt)
         {
@@ -950,7 +1077,7 @@ public partial class ReaderView : UserControl
                 if (topLeftInCanvas.HasValue)
                 {
                     var canvasRect = new Rect(topLeftInCanvas.Value, screenRect.Size);
-                    crop = CanvasControl.CaptureRegionAtOriginalResolution(canvasRect);
+                    crop = await CanvasControl.CaptureRegionAtOriginalResolutionAsync(canvasRect);
                 }
             }
             else
@@ -1081,61 +1208,95 @@ public partial class ReaderView : UserControl
             double scale = first.ImageBounds.Width / firstShared.Bitmap.Width;
             if (scale <= 0) return null;
 
-            int destW = Math.Clamp((int)Math.Ceiling(overlayRect.Width / scale), 1, 8192);
-            int destH = Math.Clamp((int)Math.Ceiling(overlayRect.Height / scale), 1, 8192);
-            var result = new SkiaSharp.SKBitmap(new SkiaSharp.SKImageInfo(destW, destH, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul));
+            int destW = Math.Clamp((int)Math.Ceiling(overlayRect.Width / scale), 1, Controls.ComicCanvasControl.MaxOcrCaptureDimension);
+            int destH = Math.Clamp((int)Math.Ceiling(overlayRect.Height / scale), 1, Controls.ComicCanvasControl.MaxOcrCaptureDimension);
+
+            // PERF-03: prefiere las refs en UI (consultas baratas a la caché de
+            // páginas) y rasteriza en background, sin asignar ni dibujar en el hilo UI.
+            var prepared = new List<(LupasReader.Models.SharedBitmap Shared, SkiaSharp.SKRect Src, SkiaSharp.SKRect Dst)>();
             try
             {
-                using var canvas = new SkiaSharp.SKCanvas(result);
-                canvas.Clear(SkiaSharp.SKColors.White);
-
-                using var paintScope = Controls.ComicCanvasControl.CreateFilteredPaintScope(
-                    _vm.IsPreviewOriginal, _vm.Brightness, _vm.Contrast, _vm.Sharp, _vm.Gamma,
-                    _vm.BlackLevel, _vm.Exposure, _vm.TempOriginal, _vm.TempIntended, _vm.Saturation,
-                    _vm.GrayscaleCleanFilter, _vm.WarmPaperFilter, _vm.InvertColorsFilter);
-                var sampling = new SkiaSharp.SKSamplingOptions(SkiaSharp.SKFilterMode.Linear, SkiaSharp.SKMipmapMode.Linear);
                 foreach (var hit in hits)
                 {
                     var shared = hit.PageIndex == first.PageIndex && firstShared.TryAddRef()
                         ? firstShared
                         : await _vm.GetWebtoonPageBitmapAsync(hit.PageIndex);
-                    try
+                    if (shared is null) continue;
+                    var bmp = shared.Bitmap;
+                    if (bmp is null || bmp.IsNull)
                     {
-                        var bmp = shared?.Bitmap;
-                        if (bmp is null || bmp.IsNull) continue;
-
-                        double pageScaleX = bmp.Width / hit.ImageBounds.Width;
-                        double pageScaleY = bmp.Height / hit.ImageBounds.Height;
-
-                        var srcRect = new SkiaSharp.SKRect(
-                            (float)((hit.OverlayIntersection.X - hit.ImageBounds.X) * pageScaleX),
-                            (float)((hit.OverlayIntersection.Y - hit.ImageBounds.Y) * pageScaleY),
-                            (float)((hit.OverlayIntersection.Right - hit.ImageBounds.X) * pageScaleX),
-                            (float)((hit.OverlayIntersection.Bottom - hit.ImageBounds.Y) * pageScaleY));
-
-                        var dstRect = new SkiaSharp.SKRect(
-                            (float)((hit.OverlayIntersection.X - overlayRect.X) / scale),
-                            (float)((hit.OverlayIntersection.Y - overlayRect.Y) / scale),
-                            (float)((hit.OverlayIntersection.Right - overlayRect.X) / scale),
-                            (float)((hit.OverlayIntersection.Bottom - overlayRect.Y) / scale));
-
-                        using var skImg = SkiaSharp.SKImage.FromBitmap(bmp);
-                        if (skImg is not null)
-                            canvas.DrawImage(skImg, srcRect, dstRect, sampling, paintScope.Paint);
+                        shared.Release();
+                        continue;
                     }
-                    finally
-                    {
-                        shared?.Release();
-                    }
+
+                    double pageScaleX = bmp.Width / hit.ImageBounds.Width;
+                    double pageScaleY = bmp.Height / hit.ImageBounds.Height;
+
+                    var srcRect = new SkiaSharp.SKRect(
+                        (float)((hit.OverlayIntersection.X - hit.ImageBounds.X) * pageScaleX),
+                        (float)((hit.OverlayIntersection.Y - hit.ImageBounds.Y) * pageScaleY),
+                        (float)((hit.OverlayIntersection.Right - hit.ImageBounds.X) * pageScaleX),
+                        (float)((hit.OverlayIntersection.Bottom - hit.ImageBounds.Y) * pageScaleY));
+
+                    var dstRect = new SkiaSharp.SKRect(
+                        (float)((hit.OverlayIntersection.X - overlayRect.X) / scale),
+                        (float)((hit.OverlayIntersection.Y - overlayRect.Y) / scale),
+                        (float)((hit.OverlayIntersection.Right - overlayRect.X) / scale),
+                        (float)((hit.OverlayIntersection.Bottom - overlayRect.Y) / scale));
+
+                    prepared.Add((shared, srcRect, dstRect));
                 }
 
-                canvas.Flush();
-                return result;
+                var previewOriginal = _vm.IsPreviewOriginal;
+                var brightness = _vm.Brightness;
+                var contrast = _vm.Contrast;
+                var sharp = _vm.Sharp;
+                var gamma = _vm.Gamma;
+                var blackLevel = _vm.BlackLevel;
+                var exposure = _vm.Exposure;
+                var tempOriginal = _vm.TempOriginal;
+                var tempIntended = _vm.TempIntended;
+                var saturation = _vm.Saturation;
+                var grayscaleCleanFilter = _vm.GrayscaleCleanFilter;
+                var warmPaperFilter = _vm.WarmPaperFilter;
+                var invertColorsFilter = _vm.InvertColorsFilter;
+
+                return await Task.Run(() =>
+                {
+                    var result = new SkiaSharp.SKBitmap(new SkiaSharp.SKImageInfo(destW, destH, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul));
+                    try
+                    {
+                        using var canvas = new SkiaSharp.SKCanvas(result);
+                        canvas.Clear(SkiaSharp.SKColors.White);
+
+                        using var paintScope = Controls.ComicCanvasControl.CreateFilteredPaintScope(
+                            previewOriginal, brightness, contrast, sharp, gamma,
+                            blackLevel, exposure, tempOriginal, tempIntended, saturation,
+                            grayscaleCleanFilter, warmPaperFilter, invertColorsFilter);
+                        var sampling = new SkiaSharp.SKSamplingOptions(SkiaSharp.SKFilterMode.Linear, SkiaSharp.SKMipmapMode.Linear);
+                        foreach (var (shared, srcRect, dstRect) in prepared)
+                        {
+                            var bmp = shared.Bitmap;
+                            if (bmp is null || bmp.IsNull) continue;
+                            using var skImg = SkiaSharp.SKImage.FromBitmap(bmp);
+                            if (skImg is not null)
+                                canvas.DrawImage(skImg, srcRect, dstRect, sampling, paintScope.Paint);
+                        }
+
+                        canvas.Flush();
+                        return result;
+                    }
+                    catch
+                    {
+                        result.Dispose();
+                        throw;
+                    }
+                });
             }
-            catch
+            finally
             {
-                result.Dispose();
-                throw;
+                foreach (var (shared, _, _) in prepared)
+                    shared.Release();
             }
         }
         finally

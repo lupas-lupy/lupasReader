@@ -320,7 +320,7 @@ public sealed class ComicCanvasControl : Control
     private double _panStartX;
     private double _panStartY;
     private Point _lastPointerPos = new(-1000, -1000);
-    private double _lastReportedScale = -1;
+    private int _lastReportedPercent = -1;
 
     private DispatcherTimer? _guidedAnimTimer;
     private bool _hasGuidedAnim;
@@ -770,9 +770,12 @@ public sealed class ComicCanvasControl : Control
             panY = _panY;
         }
 
-        if (Math.Abs(scale - _lastReportedScale) > 0.001)
+        // COMP-05: solo emitir cuando cambia el porcentaje visible (resolución del label);
+        // la animación guiada (timer 16 ms) ya no emite por frame.
+        int pct = (int)Math.Round(scale * 100);
+        if (pct != _lastReportedPercent)
         {
-            _lastReportedScale = scale;
+            _lastReportedPercent = pct;
             Dispatcher.UIThread.Post(() => EffectiveScaleChanged?.Invoke(scale), DispatcherPriority.Background);
         }
 
@@ -815,64 +818,107 @@ public sealed class ComicCanvasControl : Control
         public static double Hypot(double x, double y) => Math.Sqrt(x * x + y * y);
     }
 
-    public SKBitmap? CaptureRegionAtOriginalResolution(Rect screenRect)
+    /// <summary>Tope de píxeles por dimensión en recortes OCR (PERF-03).</summary>
+    public const int MaxOcrCaptureDimension = 4096;
+
+    /// <summary>
+    /// PERF-03: captura estado y referencias de bitmap en el hilo UI y
+    /// rasteriza en background (COMP-06: refs vía SharedBitmap, sin tocar
+    /// bitmaps crudos del canvas).
+    /// </summary>
+    public async Task<SKBitmap?> CaptureRegionAtOriginalResolutionAsync(Rect screenRect)
     {
-        var leftBmp = LeftBitmap?.Bitmap;
-        var rightBmp = RightBitmap?.Bitmap;
-        if (leftBmp is null || leftBmp.IsNull || leftBmp.Handle == IntPtr.Zero)
-            return null;
+        var leftShared = LeftBitmap;
+        var rightShared = RightBitmap;
+        if (leftShared is null || !leftShared.TryAddRef()) return null;
 
-        double scale;
-        double panX;
-        double panY;
-        ClampPan();
-        if (IsGuidedView && _hasGuidedAnim)
-        {
-            scale = _animScale;
-            panX = _animPanX;
-            panY = _animPanY;
-        }
-        else
-        {
-            (scale, _, _) = ComputeLayout(Bounds.Size);
-            panX = _panX;
-            panY = _panY;
-        }
-        if (scale <= 0 || screenRect.Width < 2 || screenRect.Height < 2)
-            return null;
-
-        int destW = Math.Clamp((int)Math.Ceiling(screenRect.Width / scale), 1, 8192);
-        int destH = Math.Clamp((int)Math.Ceiling(screenRect.Height / scale), 1, 8192);
-
-        var result = new SKBitmap(new SKImageInfo(destW, destH, SKColorType.Bgra8888, SKAlphaType.Premul));
+        bool rightRefed = rightShared is not null && rightShared.TryAddRef();
         try
         {
-            using var canvas = new SKCanvas(result);
-            canvas.Clear(SKColors.White);
-            canvas.Translate(-(float)(screenRect.X / scale), -(float)(screenRect.Y / scale));
+            var leftBmp = leftShared.Bitmap;
+            if (leftBmp is null || leftBmp.IsNull || leftBmp.Handle == IntPtr.Zero) return null;
+            var rightBmp = rightRefed ? rightShared!.Bitmap : null;
 
-            using var paintScope = ComicDrawOperation.CreateFilteredPaint(
-                PreviewOriginal, Brightness, Contrast, Sharp, Gamma,
-                BlackLevel, Exposure, TempOriginal, TempIntended, Saturation,
-                GrayscaleClean, WarmPaper, InvertColors);
-            ComicDrawOperation.DrawPages(
-                canvas,
-                paintScope.Paint,
-                leftBmp,
-                rightBmp,
-                new Rect(0, 0, Bounds.Width / scale, Bounds.Height / scale),
-                panX / scale,
-                panY / scale,
-                Rotation,
-                1.0);
+            ClampPan();
+            double scale;
+            double panX;
+            double panY;
+            if (IsGuidedView && _hasGuidedAnim)
+            {
+                scale = _animScale;
+                panX = _animPanX;
+                panY = _animPanY;
+            }
+            else
+            {
+                (scale, _, _) = ComputeLayout(Bounds.Size);
+                panX = _panX;
+                panY = _panY;
+            }
+            if (scale <= 0 || screenRect.Width < 2 || screenRect.Height < 2) return null;
 
-            canvas.Flush();
-            return result;
+            int destW = Math.Clamp((int)Math.Ceiling(screenRect.Width / scale), 1, MaxOcrCaptureDimension);
+            int destH = Math.Clamp((int)Math.Ceiling(screenRect.Height / scale), 1, MaxOcrCaptureDimension);
+
+            // Estado inmutable capturado para el hilo de background.
+            var pageRect = new Rect(0, 0, Bounds.Width / scale, Bounds.Height / scale);
+            double translatedX = screenRect.X / scale;
+            double translatedY = screenRect.Y / scale;
+            double scaledPanX = panX / scale;
+            double scaledPanY = panY / scale;
+            int rotation = Rotation;
+            var previewOriginal = PreviewOriginal;
+            var brightness = Brightness;
+            var contrast = Contrast;
+            var sharp = Sharp;
+            var gamma = Gamma;
+            var blackLevel = BlackLevel;
+            var exposure = Exposure;
+            var tempOriginal = TempOriginal;
+            var tempIntended = TempIntended;
+            var saturation = Saturation;
+            var grayscaleClean = GrayscaleClean;
+            var warmPaper = WarmPaper;
+            var invertColors = InvertColors;
+
+            return await Task.Run(() =>
+            {
+                var result = new SKBitmap(new SKImageInfo(destW, destH, SKColorType.Bgra8888, SKAlphaType.Premul));
+                try
+                {
+                    using var canvas = new SKCanvas(result);
+                    canvas.Clear(SKColors.White);
+                    canvas.Translate(-(float)translatedX, -(float)translatedY);
+
+                    using var paintScope = ComicDrawOperation.CreateFilteredPaint(
+                        previewOriginal, brightness, contrast, sharp, gamma,
+                        blackLevel, exposure, tempOriginal, tempIntended, saturation,
+                        grayscaleClean, warmPaper, invertColors);
+                    ComicDrawOperation.DrawPages(
+                        canvas,
+                        paintScope.Paint,
+                        leftBmp,
+                        rightBmp,
+                        pageRect,
+                        scaledPanX,
+                        scaledPanY,
+                        rotation,
+                        1.0);
+
+                    canvas.Flush();
+                    return result;
+                }
+                catch
+                {
+                    result.Dispose();
+                    throw;
+                }
+            });
         }
-        catch
+        finally
         {
-            result.Dispose();
-            throw;
+            leftShared.Release();
+            if (rightRefed) rightShared!.Release();
         }
     }
 
@@ -938,6 +984,16 @@ public sealed class ComicCanvasControl : Control
             1.0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0,
             false, false, false, false, Colors.Black,
             0, 0, false, default, 220, 2.0);
+
+    // COMP-04: mapping de un rect de página (píxeles de imagen) a coords del canvas
+    // una vez centrado el lienzo; leftPageX = borde izquierdo de la página en el lienzo
+    // (centrado en modo simple; offset del par en doble página).
+    internal static SKRect MapGuidedRect(SKRect r, float scale, float leftPageX, float pageHalfH)
+        => new SKRect(
+            leftPageX + r.Left * scale - 4f,
+            -pageHalfH + r.Top * scale - 3f,
+            leftPageX + r.Right * scale + 4f,
+            -pageHalfH + r.Bottom * scale + 3f);
 
     private sealed class ComicDrawOperation : ICustomDrawOperation
     {
@@ -1070,8 +1126,10 @@ public sealed class ComicCanvasControl : Control
             using var paintScope = CreateFilteredPaint();
             DrawPages(canvas, paintScope.Paint, leftBmp, rightBmp);
 
-            if (_guidedTextRects is { Count: > 0 } && rightBmp is null)
-                DrawGuidedTextHighlights(canvas, leftBmp, _guidedTextRects);
+            // COMP-04: en doble página también se resalta (página izquierda, con el
+            // offset del par); antes se descartaba porque el mapping asumía página centrada.
+            if (_guidedTextRects is { Count: > 0 })
+                DrawGuidedTextHighlights(canvas, leftBmp, rightBmp, _guidedTextRects);
 
             if (_magnifierActive &&
                 _pointerPos.X >= 0 && _pointerPos.Y >= 0 &&
@@ -1214,13 +1272,18 @@ public sealed class ComicCanvasControl : Control
         private void DrawPages(SKCanvas canvas, SKPaint paint, SKBitmap left, SKBitmap? right)
             => DrawPages(canvas, paint, left, right, Bounds, _panX, _panY, _rotation, _scale);
 
-        private void DrawGuidedTextHighlights(SKCanvas canvas, SKBitmap left, IReadOnlyList<SKRect> textRects)
+        private void DrawGuidedTextHighlights(SKCanvas canvas, SKBitmap left, SKBitmap? right, IReadOnlyList<SKRect> textRects)
         {
             float cx = (float)(Bounds.Width / 2.0 + _panX);
             float cy = (float)(Bounds.Height / 2.0 + _panY);
             float scale = (float)_scale;
-            float halfW = (float)(left.Width * scale) / 2f;
-            float halfH = (float)(left.Height * scale) / 2f;
+            float wL = (float)(left.Width * scale);
+            float hL = (float)(left.Height * scale);
+
+            // COMP-04: mismo origen que DrawPages — centrado en modo simple,
+            // desplazado del par en doble página.
+            bool hasRight = right is not null && !right.IsNull && right.Handle != IntPtr.Zero;
+            float leftPageX = hasRight ? -(wL + (float)(right!.Width * scale)) / 2f : -wL / 2f;
 
             canvas.Save();
             canvas.Translate(cx, cy);
@@ -1243,11 +1306,7 @@ public sealed class ComicCanvasControl : Control
 
             foreach (var r in textRects)
             {
-                var dest = new SKRect(
-                    -halfW + r.Left * scale - 4f,
-                    -halfH + r.Top * scale - 3f,
-                    -halfW + r.Right * scale + 4f,
-                    -halfH + r.Bottom * scale + 3f);
+                var dest = ComicCanvasControl.MapGuidedRect(r, scale, leftPageX, hL / 2f);
                 if (_guidedFillEnabled && _guidedFillColor.Alpha > 0)
                     canvas.DrawRoundRect(dest, 4f, 4f, fillPaint);
                 canvas.DrawRoundRect(dest, 4f, 4f, strokePaint);

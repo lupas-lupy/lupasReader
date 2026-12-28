@@ -479,8 +479,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
         foreach (var item in book.Toc)
             TocItems.Add(item);
-        foreach (var font in EpubFontService.LoadFonts())
-            AvailableFonts.Add(font);
+
+        // EBOOK-07: la enumeración de fuentes del sistema puede costar; no bloquea el
+        // constructor — se carga en segundo plano y se publica al terminar.
+        _ = LoadFontsInBackgroundAsync();
 
         if (_tts is { IsSupported: true })
         {
@@ -590,8 +592,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         _viewportHeight = height;
         UpdateAvailableColumnWidth();
         NotifyLayoutMetricsChanged();
-        if (changed && IsPaginatedMode)
-            RebuildPagination(keepRatio: true);
+        if (changed)
+            RequestRebuildPagination(keepRatio: true); // EBOOK-04: coalesce ráfagas de resize
     }
 
     private void NotifyLayoutMetricsChanged()
@@ -661,7 +663,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
         int targetBlock = FindTocTargetBlockIndex(fragment, item.Title);
         if (targetBlock >= 0)
-            NavigateToChapterBlock(item.ChapterIndex, targetBlock, item.Title);
+            _ = NavigateToChapterBlockAsync(item.ChapterIndex, targetBlock, item.Title);
         else if (item.ChapterIndex == CurrentChapterIndex)
             GoToChapter(item.ChapterIndex);
     }
@@ -747,7 +749,36 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         UpdateTocHighlights(TocItems, CurrentChapterIndex);
 
         if (postLoad is not null) _pendingPostChapterLoad = postLoad;
-        _ = LoadChapterBlocksAsync(CurrentChapterIndex, goToLastPage);
+        _chapterLoadTask = LoadChapterBlocksAsync(CurrentChapterIndex, goToLastPage);
+    }
+
+    private Task? _chapterLoadTask;
+
+    // EBOOK-07: carga de fuentes en segundo plano (publica al terminar).
+    private async Task LoadFontsInBackgroundAsync()
+    {
+        try
+        {
+            IReadOnlyList<EpubFontChoice> fonts = await Task.Run(() => EpubFontService.LoadFonts()).ConfigureAwait(false);
+            if (_disposed) return;
+            foreach (var font in fonts)
+                AvailableFonts.Add(font);
+            OnPropertyChanged(nameof(AvailableFonts));
+            ContentUpdated?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            _logService?.Warn("ePub", $"No se pudieron cargar las fuentes: {ex.Message}", ex);
+        }
+    }
+
+    /// <summary>CONC-03: espera la carga del capítulo en curso (la generación
+    /// interna descarta resultados obsoletos) antes de resolver páginas.</summary>
+    private async Task AwaitChapterLoadAsync()
+    {
+        var task = _chapterLoadTask;
+        if (task is null) return;
+        try { await task; } catch { }
     }
 
     private async Task LoadChapterBlocksAsync(int chapterIndex, bool goToLastPage)
@@ -761,9 +792,15 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         {
             blocks = await Task.Run(() => _book.ReadChapterBlocks(chapterIndex));
         }
-        catch
+        catch (Exception ex)
         {
-            if (generation == _chapterLoadGeneration) IsChapterLoading = false;
+            // EBOOK-01: no tragar el error; log + aviso al usuario.
+            if (generation == _chapterLoadGeneration)
+            {
+                IsChapterLoading = false;
+                _logService?.Error("ePub", $"Error cargando el capítulo {chapterIndex}: {ex.Message}", ex);
+                ShowHud($"No se pudo cargar el capítulo: {ex.Message}", force: true);
+            }
             return;
         }
 
@@ -830,6 +867,39 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         UpdateStatus();
         NotifyLayoutMetricsChanged();
         ContentUpdated?.Invoke();
+    }
+
+    // EBOOK-04: throttle con flush final — el primer cambio repagina de inmediato
+    // (cambios discretos y tests); las ráfagas (sliders) se coalescen en un rebuild final.
+    private const int RepaginateThrottleMs = 200;
+    private DateTime _lastRepaginateUtc;
+    private DispatcherTimer? _repaginateTimer;
+    private bool _pendingRepaginateKeepRatio;
+
+    private void RequestRebuildPagination(bool keepRatio)
+    {
+        if (!IsPaginatedMode) return;
+
+        DateTime now = DateTime.UtcNow;
+        if ((now - _lastRepaginateUtc).TotalMilliseconds >= RepaginateThrottleMs)
+        {
+            _lastRepaginateUtc = now;
+            RebuildPagination(keepRatio);
+            return;
+        }
+
+        _pendingRepaginateKeepRatio = keepRatio;
+        _repaginateTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(RepaginateThrottleMs) };
+        _repaginateTimer.Tick -= OnRepaginateTimerTick;
+        _repaginateTimer.Tick += OnRepaginateTimerTick;
+        _repaginateTimer.Start();
+    }
+
+    private void OnRepaginateTimerTick(object? sender, EventArgs e)
+    {
+        _repaginateTimer!.Stop();
+        _lastRepaginateUtc = DateTime.UtcNow;
+        RebuildPagination(_pendingRepaginateKeepRatio);
     }
 
     private static void UpdateTocHighlights(IEnumerable<EpubTocItem> items, int activeChapter)
@@ -1037,6 +1107,12 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             try { _searchCts.Cancel(); } catch { }
             try { _searchCts.Dispose(); } catch { }
             _searchCts = null;
+        }
+        if (_repaginateTimer is not null)
+        {
+            _repaginateTimer.Stop();
+            _repaginateTimer.Tick -= OnRepaginateTimerTick;
+            _repaginateTimer = null;
         }
         if (_hudCts is not null)
         {

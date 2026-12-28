@@ -89,10 +89,24 @@ public partial class App : Application
                 },
                 ex => logService.Warn("SingleInstance", "IPC listener error", ex));
 
-            _ = vm.InitializeSessionAsync(initialFile);
+            _ = ObserveInitializeSessionAsync(vm, initialFile, logService);
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    /// <summary>CONC-04: la inicialización de sesión no puede quedar como task
+    /// no observada; sus excepciones se loguean en el arranque.</summary>
+    private static async Task ObserveInitializeSessionAsync(MainWindowViewModel vm, string? initialFile, LogService log)
+    {
+        try
+        {
+            await vm.InitializeSessionAsync(initialFile);
+        }
+        catch (Exception ex)
+        {
+            log.Error("Startup", "Error inicializando la sesión de pestañas", ex);
+        }
     }
 
     internal static void DisposeShutdownResources(

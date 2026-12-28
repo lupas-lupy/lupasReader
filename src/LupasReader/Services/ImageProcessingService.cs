@@ -1,4 +1,5 @@
 using LupasReader.Models;
+using LupasReader.Services.Sources;
 using SkiaSharp;
 
 namespace LupasReader.Services;
@@ -211,6 +212,11 @@ public sealed class ImageProcessingService
 
     public SKBitmap ProcessForExportBitmap(byte[] rawBytes, ExportOptions options, int? pageIndex = null)
     {
+        // SEC-02: validar dimensiones (solo header) antes de materializar píxeles.
+        var bounds = SKBitmap.DecodeBounds(rawBytes);
+        if (!ComicSourceHelpers.IsWithinPixelLimits(bounds.Width, bounds.Height))
+            throw new InvalidOperationException($"Imagen demasiado grande ({bounds.Width}×{bounds.Height}).");
+
         using var decoded = SKBitmap.Decode(rawBytes)
             ?? throw new InvalidOperationException("No se pudo decodificar la imagen.");
         if (decoded.Width <= 0 || decoded.Height <= 0)

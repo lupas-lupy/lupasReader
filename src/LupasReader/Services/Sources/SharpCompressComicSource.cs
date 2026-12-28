@@ -34,6 +34,8 @@ public abstract class SharpCompressComicSource : IComicSource
     private volatile byte[]? _comicInfoBytes;
     private volatile string? _comicInfoRelPath;
     private volatile ComicMetadata? _metadata;
+    // EXP-02: señal de "metadata disponible" (sólidos la leen en background).
+    private readonly TaskCompletionSource<bool> _metadataReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public string FilePath { get; }
     public IReadOnlyList<ComicPage> Pages { get; }
     public IReadOnlyList<ChapterInfo> Chapters { get; }
@@ -62,9 +64,7 @@ public abstract class SharpCompressComicSource : IComicSource
                     try
                     {
                         using var xs = xmlEntry.OpenEntryStream();
-                        using var ms = new MemoryStream();
-                        xs.CopyTo(ms);
-                        _comicInfoBytes = ms.ToArray();
+                        _comicInfoBytes = ComicSourceHelpers.ReadBounded(xs, ComicInfoParser.MaxXmlBytes);
                         _comicInfoRelPath = ComicSourceHelpers.NormalizeRelativePath(xmlEntry.Key!);
                         _metadata = ComicInfoParser.Parse(_comicInfoBytes);
                     }
@@ -112,6 +112,12 @@ public abstract class SharpCompressComicSource : IComicSource
 
                 if (pages.Count > 0)
                     _bgTask = Task.Run(() => RunSolidBackgroundReader(_bgCts.Token));
+                else
+                    _metadataReady.TrySetResult(true); // sin páginas → sin fondo que reseed metadata
+            }
+            else
+            {
+                _metadataReady.TrySetResult(true); // no sólido: metadata ya leída en el constructor
             }
         }
         catch
@@ -161,7 +167,7 @@ public abstract class SharpCompressComicSource : IComicSource
         }
     }
 
-    private static byte[] ReadEntryBytes(IReader reader, CancellationToken ct, int maxBytes = int.MaxValue)
+    private static byte[] ReadEntryBytes(IReader reader, CancellationToken ct, int maxBytes = ComicSourceHelpers.MaxPageBytes)
     {
         int initCap = reader.Entry.Size > 0 && reader.Entry.Size < maxBytes && reader.Entry.Size < int.MaxValue
             ? (int)reader.Entry.Size
@@ -204,6 +210,7 @@ public abstract class SharpCompressComicSource : IComicSource
                         _comicInfoRelPath = rel;
                         _comicInfoBytes = xmlBytes;
                         _metadata = ComicInfoParser.Parse(xmlBytes);
+                        _metadataReady.TrySetResult(true); // EXP-02: metadata ya disponible
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex)
@@ -235,6 +242,7 @@ public abstract class SharpCompressComicSource : IComicSource
         finally
         {
             _bgFinished = true;
+            _metadataReady.TrySetResult(true); // EXP-02: el fondo terminó (haya o no encontrado XML)
             foreach (var kv in _solidWaiters)
             {
                 if (_solidWaiters.TryRemove(kv.Key, out var tcs))
@@ -378,9 +386,7 @@ public abstract class SharpCompressComicSource : IComicSource
                 return null;
 
             await using var entryStream = entry.OpenEntryStream();
-            using var ms = new MemoryStream(entry.Size > 0 && entry.Size < int.MaxValue ? (int)entry.Size : 65536);
-            await entryStream.CopyToAsync(ms, ct).ConfigureAwait(false);
-            return ms.ToArray();
+            return await ComicSourceHelpers.ReadBoundedAsync(entryStream, ComicSourceHelpers.MaxPageBytes, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -409,11 +415,29 @@ public abstract class SharpCompressComicSource : IComicSource
         return bytes is null ? null : ComicSourceHelpers.IdentifyImage(bytes);
     }
 
+    // EXP-02: los exports esperan a que el fondo reseed ComicInfo.xml (tope 30 s;
+    // al expirar continua sin metadata, igual que el comportamiento anterior).
+    public async Task WaitForMetadataAsync(CancellationToken ct = default)
+    {
+        if (!IsSolidStream || _comicInfoBytes is not null || _metadataReady.Task.IsCompleted)
+            return;
+
+        try
+        {
+            await _metadataReady.Task.WaitAsync(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
+        {
+            Trace.TraceWarning($"[SharpCompressComicSource] Espera de ComicInfo.xml cancelada/agotada en '{FilePath}'.");
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         try { _bgCts.Cancel(); } catch (ObjectDisposedException) { }
+        _metadataReady.TrySetResult(true); // EXP-02: desbloquea waits antes de cerrar
 
         foreach (var kv in _solidWaiters)
         {

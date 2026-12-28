@@ -167,27 +167,41 @@ public sealed partial class EpubReaderViewModel
     }
 
     [RelayCommand]
-    private void GoToBookmark(EbookBookmarkEntry? entry)
+    private async Task GoToBookmark(EbookBookmarkEntry? entry)
     {
         if (entry is null) return;
-        if (entry.ChapterIndex != CurrentChapterIndex)
-            GoToChapter(entry.ChapterIndex);
-
-        if (IsPaginatedMode && entry.PageInChapter >= 0 && entry.PageInChapter < TotalPagesInChapter)
+        try
         {
-            CurrentPageInChapter = entry.PageInChapter;
-            VisibleBlocks = _paginatedPages[CurrentPageInChapter];
-            UpdateStatus();
-            NotifyLayoutMetricsChanged();
-            ContentUpdated?.Invoke();
+            if (entry.ChapterIndex != CurrentChapterIndex)
+            {
+                GoToChapter(entry.ChapterIndex);
+                // CONC-03: esperar la carga del capítulo destino antes de leer
+                // _paginatedPages del destino.
+                await AwaitChapterLoadAsync();
+                int clamped = TotalChapters == 0 ? -1 : Math.Clamp(entry.ChapterIndex, 0, TotalChapters - 1);
+                if (clamped >= 0 && CurrentChapterIndex != clamped) return;
+            }
+
+            if (IsPaginatedMode && entry.PageInChapter >= 0 && entry.PageInChapter < TotalPagesInChapter)
+            {
+                CurrentPageInChapter = entry.PageInChapter;
+                VisibleBlocks = _paginatedPages[CurrentPageInChapter];
+                UpdateStatus();
+                NotifyLayoutMetricsChanged();
+                ContentUpdated?.Invoke();
+            }
+        }
+        catch (Exception ex)
+        {
+            _logService?.Warn("EPUB", $"Error yendo al marcador: {ex.Message}");
         }
     }
 
     [RelayCommand]
-    private void GoToHighlight(EbookHighlightEntry? entry)
+    private async Task GoToHighlight(EbookHighlightEntry? entry)
     {
         if (entry is null) return;
-        NavigateToChapterBlock(entry.ChapterIndex, entry.BlockIndex, entry.SelectedText, entry.StartChar, forceRender: false);
+        await NavigateToChapterBlockAsync(entry.ChapterIndex, entry.BlockIndex, entry.SelectedText, entry.StartChar, forceRender: false);
     }
 
 }

@@ -163,7 +163,7 @@ public sealed class ShellMediumFixesTests : IDisposable
 
     // SHELL-23: MoveTab with persist=false skips SaveTabs; persist=true persists order
     [Fact]
-    public void MoveTab_RespectsPersistFlag()
+    public async Task MoveTab_RespectsPersistFlag()
     {
         var (main, _, _, sessionRepo, _, _, _, _) = CreateShell("shell23.db");
         using (main)
@@ -180,6 +180,15 @@ public sealed class ShellMediumFixesTests : IDisposable
 
             main.MoveTab(tab0, 0, persist: true);
             Assert.Same(tab0, main.Tabs[0]);
+
+            // El guardado de sesión ahora ocurre en background (PERF-01/A2): esperar el flush.
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (sessionRepo.GetTabs().Count == 0)
+            {
+                if (sw.ElapsedMilliseconds > 4000)
+                    throw new TimeoutException("El guardado de sesión en background no completó a tiempo.");
+                await Task.Delay(15);
+            }
             Assert.NotEmpty(sessionRepo.GetTabs());
         }
     }

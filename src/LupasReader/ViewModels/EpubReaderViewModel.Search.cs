@@ -139,7 +139,9 @@ public sealed partial class EpubReaderViewModel
                     {
                         int firstInOrAfter = results.FindIndex(m => m.ChapterIndex >= CurrentChapterIndex);
                         CurrentSearchMatchIndex = firstInOrAfter >= 0 ? firstInOrAfter : 0;
-                        NavigateToSearchMatch(SearchMatches[CurrentSearchMatchIndex]);
+                        // Fire-and-forget en el dispatch de UI: NavigateToChapterBlockAsync
+                        // ya captura sus propios errores, nada escapa al hilo.
+                        _ = NavigateToSearchMatch(SearchMatches[CurrentSearchMatchIndex]);
                     }
                     else
                     {
@@ -167,98 +169,112 @@ public sealed partial class EpubReaderViewModel
     }
 
     [RelayCommand]
-    public void FindNext()
+    public async Task FindNext()
     {
         if (SearchMatches.Count == 0) return;
         CurrentSearchMatchIndex = (CurrentSearchMatchIndex + 1) % SearchMatches.Count;
         OnPropertyChanged(nameof(SearchCounterText));
         OnPropertyChanged(nameof(ActiveSearchMatch));
-        NavigateToSearchMatch(SearchMatches[CurrentSearchMatchIndex]);
+        await NavigateToSearchMatch(SearchMatches[CurrentSearchMatchIndex]);
     }
 
     [RelayCommand]
-    public void FindPrev()
+    public async Task FindPrev()
     {
         if (SearchMatches.Count == 0) return;
         CurrentSearchMatchIndex = (CurrentSearchMatchIndex - 1 + SearchMatches.Count) % SearchMatches.Count;
         OnPropertyChanged(nameof(SearchCounterText));
         OnPropertyChanged(nameof(ActiveSearchMatch));
-        NavigateToSearchMatch(SearchMatches[CurrentSearchMatchIndex]);
+        await NavigateToSearchMatch(SearchMatches[CurrentSearchMatchIndex]);
     }
 
-    private void NavigateToSearchMatch(EpubSearchMatch match)
+    private async Task NavigateToSearchMatch(EpubSearchMatch match)
     {
-        NavigateToChapterBlock(match.ChapterIndex, match.BlockIndex, SearchQuery, match.StartChar, forceRender: true);
+        await NavigateToChapterBlockAsync(match.ChapterIndex, match.BlockIndex, SearchQuery, match.StartChar, forceRender: true);
     }
 
-    private void NavigateToChapterBlock(int chapterIndex, int blockIndex, string? fallbackText, int startChar = -1, bool forceRender = true)
+    private async Task NavigateToChapterBlockAsync(int chapterIndex, int blockIndex, string? fallbackText, int startChar = -1, bool forceRender = true)
     {
-        bool chapterChanged = chapterIndex != CurrentChapterIndex;
-        if (chapterChanged)
-            GoToChapter(chapterIndex);
-
-        if (IsPaginatedMode)
+        try
         {
-            if (blockIndex >= 0 && blockIndex < _chapterBlocks.Count)
+            bool chapterChanged = chapterIndex != CurrentChapterIndex;
+            if (chapterChanged)
             {
-                var targetBlock = _chapterBlocks[blockIndex];
-                string targetText = !string.IsNullOrEmpty(fallbackText) ? fallbackText : ExtractPlainText(targetBlock);
-                var comparison = SearchCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+                GoToChapter(chapterIndex);
+                // CONC-03: esperar la carga del capítulo destino antes de leer
+                // _chapterBlocks/_paginatedPages (antes se leían del capítulo anterior).
+                await AwaitChapterLoadAsync();
+                int clamped = TotalChapters == 0 ? -1 : Math.Clamp(chapterIndex, 0, TotalChapters - 1);
+                if (clamped >= 0 && CurrentChapterIndex != clamped) return; // navegación posterior tomó el control
+            }
 
-                int foundPage = -1;
-                for (int p = 0; p < _paginatedPages.Count; p++)
+            if (IsPaginatedMode)
+            {
+                if (blockIndex >= 0 && blockIndex < _chapterBlocks.Count)
                 {
-                    if (_paginatedPages[p].Any(b => ReferenceEquals(b, targetBlock)))
-                    {
-                        foundPage = p;
-                        break;
-                    }
-                }
+                    var targetBlock = _chapterBlocks[blockIndex];
+                    string targetText = !string.IsNullOrEmpty(fallbackText) ? fallbackText : ExtractPlainText(targetBlock);
+                    var comparison = SearchCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
-                if (foundPage < 0 && !string.IsNullOrEmpty(targetText))
-                {
+                    int foundPage = -1;
                     for (int p = 0; p < _paginatedPages.Count; p++)
                     {
-                        if (_paginatedPages[p].Any(b => ExtractPlainText(b).Contains(targetText, comparison)))
+                        if (_paginatedPages[p].Any(b => ReferenceEquals(b, targetBlock)))
                         {
                             foundPage = p;
                             break;
                         }
                     }
+
+                    if (foundPage < 0 && !string.IsNullOrEmpty(targetText))
+                    {
+                        for (int p = 0; p < _paginatedPages.Count; p++)
+                        {
+                            if (_paginatedPages[p].Any(b => ExtractPlainText(b).Contains(targetText, comparison)))
+                            {
+                                foundPage = p;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (foundPage >= 0 && foundPage < TotalPagesInChapter)
+                    {
+                        CurrentPageInChapter = foundPage;
+                        VisibleBlocks = _paginatedPages[CurrentPageInChapter];
+                        UpdateStatus();
+                        NotifyLayoutMetricsChanged();
+                    }
                 }
 
-                if (foundPage >= 0 && foundPage < TotalPagesInChapter)
-                {
-                    CurrentPageInChapter = foundPage;
-                    VisibleBlocks = _paginatedPages[CurrentPageInChapter];
-                    UpdateStatus();
-                    NotifyLayoutMetricsChanged();
-                }
+                if (!chapterChanged || forceRender)
+                    ContentUpdated?.Invoke();
+                return;
             }
 
-            if (!chapterChanged || forceRender)
-                ContentUpdated?.Invoke();
-            return;
-        }
-
-        int resolvedBlockIndex = blockIndex;
-        if ((resolvedBlockIndex < 0 || resolvedBlockIndex >= _chapterBlocks.Count) && !string.IsNullOrWhiteSpace(fallbackText))
-        {
-            for (int i = 0; i < _chapterBlocks.Count; i++)
+            int resolvedBlockIndex = blockIndex;
+            if ((resolvedBlockIndex < 0 || resolvedBlockIndex >= _chapterBlocks.Count) && !string.IsNullOrWhiteSpace(fallbackText))
             {
-                if (ExtractPlainText(_chapterBlocks[i]).Contains(fallbackText, StringComparison.OrdinalIgnoreCase))
+                for (int i = 0; i < _chapterBlocks.Count; i++)
                 {
-                    resolvedBlockIndex = i;
-                    break;
+                    if (ExtractPlainText(_chapterBlocks[i]).Contains(fallbackText, StringComparison.OrdinalIgnoreCase))
+                    {
+                        resolvedBlockIndex = i;
+                        break;
+                    }
                 }
             }
+
+            if (!chapterChanged && forceRender)
+                ContentUpdated?.Invoke();
+
+            if (resolvedBlockIndex >= 0)
+                ScrollToBlockRequested?.Invoke(resolvedBlockIndex, fallbackText, startChar);
         }
-
-        if (!chapterChanged && forceRender)
-            ContentUpdated?.Invoke();
-
-        if (resolvedBlockIndex >= 0)
-            ScrollToBlockRequested?.Invoke(resolvedBlockIndex, fallbackText, startChar);
+        catch (Exception ex)
+        {
+            _logService?.Warn("EPUB", $"Error navegando a bloque: {ex.Message}");
+        }
     }
 
     public static string ExtractPlainText(EpubContentBlock block)

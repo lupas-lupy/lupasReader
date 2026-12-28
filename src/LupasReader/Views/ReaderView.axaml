@@ -346,9 +346,13 @@
               <ScaleTransform ScaleX="{Binding ZoomFactor}" ScaleY="{Binding ZoomFactor}" />
             </LayoutTransformControl.LayoutTransform>
             <ItemsControl x:Name="WebtoonItems" ItemsSource="{Binding WebtoonPages}" HorizontalAlignment="Stretch" Margin="0,8">
+              <!-- COMP-02 aplazado: VirtualizingStackPanel estima los items no realizados
+                   a 25px → el Extent queda subestimado y los saltos webtoon caen en
+                   placeholders en blanco. La mitigación vigente es la ventana de carga
+                   de bitmaps (EnsureWebtoonRangeLoaded/UnloadWebtoonPagesOutside). -->
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:WebtoonPageViewModel">
-                  <Border MinHeight="400" HorizontalAlignment="Stretch" Margin="0,0,0,4"
+                  <Border MinHeight="{Binding EstimatedHeight}" HorizontalAlignment="Stretch" Margin="0,0,0,4"
                           EffectiveViewportChanged="WebtoonPage_ViewportChanged">
                     <Grid>
                       <ctrl:WebtoonPageControl Source="{Binding PageSharedBitmap}"

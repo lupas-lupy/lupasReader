@@ -37,6 +37,7 @@ public sealed class OnnxTranslationService : ITranslationService
     private int _disposed;
     private int _activeUsers;
     private int _gateDisposed;
+    private int _unloadRequested; // CONC-09: unload pospuesto mientras hay traducción activa
 
     private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
@@ -110,10 +111,19 @@ public sealed class OnnxTranslationService : ITranslationService
         bool gateAcquired = false;
         try
         {
-            _gate.Wait();
-            gateAcquired = true;
-            _loaded?.Dispose();
-            _loaded = null;
+            // CONC-09: espera acotada; si hay traducción en curso, se pospone
+            // (la descarga la hará el final de la traducción o el Dispose).
+            if (_gate.Wait(TimeSpan.FromSeconds(3)))
+            {
+                gateAcquired = true;
+                _loaded?.Dispose();
+                _loaded = null;
+            }
+            else
+            {
+                Interlocked.Exchange(ref _unloadRequested, 1);
+                _log?.Warn("Translation", "UnloadCurrentModel pospuesto: el modelo está en uso por una traducción.");
+            }
         }
         catch (ObjectDisposedException)
         {
@@ -262,6 +272,32 @@ public sealed class OnnxTranslationService : ITranslationService
                             _loaded = null;
                         }
                         try { _gate.Release(); } catch (ObjectDisposedException) { }
+                    }
+
+                    // CONC-09: si UnloadCurrentModel fue pospuesto durante esta traducción,
+                    // descargar al terminar; si el gate lo ocupa otra traducción nueva,
+                    // el flag persiste para la próxima oportunidad.
+                    if (Volatile.Read(ref _unloadRequested) != 0 && !IsDisposed)
+                    {
+                        bool reacquired = false;
+                        try
+                        {
+                            if (_gate.Wait(TimeSpan.FromMilliseconds(200)))
+                            {
+                                reacquired = true;
+                                _loaded?.Dispose();
+                                _loaded = null;
+                                Interlocked.Exchange(ref _unloadRequested, 0);
+                            }
+                        }
+                        catch (ObjectDisposedException) { }
+                        finally
+                        {
+                            if (reacquired)
+                            {
+                                try { _gate.Release(); } catch (ObjectDisposedException) { }
+                            }
+                        }
                     }
                 }
             }, ct).ConfigureAwait(false);

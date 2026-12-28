@@ -307,6 +307,22 @@ public static class AudioExportService
         CancellationToken ct,
         LogService? log = null)
     {
+        // CONC-11: en Windows, SAPI COM (exportación WAV) requiere hilo STA;
+        // Task.Run corre en el pool (MTA) y puede fallar/bloquearse.
+        if (OperatingSystem.IsWindows())
+        {
+            var tcs = new TaskCompletionSource<AudioExportResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var thread = new Thread(() =>
+            {
+                try { tcs.SetResult(ExportInternal(book, tts, options, progress, ct, log)); }
+                catch (Exception ex) { tcs.SetException(ex); }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.IsBackground = true;
+            thread.Start();
+            return tcs.Task;
+        }
+
         return Task.Run(() => ExportInternal(book, tts, options, progress, ct, log), CancellationToken.None);
     }
 

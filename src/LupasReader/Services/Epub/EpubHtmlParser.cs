@@ -283,6 +283,11 @@ public static partial class EpubHtmlParser
 
         if (tokens.Count < 4) return false;
 
+        // EBOOK-03: medir la base una sola vez; cada sonda mide solo la candidata.
+        // El panel es aditivo (StackPanel + spacing 12): página = base + candidato + hueco.
+        double baseHeight = existingBlocks.Count > 0 ? measurePage(existingBlocks) : 0;
+        double gap = existingBlocks.Count > 0 ? 12 : 0;
+
         int lo = 1;
         int hi = tokens.Count - 1;
         int best = 0;
@@ -291,11 +296,9 @@ public static partial class EpubHtmlParser
         {
             int mid = (lo + hi) / 2;
             var candidateBlock = BuildBlockFromTokens(tokens, 0, mid);
-            var candidatePage = new List<EpubContentBlock>(existingBlocks.Count + 1);
-            candidatePage.AddRange(existingBlocks);
-            candidatePage.Add(candidateBlock);
+            double candidateHeight = measurePage([candidateBlock]);
 
-            if (measurePage(candidatePage) <= maxPageHeight)
+            if (baseHeight + gap + candidateHeight <= maxPageHeight)
             {
                 best = mid;
                 lo = mid + 1;

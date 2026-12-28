@@ -294,9 +294,30 @@ public partial class EpubReaderView : UserControl
         }
     }
 
+    private static bool IsLayoutAffectingProperty(string? name) =>
+        name is nameof(EpubReaderViewModel.FontSize)
+            or nameof(EpubReaderViewModel.LineHeight)
+            or nameof(EpubReaderViewModel.FontChoiceIndex)
+            or nameof(EpubReaderViewModel.ReaderFontFamily)
+            or nameof(EpubReaderViewModel.MarginTop)
+            or nameof(EpubReaderViewModel.MarginBottom)
+            or nameof(EpubReaderViewModel.ParagraphSpacing)
+            or nameof(EpubReaderViewModel.FirstLineIndent)
+            or nameof(EpubReaderViewModel.MaxReadingWidth)
+            or nameof(EpubReaderViewModel.JustifyText)
+            or nameof(EpubReaderViewModel.UsableViewportHeight)
+            or nameof(EpubReaderViewModel.UsableViewportWidth);
+
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_vm is null) return;
+        if (IsLayoutAffectingProperty(e.PropertyName))
+        {
+            // EBOOK-08/09: las medidas cacheadas dependen de la config de layout.
+            _blockRenderer.InvalidateMeasurements();
+            _scrollChunkHeights.Clear();
+        }
+
         if (e.PropertyName is nameof(EpubReaderViewModel.ShowBars) or nameof(EpubReaderViewModel.IsFullscreen))
         {
             Dispatcher.UIThread.Post(() =>
@@ -717,6 +738,9 @@ public partial class EpubReaderView : UserControl
 
     // ═══ U5: chunks con ventana visible para el modo scroll ═══
 
+    // EBOOK-09: cache de altura estimada por chunk (se invalida al cambiar layout).
+    private readonly Dictionary<(int Start, int Count), (EpubContentBlock First, double Height)> _scrollChunkHeights = new();
+
     private void BuildScrollChunks(List<int> forcedChunkIndexes)
     {
         _forcedChunkIndexes = forcedChunkIndexes;
@@ -726,8 +750,18 @@ public partial class EpubReaderView : UserControl
         {
             int count = Math.Min(ScrollChunkSize, blocks.Count - start);
             var slice = blocks.Skip(start).Take(count).ToList();
-            double est = _blockRenderer.MeasurePageHeight(slice, _vm);
-            _scrollChunks.Add(new ScrollChunk { StartBlock = start, Count = count, EstimatedHeight = Math.Max(40, est) });
+            var key = (start, count);
+            double est;
+            if (_scrollChunkHeights.TryGetValue(key, out var cached) && ReferenceEquals(cached.First, slice[0]))
+            {
+                est = cached.Height;
+            }
+            else
+            {
+                est = Math.Max(40, _blockRenderer.MeasurePageHeight(slice, _vm));
+                _scrollChunkHeights[key] = (slice[0], est);
+            }
+            _scrollChunks.Add(new ScrollChunk { StartBlock = start, Count = count, EstimatedHeight = est });
         }
     }
 
@@ -2059,9 +2093,9 @@ public partial class EpubReaderView : UserControl
         if (e.Key == Key.Enter || e.Key == Key.Return)
         {
             if (e.KeyModifiers.HasFlag(KeyModifiers.Shift))
-                _vm.FindPrev();
+                _ = _vm.FindPrev();
             else
-                _vm.FindNext();
+                _ = _vm.FindNext();
             e.Handled = true;
         }
         else if (e.Key == Key.Escape)

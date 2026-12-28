@@ -92,6 +92,8 @@ public sealed class CbzExportService
             await using (var outStream = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
             using (var archive = new ZipArchive(outStream, ZipArchiveMode.Create, leaveOpen: false))
             {
+                // Metadatos: ComicInfo.xml del origen → CBZ (EXP-02: esperar metadata asíncrona en sólidos)
+                await source.WaitForMetadataAsync(ct).ConfigureAwait(false);
                 var comicInfoBytes = source.GetComicInfoXmlBytes();
                 if (comicInfoBytes is { Length: > 0 })
                 {
@@ -110,7 +112,9 @@ public sealed class CbzExportService
                 await Parallel.ForEachAsync(taskList, parallelOpts, async (item, token) =>
                 {
                     byte[]? rawBytes = await source.GetPageBytesAsync(item.Index, token).ConfigureAwait(false);
-                    if (!ComicSourceHelpers.IsValidImageBytes(rawBytes))
+                    // EXP-01: sin pre-validación redundante — ProcessForExport valida
+                    // cabecera + límites SEC-02 y lanza en bytes no-imagen (catch → omite).
+                    if (rawBytes is null || rawBytes.Length == 0)
                     {
                         _log?.Warn("CbzExport", $"Página #{item.Index + 1} omitida (bytes de imagen inválidos)");
                         int skippedDone = Interlocked.Increment(ref completed);

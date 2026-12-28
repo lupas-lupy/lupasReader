@@ -45,9 +45,8 @@ public sealed class ZipComicSource : IComicSource
                 try
                 {
                     using var xs = xmlEntry.Open();
-                    using var ms = new MemoryStream();
-                    xs.CopyTo(ms);
-                    _comicInfoBytes = ms.ToArray();
+                    var xmlBytes = ComicSourceHelpers.ReadBounded(xs, ComicInfoParser.MaxXmlBytes);
+                    _comicInfoBytes = xmlBytes;
                     _comicInfoRelPath = ComicSourceHelpers.NormalizeRelativePath(xmlEntry.FullName);
                     Metadata = ComicInfoParser.Parse(_comicInfoBytes);
                 }
@@ -110,9 +109,7 @@ public sealed class ZipComicSource : IComicSource
             var entry = _pageEntries[index];
 
             await using var entryStream = entry.Open();
-            using var ms = new MemoryStream(entry.Length > 0 && entry.Length < int.MaxValue ? (int)entry.Length : 65536);
-            await entryStream.CopyToAsync(ms, ct).ConfigureAwait(false);
-            return ms.ToArray();
+            return await ComicSourceHelpers.ReadBoundedAsync(entryStream, ComicSourceHelpers.MaxPageBytes, ct).ConfigureAwait(false);
         }
         finally
         {

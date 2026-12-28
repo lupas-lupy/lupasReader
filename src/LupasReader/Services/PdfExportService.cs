@@ -53,7 +53,8 @@ public sealed class PdfExportService
         if (pageIndexes.Count == 0)
             throw new InvalidOperationException("El cómic no tiene páginas de imagen válidas.");
 
-        // Metadatos del PDF desde ComicInfo.xml del origen
+        // Metadatos del PDF desde ComicInfo.xml del origen (EXP-02: esperar metadata asíncrona en sólidos)
+        await source.WaitForMetadataAsync(ct).ConfigureAwait(false);
         byte[]? comicInfoBytes = source.GetComicInfoXmlBytes();
         ComicMetadata? meta = comicInfoBytes is { Length: > 0 } ? ComicInfoParser.Parse(comicInfoBytes) : null;
         meta ??= source.Metadata;
@@ -84,7 +85,9 @@ public sealed class PdfExportService
             return Task.Run(async () =>
             {
                 byte[]? rawBytes = await source.GetPageBytesAsync(pageIdx, ct).ConfigureAwait(false);
-                if (!ComicSourceHelpers.IsValidImageBytes(rawBytes))
+                // EXP-01: sin pre-validación redundante — ProcessForExport valida
+                // cabecera + límites SEC-02 y lanza en bytes no-imagen (catch → omite).
+                if (rawBytes is null || rawBytes.Length == 0)
                     return null;
 
                 try

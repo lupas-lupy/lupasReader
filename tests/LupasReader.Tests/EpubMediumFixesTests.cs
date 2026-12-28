@@ -305,6 +305,99 @@ public sealed class EpubMediumFixesTests : IDisposable
         Assert.Contains("niño", text);
     }
 
+    // SEC-09: TextBookParser acota el tamaño de TXT/MD antes de leerlo
+    [Fact]
+    public void TextBookParser_Open_RejectsOversizedFile()
+    {
+        string txtPath = Path.Combine(_tempDir, "big.txt");
+        File.WriteAllText(txtPath, new string('a', 200));
+
+        Assert.Throws<InvalidDataException>(() => TextBookParser.Open(txtPath, maxBytes: 100));
+
+        using var book = TextBookParser.Open(txtPath); // techo por defecto: no se dispara
+        Assert.NotNull(book);
+    }
+
+    // SEC-10: Fb2Parser limita los binarios base64 y omite los excesivos
+    [Fact]
+    public void Fb2Parser_OversizedBinaryIsSkipped()
+    {
+        string b64 = Convert.ToBase64String([1, 2, 3, 4]); // 8 chars → estimación 6 bytes
+        string fb2 =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+            "<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\" " +
+            "xmlns:l=\"http://www.gribuser.ru/xml/fictionbook/2.0\">\n" +
+            "  <description><title-info><book-title>T</book-title>" +
+            "<coverpage><image l:href=\"#b1\"/></coverpage></title-info></description>\n" +
+            "  <body><section><p>Hola</p></section></body>\n" +
+            $"  <binary id=\"b1\" content-type=\"image/png\">{b64}</binary>\n" +
+            "</FictionBook>\n";
+        string fb2Path = Path.Combine(_tempDir, "book.fb2");
+        File.WriteAllText(fb2Path, fb2);
+
+        using (var book = Fb2Parser.Open(fb2Path, maxBinaryBytes: 4)) // estimación 6 > 4 → se omite
+            Assert.Null(book.CoverBytes);
+
+        using (var book = Fb2Parser.Open(fb2Path)) // techo por defecto: se incluye
+            Assert.NotNull(book.CoverBytes);
+    }
+
+    // CONC-10: política de descarte en pausa con cola llena (sin deadlock del worker TTS)
+    [Fact]
+    public void OpenAlAudioPlayer_ShouldDropWhenQueueFull_Policy()
+    {
+        Assert.False(OpenAlAudioPlayer.ShouldDropWhenQueueFull(false, OpenAlAudioPlayer.PauseGraceMs * 2));
+        Assert.False(OpenAlAudioPlayer.ShouldDropWhenQueueFull(true, OpenAlAudioPlayer.PauseGraceMs - 1));
+        Assert.True(OpenAlAudioPlayer.ShouldDropWhenQueueFull(true, OpenAlAudioPlayer.PauseGraceMs));
+    }
+
+    // EBOOK-06: DecodeTextBytes respeta BOM y la codificación declarada
+    [Fact]
+    public void EpubBook_DecodeTextBytes_RespectsBomAndDeclaredEncoding()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+
+        // UTF-16 LE con BOM.
+        byte[] utf16 = new byte[2 + "hola".Length * 2];
+        utf16[0] = 0xFF;
+        utf16[1] = 0xFE;
+        Encoding.Unicode.GetBytes("hola").CopyTo(utf16, 2);
+        Assert.Equal("hola", EpubBook.DecodeTextBytes(utf16));
+
+        // windows-1252 (occidental) con declaración XML.
+        string xml = "<?xml version=\"1.0\" encoding=\"windows-1252\"?><p>Español: canción, niño</p>";
+        byte[] cp1252 = Encoding.GetEncoding("windows-1252").GetBytes(xml);
+        Assert.Contains("canción", EpubBook.DecodeTextBytes(cp1252));
+
+        // windows-1251 (cirílico) con declaración XML.
+        string xmlCs = "<?xml version=\"1.0\" encoding=\"windows-1251\"?><p>Привет мир</p>";
+        byte[] cp1251 = Encoding.GetEncoding("windows-1251").GetBytes(xmlCs);
+        Assert.Contains("Привет", EpubBook.DecodeTextBytes(cp1251));
+
+        // UTF-8 puro (sin BOM ni declaración).
+        Assert.Contains("cañón", EpubBook.DecodeTextBytes(Encoding.UTF8.GetBytes("cañón")));
+    }
+
+    // EBOOK-03: la partición de párrafo largo respeta la altura máxima (base-once)
+    [Fact]
+    public void PaginateBlocks_LongParagraphSplit_RespectsPageHeight()
+    {
+        string text = string.Join(" ", Enumerable.Range(0, 80).Select(i => $"palabra{i}"));
+        var para = new EpubContentBlock(EpubBlockKind.Paragraph, [new EpubInlineSpan(text)]);
+        Func<IReadOnlyList<EpubContentBlock>, double> measure =
+            ps => ps.Sum(b => b.Inlines.Sum(s => s.Text.Length));
+
+        var pages = EpubHtmlParser.PaginateBlocks([para], 140, 400, 14, 1.2, measure, avoidWidowsOrphans: false);
+
+        Assert.True(pages.Count >= 2);
+        foreach (var page in pages)
+            Assert.True(measure(page) <= 140, $"página demasiado alta: {measure(page)}");
+
+        var joined = string.Concat(pages.SelectMany(p => p.SelectMany(b => b.Inlines)).Select(i => i.Text));
+        Assert.Contains("palabra0", joined);
+        Assert.Contains("palabra79", joined);
+    }
+
     // EPUB-26: PiperVoiceCatalog.IsInstalled finds flat/nested voice and ignores .prepared and 0-byte files
     [Fact]
     public void PiperVoiceCatalog_IsInstalled_FindsManualLayoutAndIgnoresPreparedAndEmpty()
@@ -328,6 +421,57 @@ public sealed class EpubMediumFixesTests : IDisposable
         string prepId = "fr_FR-siwis-medium";
         File.WriteAllBytes(Path.Combine(preparedDir, $"{prepId}.onnx"), [1, 2, 3]);
         Assert.False(PiperVoiceCatalog.IsInstalled(prepId, root));
+    }
+
+    // SEC-06: EnsureSherpaReady nunca modifica ficheros del usuario in-place; prepara sobre la copia .prepared
+    [Fact]
+    public void PiperVoiceDiscovery_EnsureSherpaReady_LeavesOriginalFilesUntouched()
+    {
+        string voiceDir = Path.Combine(_tempDir, "voice");
+        Directory.CreateDirectory(voiceDir);
+        string modelPath = Path.Combine(voiceDir, "es_ES-test-medium.onnx");
+        string configPath = modelPath + ".json";
+        byte[] originalModel = [0x08, 0x01]; // protobuf: field 1 varint → sin metadata comment=piper
+        File.WriteAllBytes(modelPath, originalModel);
+        File.WriteAllText(configPath,
+            "{\"language\":{\"name_english\":\"Spanish\"},\"phoneme_id_map\":{\"a\":[1],\"b\":[2]}}");
+
+        var voice = new DiscoveredPiperVoice(
+            Id: "sherpa:es_ES-test-medium",
+            DisplayName: "test",
+            LanguageCode: "es-ES",
+            LanguageName: "Spanish",
+            ModelPath: modelPath,
+            ConfigJsonPath: configPath,
+            TokensPath: Path.Combine(voiceDir, "tokens.txt"),
+            VoiceFolder: voiceDir);
+
+        DiscoveredPiperVoice? prepared = null;
+        try
+        {
+            prepared = PiperVoiceDiscovery.EnsureSherpaReady(voice);
+
+            // Originales intactos: sin append al .onnx ni tokens.txt nuevo en la carpeta del usuario.
+            Assert.Equal(originalModel, File.ReadAllBytes(modelPath));
+            Assert.False(File.Exists(Path.Combine(voiceDir, "tokens.txt")));
+
+            // La preparación ocurrió sobre la copia .prepared.
+            Assert.NotEqual(modelPath, prepared.ModelPath);
+            Assert.Contains(".prepared", prepared.ModelPath);
+            Assert.Contains("a 1", File.ReadAllText(prepared.TokensPath));
+            Assert.Contains("b 2", File.ReadAllText(prepared.TokensPath));
+            Assert.True(new FileInfo(prepared.ModelPath).Length > originalModel.Length);
+        }
+        finally
+        {
+            try
+            {
+                string? preparedDir = prepared?.ModelPath is string mp ? Path.GetDirectoryName(mp) : null;
+                if (preparedDir != null && Directory.Exists(preparedDir))
+                    Directory.Delete(preparedDir);
+            }
+            catch { }
+        }
     }
 
     // EPUB-27: WriteWavHeader uint bounds, CompositeTtsService.SupportsPitch, EscapeXmlWithMap control chars

@@ -9,7 +9,12 @@ namespace LupasReader.Services.Epub;
 
 public static partial class Fb2Parser
 {
-    public static EpubBook Open(string filePath)
+    // SEC-10: tope por binario decodificado (el base64 infla ~33%); los que excedan se omiten.
+    internal const long MaxBinaryBytes = 64L * 1024 * 1024;
+
+    public static EpubBook Open(string filePath) => Open(filePath, MaxBinaryBytes);
+
+    internal static EpubBook Open(string filePath, long maxBinaryBytes)
     {
         var xmlBytes = ReadFb2Bytes(filePath);
         var doc = LoadXml(xmlBytes)
@@ -28,7 +33,12 @@ public static partial class Fb2Parser
             {
                 var cleanB64 = WhitespaceRegex().Replace(bin.Value, "");
                 if (!string.IsNullOrEmpty(cleanB64))
+                {
+                    // SEC-10: omitir binarios que excedan el tope (estimación 3/4 del base64).
+                    if ((long)cleanB64.Length * 3 / 4 > maxBinaryBytes)
+                        continue;
                     binaries[id] = Convert.FromBase64String(cleanB64);
+                }
             }
             catch
             {

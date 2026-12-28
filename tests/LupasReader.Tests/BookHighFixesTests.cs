@@ -172,12 +172,17 @@ public sealed class BookHighFixesTests : IDisposable
     }
 
     [Fact]
-    public void OnTtsSpeakCompleted_IgnoresStaleSerialEvents()
+    public async Task OnTtsSpeakCompleted_IgnoresStaleSerialEvents()
     {
         var (vm, book, _, tts) = CreateVm("# Cap\n\nUno.\n\nDos.\n\nTres.", withTts: true);
         using (book)
         using (vm)
         {
+            // La carga del capítulo es asíncrona (Task.Run): esperar a que VisibleBlocks exista.
+            var taskField = typeof(EpubReaderViewModel).GetField("_chapterLoadTask", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            if (taskField.GetValue(vm) is Task loadTask)
+                await loadTask;
+
             vm.TtsParagraphPauseMs = 0;
             vm.TtsNextParagraphCommand.Execute(null);
             int speakCountAfterStart = tts.SpeakCount;

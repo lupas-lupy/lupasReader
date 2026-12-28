@@ -228,6 +228,7 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
         if (samples.Length == 0 || ct.IsCancellationRequested) return;
 
         // Keep at most 4 queued buffers so Stop/Pause stay responsive and memory stays bounded.
+        var waitSw = Stopwatch.StartNew();
         while (!ct.IsCancellationRequested)
         {
             lock (_sync)
@@ -272,9 +273,23 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
                 }
             }
 
+            // CONC-10: en pausa con la cola llena, no retener el worker TTS
+            // indefinidamente; tras la gracia, se descarta el buffer (audio truncado).
+            if (ShouldDropWhenQueueFull(_paused, waitSw.ElapsedMilliseconds))
+            {
+                _log?.Warn("Audio", "Cola de audio llena en pausa; buffer descartado para no bloquear.");
+                return;
+            }
+
             Thread.Sleep(20);
         }
     }
+
+    /// <summary>CONC-10: política de descarte — pausa sostenida con cola llena.</summary>
+    internal static bool ShouldDropWhenQueueFull(bool paused, long waitedMs)
+        => paused && waitedMs >= PauseGraceMs;
+
+    internal const int PauseGraceMs = 30_000;
 
     public void WaitUntilDrained(CancellationToken ct)
     {

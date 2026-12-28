@@ -8,19 +8,24 @@ public sealed class SingleInstanceService : IDisposable
 {
     private const string ActivateToken = "__ACTIVATE__";
 
+    // SEC-08: un cliente que conecta y no escribe no debe bloquear el loop indefinidamente.
+    internal const int DefaultReadTimeoutMs = 10_000;
+
     private readonly Mutex _mutex;
     private readonly string _pipeName;
+    private readonly int _readTimeoutMs;
     private readonly CancellationTokenSource _cts = new();
     private Task? _listenTask;
     private bool _disposed;
 
     public bool IsPrimaryInstance { get; }
 
-    private SingleInstanceService(Mutex mutex, bool isPrimary, string pipeName)
+    private SingleInstanceService(Mutex mutex, bool isPrimary, string pipeName, int readTimeoutMs = DefaultReadTimeoutMs)
     {
         _mutex = mutex;
         IsPrimaryInstance = isPrimary;
         _pipeName = pipeName;
+        _readTimeoutMs = readTimeoutMs;
     }
 
     public static SingleInstanceService Acquire(string? channelKey = null)
@@ -52,10 +57,10 @@ public sealed class SingleInstanceService : IDisposable
         return new SingleInstanceService(mutex, createdNew, pipeName);
     }
 
-    public static SingleInstanceService CreateServerForTest(string pipeName)
+    public static SingleInstanceService CreateServerForTest(string pipeName, int readTimeoutMs = DefaultReadTimeoutMs)
     {
         var mutex = new Mutex(initiallyOwned: false);
-        return new SingleInstanceService(mutex, isPrimary: true, pipeName);
+        return new SingleInstanceService(mutex, isPrimary: true, pipeName, readTimeoutMs);
     }
 
     public void StartListening(Action<string?> onMessageReceived, Action<Exception>? onError = null)
@@ -105,12 +110,36 @@ public sealed class SingleInstanceService : IDisposable
                     PipeOptions.Asynchronous);
 
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
+
+                // SEC-07 (C): rechazar conexiones de otro usuario (best effort: si la
+                // plataforma no expone identidad, se permite — el pipe ya es por usuario).
+                if (!IsSameUserConnection(server))
+                    throw new UnauthorizedAccessException("Conexión IPC de otro usuario rechazada.");
+
                 consecutiveErrors = 0;
                 using var reader = new StreamReader(server, Encoding.UTF8);
-                var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+
+                // SEC-08: timeout de lectura; un cliente silencioso no bloquea el loop.
+                string? line;
+                try
+                {
+                    using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    readCts.CancelAfter(_readTimeoutMs);
+                    line = await reader.ReadLineAsync(readCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"El cliente IPC no envió datos en {_readTimeoutMs} ms.");
+                }
+
                 if (!string.IsNullOrWhiteSpace(line))
                 {
                     string? path = string.Equals(line, ActivateToken, StringComparison.Ordinal) ? null : line;
+                    // SEC-07 (B): el payload debe ser un directorio existente o un archivo
+                    // de cómic soportado que exista (defensa en profundidad; el handler
+                    // de App revalida antes de abrir).
+                    if (path is not null && !IsAcceptablePayloadPath(path))
+                        throw new InvalidDataException($"Ruta IPC rechazada: {line}");
                     onMessageReceived(path);
                 }
             }
@@ -136,6 +165,25 @@ public sealed class SingleInstanceService : IDisposable
             }
         }
     }
+
+    private bool IsSameUserConnection(NamedPipeServerStream server)
+    {
+        try
+        {
+            string? user = server.GetImpersonationUserName();
+            if (string.IsNullOrEmpty(user)) return true;
+            return string.Equals(user, Environment.UserName, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(user, $"{Environment.UserDomainName}\\{Environment.UserName}", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return true; // plataforma sin API de identidad: fail open
+        }
+    }
+
+    internal static bool IsAcceptablePayloadPath(string path)
+        => Directory.Exists(path) ||
+           (File.Exists(path) && LupasReader.Services.Sources.ComicSourceHelpers.IsSupportedComicFile(path));
 
     private static string ComputeChannelSuffix(string seed)
     {

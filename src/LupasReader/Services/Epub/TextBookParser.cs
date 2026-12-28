@@ -8,9 +8,19 @@ public static partial class TextBookParser
 {
     private const int ChunkParagraphLimit = 80;
 
-    public static EpubBook Open(string filePath)
+    // SEC-09: tope de tamaño para TXT/MD (coherente con MaxResourceEntryBytes de EpubBook).
+    internal const long MaxTextFileBytes = 100L * 1024 * 1024;
+
+    public static EpubBook Open(string filePath) => Open(filePath, MaxTextFileBytes);
+
+    internal static EpubBook Open(string filePath, long maxBytes)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+
+        long length = new FileInfo(filePath).Length;
+        if (length > maxBytes)
+            throw new InvalidDataException($"El archivo de texto supera el límite de {maxBytes} bytes (tiene {length}).");
+
         string raw = DecodeTextBytes(File.ReadAllBytes(filePath));
 
         raw = raw.Replace("\r\n", "\n").Replace('\r', '\n');

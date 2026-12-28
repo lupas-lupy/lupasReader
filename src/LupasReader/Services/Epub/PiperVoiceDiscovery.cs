@@ -146,7 +146,8 @@ internal static class PiperVoiceDiscovery
 
     /// <summary>
     /// Ensures tokens.txt and ONNX metadata_props (comment=piper) exist for raw Piper models.
-    /// If the model folder is read-only, prepares a writable copy under %AppData%\LupasReader\voices\.prepared\.
+    /// SEC-06: never modifies the user's files in-place; preparation always happens on a
+    /// copy under %AppData%\LupasReader\voices\.prepared\.
     /// </summary>
     public static DiscoveredPiperVoice EnsureSherpaReady(DiscoveredPiperVoice voice)
     {
@@ -167,24 +168,12 @@ internal static class PiperVoiceDiscovery
             if (!needsTokens && !needsMetadata)
                 return voice;
 
-            // Attempt in-place preparation first; fall back to writable %AppData% copy if directory is read-only.
-            DiscoveredPiperVoice target = voice;
-            if (!CanWriteToFolder(voice.VoiceFolder))
-                target = MirrorToPreparedFolder(voice);
-
-            try
-            {
-                PrepareVoiceInPlace(target, root, needsTokens, needsMetadata);
-                return target;
-            }
-            catch (UnauthorizedAccessException) when (ReferenceEquals(target, voice))
-            {
-                target = MirrorToPreparedFolder(voice);
-                bool mirrorNeedsTokens = NeedsTokensRegeneration(target.TokensPath);
-                bool mirrorNeedsMeta = HasPiperCommentMetadata(target.ModelPath) == MetadataCheckStatus.Missing;
-                PrepareVoiceInPlace(target, root, mirrorNeedsTokens, mirrorNeedsMeta);
-                return target;
-            }
+            // Work on the writable prepared copy; the original folder is left untouched.
+            DiscoveredPiperVoice target = MirrorToPreparedFolder(voice);
+            bool mirrorNeedsTokens = NeedsTokensRegeneration(target.TokensPath);
+            bool mirrorNeedsMeta = HasPiperCommentMetadata(target.ModelPath) == MetadataCheckStatus.Missing;
+            PrepareVoiceInPlace(target, root, mirrorNeedsTokens, mirrorNeedsMeta);
+            return target;
         }
     }
 
@@ -253,20 +242,6 @@ internal static class PiperVoiceDiscovery
                 ("n_speakers", nSpeakers.ToString(CultureInfo.InvariantCulture)),
                 ("sample_rate", sampleRate.ToString(CultureInfo.InvariantCulture))
             ]);
-        }
-    }
-
-    private static bool CanWriteToFolder(string folder)
-    {
-        try
-        {
-            string probe = Path.Combine(folder, $".lupas_probe_{Guid.NewGuid():N}");
-            using (File.Create(probe, 1, FileOptions.DeleteOnClose)) { }
-            return true;
-        }
-        catch
-        {
-            return false;
         }
     }
 

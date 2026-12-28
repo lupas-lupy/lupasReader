@@ -137,7 +137,6 @@ public sealed class LibraryBackupService
     {
         var data = new LibraryBackupData { ExportedUtc = DateTime.UtcNow };
 
-        lock (_db.SyncRoot)
         using (var conn = _db.CreateConnection())
         using (var tx = conn.BeginTransaction())
         {
@@ -374,7 +373,6 @@ public sealed class LibraryBackupService
             .Where(i => i is not null && !string.IsNullOrWhiteSpace(i.FilePath))
             .ToList();
 
-        lock (_db.SyncRoot)
         using (var conn = _db.CreateConnection())
         using (var tx = conn.BeginTransaction())
         {

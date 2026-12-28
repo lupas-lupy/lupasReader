@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.IO.Pipes;
 using LupasReader.Data;
 using LupasReader.Models;
 using LupasReader.Services;
@@ -1121,6 +1122,10 @@ public sealed class ComicReaderTests : IDisposable
         var tcs1 = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var tcs2 = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        // SEC-07 (B): el payload debe ser una ruta existente con extensión de cómic.
+        string comicPath = Path.Combine(_tempDir, "demo.cbz");
+        File.WriteAllBytes(comicPath, [1, 2, 3]);
+
         using var server = SingleInstanceService.CreateServerForTest(pipeName);
         server.StartListening(msg =>
         {
@@ -1129,11 +1134,51 @@ public sealed class ComicReaderTests : IDisposable
             else if (received.Count == 2) tcs2.TrySetResult(msg);
         });
 
-        Assert.True(SingleInstanceService.SendMessage(pipeName, @"C:\comics\demo.cbz"));
-        Assert.Equal(@"C:\comics\demo.cbz", await tcs1.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(SingleInstanceService.SendMessage(pipeName, comicPath));
+        Assert.Equal(comicPath, await tcs1.Task.WaitAsync(TimeSpan.FromSeconds(5)));
 
         Assert.True(SingleInstanceService.SendMessage(pipeName, null));
         Assert.Null(await tcs2.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task SingleInstanceService_SilentClientTimesOut_AndLoopSurvives()
+    {
+        string pipeName = "LupasReader_Test_" + Guid.NewGuid().ToString("N");
+        var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var errors = new List<Exception>();
+
+        using var server = SingleInstanceService.CreateServerForTest(pipeName, readTimeoutMs: 300);
+        server.StartListening(msg => tcs.TrySetResult(msg), ex => errors.Add(ex));
+
+        // SEC-08: cliente que conecta y no escribe → timeout, sin matar el loop.
+        using var silent = new NamedPipeClientStream(".", pipeName, PipeDirection.Out);
+        silent.Connect(2000);
+
+        // Con el cliente abierto, el servidor debe expinar el read (300 ms) y registrar el error.
+        for (int i = 0; i < 50 && errors.Count == 0; i++)
+            await Task.Delay(100);
+        Assert.Contains(errors, e => e is TimeoutException);
+
+        // El loop sigue vivo: un mensaje válido posterior se entrega.
+        Assert.True(SingleInstanceService.SendMessage(pipeName, null, timeoutMs: 5000));
+        Assert.Null(await tcs.Task.WaitAsync(TimeSpan.FromSeconds(8)));
+    }
+
+    [Fact]
+    public void SingleInstanceService_IsAcceptablePayloadPath_RequiresExistingComicOrDirectory()
+    {
+        string comic = Path.Combine(_tempDir, "libro.cbz");
+        File.WriteAllBytes(comic, [1, 2, 3]);
+        string notComic = Path.Combine(_tempDir, "notas.exe");
+        File.WriteAllBytes(notComic, [1, 2, 3]);
+        string dir = Path.Combine(_tempDir, "carpeta");
+        Directory.CreateDirectory(dir);
+
+        Assert.True(SingleInstanceService.IsAcceptablePayloadPath(comic));
+        Assert.True(SingleInstanceService.IsAcceptablePayloadPath(dir));
+        Assert.False(SingleInstanceService.IsAcceptablePayloadPath(notComic));
+        Assert.False(SingleInstanceService.IsAcceptablePayloadPath(Path.Combine(_tempDir, "fantasma.cbz")));
     }
 
     [Fact]

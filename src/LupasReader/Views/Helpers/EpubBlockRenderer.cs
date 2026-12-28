@@ -26,6 +26,11 @@ internal sealed class EpubBlockRenderer
     private static readonly FontFamily MonospaceFontFamily = new("Cascadia Code, Consolas, Courier New, monospace");
 
     private readonly Dictionary<string, Size?> _imageSizeCache = new(StringComparer.OrdinalIgnoreCase);
+
+    // EBOOK-08: cache de ancho natural de celdas de tabla (se invalida al cambiar layout).
+    private readonly Dictionary<(string Text, double FontSize, double LineHeight, FontWeight Weight), double> _cellWidthCache = new();
+
+    internal void InvalidateMeasurements() => _cellWidthCache.Clear();
     private readonly List<Bitmap> _renderedBitmaps = [];
 
     public void ClearImageSizeCache() => _imageSizeCache.Clear();
@@ -325,7 +330,7 @@ internal sealed class EpubBlockRenderer
                 };
 
             case EpubBlockKind.Table:
-                return BuildTableControl(block, vm, chapterBlockIndex);
+                return BuildTableControl(block, vm, chapterBlockIndex, _cellWidthCache);
 
             case EpubBlockKind.Image:
                 if (string.IsNullOrEmpty(block.ImagePath)) return null;
@@ -596,7 +601,8 @@ internal sealed class EpubBlockRenderer
         }
     }
 
-    internal static Control? BuildTableControl(EpubContentBlock block, EpubReaderViewModel vm, int chapterBlockIndex)
+    internal static Control? BuildTableControl(EpubContentBlock block, EpubReaderViewModel vm, int chapterBlockIndex,
+        Dictionary<(string Text, double FontSize, double LineHeight, FontWeight Weight), double>? cellWidthCache = null)
     {
         var rows = block.TableRows;
         if (rows is null || rows.Count == 0) return null;
@@ -669,9 +675,18 @@ internal sealed class EpubBlockRenderer
                 double maxW = 0;
                 for (int r = 0; r < rows.Count; r++)
                 {
-                    cellTbs[r, c].Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                    if (cellTbs[r, c].DesiredSize.Width > maxW)
-                        maxW = cellTbs[r, c].DesiredSize.Width;
+                    var tb = cellTbs[r, c];
+                    // EBOOK-08: el ancho natural de cada celda se cachea (misma config de layout).
+                    var key = (tb.Text ?? "", cellFontSize, cellLineHeight,
+                        rows[r].IsHeader ? vm.TableHeaderWeight : vm.BaseTextWeight);
+                    double natW = 0;
+                    if (cellWidthCache is null || !cellWidthCache.TryGetValue(key, out natW))
+                    {
+                        tb.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                        natW = tb.DesiredSize.Width;
+                        cellWidthCache?[key] = natW;
+                    }
+                    if (natW > maxW) maxW = natW;
                 }
                 shortNaturalWidths[c] = maxW;
             }

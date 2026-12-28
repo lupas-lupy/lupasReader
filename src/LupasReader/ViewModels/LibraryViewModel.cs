@@ -139,7 +139,7 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
     public string CountLabel { get; }
     public bool HasCustomCover { get; }
 
-    private readonly byte[]? _customCoverBytes;
+    private readonly Func<byte[]?>? _customCoverFetcher;
     private readonly Func<IReadOnlyList<byte[]>>? _autoPreviewFetcher;
     private bool _coverLoadStarted;
 
@@ -212,6 +212,7 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
         int subCollectionCount,
         int totalItemCount,
         Func<IReadOnlyList<byte[]>>? autoPreviewFetcher,
+        Func<byte[]?>? customCoverFetcher,
         LocalizationService loc,
         LogService log,
         Action<long> openAction,
@@ -237,9 +238,9 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
                 ? subLabel
                 : itemLabel;
 
-        _customCoverBytes = collection.CustomCoverBytes;
+        _customCoverFetcher = customCoverFetcher;
         _autoPreviewFetcher = autoPreviewFetcher;
-        HasCustomCover = collection.CustomCoverBytes is { Length: > 0 };
+        HasCustomCover = collection.HasCustomCover;
 
         _openAction = openAction;
         _pickCoverFileAction = pickCoverFileAction;
@@ -261,10 +262,29 @@ public sealed partial class LibraryCollectionCardViewModel : ViewModelBase
         if (_coverLoadStarted || _detached) return;
         _coverLoadStarted = true;
 
-        if (_customCoverBytes is { Length: > 0 } customBytes)
-            _ = DecodeCustomCoverAsync(customBytes);
+        if (HasCustomCover && _customCoverFetcher is not null)
+            _ = LoadCustomCoverAsync();
         else if (_autoPreviewFetcher is not null)
             _ = LoadAutoPreviewCoversAsync(_autoPreviewFetcher);
+    }
+
+    /// <summary>PERF-06: el BLOB de portada se lee bajo demanda en background
+    /// (nunca en el hilo UI ni en el listado de colecciones).</summary>
+    private async Task LoadCustomCoverAsync()
+    {
+        if (_detached) return;
+        byte[]? bytes;
+        try
+        {
+            bytes = await Task.Run(() => _detached ? null : _customCoverFetcher!());
+        }
+        catch (Exception ex)
+        {
+            _log.Warn("LibraryCover", $"No se pudo leer la portada de la colección '{Name}'", ex);
+            return;
+        }
+        if (_detached || bytes is not { Length: > 0 }) return;
+        await DecodeCustomCoverAsync(bytes);
     }
 
     /// <summary>Marca la tarjeta como retirada de la vista (rebuild). Los
@@ -1071,7 +1091,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
             {
                 int subCount = GetDirectChildCollections(col.Id).Count;
                 int totalItems = _subtreeItemCounts.GetValueOrDefault(col.Id);
-                Func<IReadOnlyList<byte[]>>? previewFetcher = col.CustomCoverBytes is { Length: > 0 }
+                Func<IReadOnlyList<byte[]>>? previewFetcher = col.HasCustomCover
                     ? null
                     : CreateAutoPreviewCoverFetcher(col.Id);
 
@@ -1080,6 +1100,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
                     subCount,
                     totalItems,
                     previewFetcher,
+                    col.HasCustomCover ? () => _libraryRepo.GetCollectionCover(col.Id) : null,
                     _loc,
                     _log,
                     EnterCollection,
@@ -1204,85 +1225,67 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// Prepara en memoria un fetcher perezoso para el collage 2×2 (sin lecturas
-    /// SQLite en el hilo UI). Cuando la tarjeta se materializa, el fetcher
-    /// resuelve los BLOBs desde un hilo en segundo plano.
+    /// Fetcher perezoso para el collage 2×2: el plan y las lecturas SQLite se
+    /// resuelven en un hilo en segundo plano cuando la tarjeta se materializa
+    /// (PERF-06: sin BLOBs en el listado ni lecturas en el hilo UI).
     /// </summary>
-    private Func<IReadOnlyList<byte[]>>? CreateAutoPreviewCoverFetcher(long collectionId)
+    private Func<IReadOnlyList<byte[]>> CreateAutoPreviewCoverFetcher(long collectionId)
     {
-        var plan = new List<(byte[]? InlineBytes, string? FilePath)>(4);
-        var seenPaths = new HashSet<string>(_coveredPaths.Comparer);
-
-        void AddInline(byte[]? bytes)
-        {
-            if (plan.Count >= 4 || bytes is not { Length: > 0 }) return;
-            plan.Add((bytes, null));
-        }
-
-        void AddPath(string? path)
-        {
-            if (plan.Count >= 4 || string.IsNullOrEmpty(path) || !seenPaths.Add(path)) return;
-            plan.Add((null, path));
-        }
-
-        var directChildren = GetDirectChildCollections(collectionId);
-
-        foreach (var child in directChildren)
-        {
-            if (plan.Count >= 4) break;
-            if (child.CustomCoverBytes is { Length: > 0 })
-            {
-                AddInline(child.CustomCoverBytes);
-                continue;
-            }
-
-            AddPath(FindFirstCoveredPathInSubtree(child.Id));
-        }
-
-        if (plan.Count < 4 && _coveredEntryPathsByCollection.TryGetValue(collectionId, out var directPaths))
-        {
-            foreach (var path in directPaths)
-            {
-                AddPath(path);
-                if (plan.Count >= 4) break;
-            }
-        }
-
-        if (plan.Count < 4)
-        {
-            foreach (var descId in GetDescendantCollectionIds(collectionId))
-            {
-                if (descId == collectionId) continue;
-                if (!_coveredEntryPathsByCollection.TryGetValue(descId, out var descPaths)) continue;
-                foreach (var path in descPaths)
-                {
-                    AddPath(path);
-                    if (plan.Count >= 4) break;
-                }
-                if (plan.Count >= 4) break;
-            }
-        }
-
-        if (plan.Count == 0)
-            return null;
-
         var repo = _libraryRepo;
         return () =>
         {
-            var covers = new List<byte[]>(plan.Count);
-            foreach (var (inlineBytes, filePath) in plan)
+            var covers = new List<byte[]>(4);
+            var seenPaths = new HashSet<string>(_coveredPaths.Comparer);
+
+            void AddInline(byte[]? bytes)
             {
-                if (inlineBytes is { Length: > 0 })
+                if (covers.Count >= 4 || bytes is not { Length: > 0 }) return;
+                covers.Add(bytes);
+            }
+
+            void AddPath(string? path)
+            {
+                if (covers.Count >= 4 || string.IsNullOrEmpty(path) || !seenPaths.Add(path)) return;
+                var bytes = repo.GetCoverBytes(path);
+                if (bytes is { Length: > 0 })
+                    covers.Add(bytes);
+            }
+
+            foreach (var child in GetDirectChildCollections(collectionId))
+            {
+                if (covers.Count >= 4) break;
+                if (child.HasCustomCover)
                 {
-                    covers.Add(inlineBytes);
+                    AddInline(repo.GetCollectionCover(child.Id));
+                    continue;
                 }
-                else if (filePath is not null)
+                AddPath(FindFirstCoveredPathInSubtree(child.Id));
+            }
+
+            if (covers.Count < 4 && _coveredEntryPathsByCollection.TryGetValue(collectionId, out var directPaths))
+            {
+                foreach (var path in directPaths)
                 {
-                    var bytes = repo.GetCoverBytes(filePath);
-                    if (bytes is { Length: > 0 })
-                        covers.Add(bytes);
+                    AddPath(path);
+                    if (covers.Count >= 4) break;
                 }
             }
+
+            if (covers.Count < 4)
+            {
+                foreach (var descId in GetDescendantCollectionIds(collectionId))
+                {
+                    if (descId == collectionId) continue;
+                    if (!_coveredEntryPathsByCollection.TryGetValue(descId, out var descPaths)) continue;
+                    foreach (var path in descPaths)
+                    {
+                        AddPath(path);
+                        if (covers.Count >= 4) break;
+                    }
+                    if (covers.Count >= 4) break;
+                }
+            }
+
             return covers;
         };
     }
@@ -1625,6 +1628,58 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         if (!CanDropSelectionOnCollection(filePaths, collectionIds, targetCollectionId))
             return new LibraryDropMoveResult(0, 0, 0);
 
+        var (filesToMove, topLevelCols) = BuildMoveLists(filePaths, collectionIds, targetCollectionId);
+        var (movedCols, failedCols) = MoveSelectionCore(filesToMove, topLevelCols, targetCollectionId);
+        EmitMoveToasts(filesToMove.Count, movedCols, failedCols, targetCollectionId);
+
+        if (filesToMove.Count + movedCols > 0)
+            Refresh();
+        else if (failedCols > 0)
+            ToastRequested?.Invoke(_loc["toast.collectionMoveFailed"]);
+
+        return new LibraryDropMoveResult(filesToMove.Count, movedCols, failedCols);
+    }
+
+    /// <summary>
+    /// Variante async (UI): validación y listas en memoria, escrituras SQLite en
+    /// background y refresco con RefreshAsync. No lanza: los errores se loguean.
+    /// </summary>
+    public async Task<LibraryDropMoveResult> MoveSelectionToCollectionAsync(
+        IReadOnlyList<string> filePaths,
+        IReadOnlyList<long> collectionIds,
+        long? targetCollectionId)
+    {
+        if (!CanDropSelectionOnCollection(filePaths, collectionIds, targetCollectionId))
+            return new LibraryDropMoveResult(0, 0, 0);
+
+        var (filesToMove, topLevelCols) = BuildMoveLists(filePaths, collectionIds, targetCollectionId);
+
+        int movedCols;
+        int failedCols;
+        try
+        {
+            (movedCols, failedCols) = await Task.Run(() =>
+                MoveSelectionCore(filesToMove, topLevelCols, targetCollectionId));
+        }
+        catch (Exception ex)
+        {
+            _log.Error("Library", "Error al mover la selección a una colección", ex);
+            return new LibraryDropMoveResult(0, 0, 0);
+        }
+
+        EmitMoveToasts(filesToMove.Count, movedCols, failedCols, targetCollectionId);
+
+        if (filesToMove.Count + movedCols > 0)
+            await RefreshAsync();
+
+        return new LibraryDropMoveResult(filesToMove.Count, movedCols, failedCols);
+    }
+
+    private (List<string> FilesToMove, List<long> TopLevelCols) BuildMoveLists(
+        IReadOnlyList<string> filePaths,
+        IReadOnlyList<long> collectionIds,
+        long? targetCollectionId)
+    {
         List<string> filesToMove = [];
         if (filePaths.Count > 0)
         {
@@ -1644,6 +1699,14 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
             .Where(id => _collectionsById[id].ParentCollectionId != targetCollectionId)
             .ToList();
 
+        return (filesToMove, topLevelCols);
+    }
+
+    private (int MovedCols, int FailedCols) MoveSelectionCore(
+        List<string> filesToMove,
+        List<long> topLevelCols,
+        long? targetCollectionId)
+    {
         if (filesToMove.Count > 0)
             _libraryRepo.SetItemsCollection(filesToMove, targetCollectionId);
 
@@ -1656,8 +1719,12 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
             else
                 failedCols++;
         }
+        return (movedCols, failedCols);
+    }
 
-        int totalMoved = filesToMove.Count + movedCols;
+    private void EmitMoveToasts(int fileCount, int movedCols, int failedCols, long? targetCollectionId)
+    {
+        int totalMoved = fileCount + movedCols;
         if (totalMoved > 0)
         {
             string? targetName = targetCollectionId.HasValue && _collectionsById.TryGetValue(targetCollectionId.Value, out var tCol)
@@ -1679,15 +1746,11 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
 
             if (failedCols > 0)
                 ToastRequested?.Invoke(_loc.Translate("toast.movePartialFailed", ("count", failedCols)));
-
-            Refresh();
         }
         else if (failedCols > 0)
         {
             ToastRequested?.Invoke(_loc["toast.collectionMoveFailed"]);
         }
-
-        return new LibraryDropMoveResult(filesToMove.Count, movedCols, failedCols);
     }
 
     public void CopyPaths(IReadOnlyList<string> paths)

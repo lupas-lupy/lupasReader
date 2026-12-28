@@ -550,17 +550,26 @@ public sealed partial class EpubReaderViewModel
         }
         else
         {
-            // Leer siguiente capítulo en segundo plano sin cambiar la página que mira el usuario
-            var nextBlocks = _book.ReadChapterBlocks(nextChapter);
+            // EBOOK-02: leer el siguiente capítulo en segundo plano (ReadChapterBlocks +
+            // paginación pueden costar cientos de ms) sin congelar la UI.
+            _ = LoadAndSpeakNextChapterAsync(nextChapter);
+        }
+    }
+
+    private async Task LoadAndSpeakNextChapterAsync(int nextChapter)
+    {
+        try
+        {
+            var nextBlocks = await Task.Run(() => _book.ReadChapterBlocks(nextChapter)).ConfigureAwait(false);
             IReadOnlyList<IReadOnlyList<EpubContentBlock>> nextPages = IsPaginatedMode
-                ? EpubHtmlParser.PaginateBlocks(
+                ? await Task.Run(() => EpubHtmlParser.PaginateBlocks(
                     nextBlocks,
                     Math.Max(140, _viewportHeight - MarginTop - MarginBottom),
                     EffectiveColumnWidth,
                     FontSize,
                     LineHeight,
                     PageHeightMeasurer,
-                    avoidWidowsOrphans: EffectiveAvoidWidowsOrphans)
+                    avoidWidowsOrphans: EffectiveAvoidWidowsOrphans)).ConfigureAwait(false)
                 : new[] { nextBlocks };
 
             for (int p = 0; p < nextPages.Count; p++)
@@ -569,12 +578,26 @@ public sealed partial class EpubReaderViewModel
                 {
                     if (!string.IsNullOrWhiteSpace(ExtractPlainText(nextPages[p][i])))
                     {
-                        SpeakReadingBlock(nextChapter, nextPages, p, i);
+                        int pp = p, ii = i;
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            // Si el usuario detuvo el TTS o cambió de capítulo mientras cargaba, descartar.
+                            if (_disposed || !IsTtsPlaying || _ttsReadingChapterIndex != nextChapter - 1) return;
+                            SpeakReadingBlock(nextChapter, nextPages, pp, ii);
+                        });
                         return;
                     }
                 }
             }
-            TtsStop();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed || !IsTtsPlaying || _ttsReadingChapterIndex != nextChapter - 1) return;
+                TtsStop();
+            });
+        }
+        catch (Exception ex)
+        {
+            _logService?.Error("TTS", $"Error leyendo el capítulo siguiente: {ex.Message}", ex);
         }
     }
 

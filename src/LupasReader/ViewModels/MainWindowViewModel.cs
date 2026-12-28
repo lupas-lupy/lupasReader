@@ -392,6 +392,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             return valid;
         });
 
+        // CONC-04: cerrar la app durante el arranque disposed el VM; no seguir.
+        if (_disposed) return;
+
         if (savedTabs.Count > 0)
         {
             _isRestoringSession = true;
@@ -458,6 +461,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         if (hasCliFile)
         {
+            if (_disposed) return;
             await OpenComicAsync(initialCliFile!, addToLibrary: _settings.AddToLibraryFromExternal);
         }
     }
@@ -1718,10 +1722,62 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             Dispatcher.UIThread.Post(PersistSession);
             return;
         }
-        PersistSessionCore();
+
+        // PERF-01/PERF-02: el snapshot se construye en UI (solo memoria) y el
+        // guardado SQLite ocurre en background con coalescing "último gana".
+        _pendingSessionSnapshot = BuildSessionSnapshot();
+        _ = StartSessionSaveWorker();
+    }
+
+    private readonly object _sessionSaveGate = new();
+    private List<SessionTabEntry>? _pendingSessionSnapshot;
+    private Task? _sessionSaveTask;
+
+    private Task StartSessionSaveWorker()
+    {
+        lock (_sessionSaveGate)
+        {
+            if (_sessionSaveTask is { IsCompleted: false }) return _sessionSaveTask;
+            _sessionSaveTask = Task.Run(SessionSaveLoop);
+            return _sessionSaveTask;
+        }
+    }
+
+    private void SessionSaveLoop()
+    {
+        while (true)
+        {
+            List<SessionTabEntry>? snapshot;
+            lock (_sessionSaveGate)
+            {
+                snapshot = _pendingSessionSnapshot;
+                _pendingSessionSnapshot = null;
+            }
+            if (snapshot is null) return;
+            try
+            {
+                _sessionRepo.SaveTabs(snapshot);
+            }
+            catch (Exception ex)
+            {
+                _logService.Warn("Session", "Error guardando sesión en background", ex);
+            }
+        }
+    }
+
+    private void WaitForPendingSessionSave()
+    {
+        Task? task;
+        lock (_sessionSaveGate) task = _sessionSaveTask;
+        try { task?.Wait(2000); } catch { }
     }
 
     private void PersistSessionCore()
+    {
+        _sessionRepo.SaveTabs(BuildSessionSnapshot());
+    }
+
+    private List<SessionTabEntry> BuildSessionSnapshot()
     {
         var list = new List<SessionTabEntry>();
         int order = 0;
@@ -1791,7 +1847,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
                 });
             }
         }
-        _sessionRepo.SaveTabs(list);
+        return list;
     }
 
     private bool _disposed;
@@ -1806,6 +1862,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             t.Reader?.SaveProgressNow();
             t.EpubReader?.SaveProgressNow();
         }
+        WaitForPendingSessionSave();
         PersistSessionCore();
         _settingsRepo.SaveAll(_settings);
     }

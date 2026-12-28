@@ -219,6 +219,18 @@ public sealed partial class WebtoonPageViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private int _knownWidth;
     [ObservableProperty] private int _knownHeight;
 
+    // COMP-02/03: altura estimada para layout/virtualización. Con dimensiones
+    // conocidas coincide con la altura visible (ancho tope 1100); si no, placeholder.
+    public const double PlaceholderHeight = 400;
+    public const double MaxRenderWidth = 1100;
+
+    public double EstimatedHeight => KnownWidth > 0 && KnownHeight > 0
+        ? KnownHeight * Math.Min(1.0, MaxRenderWidth / (double)KnownWidth)
+        : PlaceholderHeight;
+
+    partial void OnKnownWidthChanged(int value) => OnPropertyChanged(nameof(EstimatedHeight));
+    partial void OnKnownHeightChanged(int value) => OnPropertyChanged(nameof(EstimatedHeight));
+
     public WebtoonPageViewModel(
         int index,
         PageCacheManager cache,
@@ -400,7 +412,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     }
     private SKBitmap? _lastOcrCrop;
     private bool _suppressOcrSave;
-    private bool _disposed;
+    private volatile bool _disposed; // CONC-13: leído desde tareas de fondo
 
     public IComicSource Source => _source;
     public LocalizationService Loc => _loc;

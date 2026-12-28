@@ -18,16 +18,13 @@ public sealed class SettingsRepository
     public AppSettings Load()
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT Key, Value FROM Settings;";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
         {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT Key, Value FROM Settings;";
-            using var reader = cmd.ExecuteReader();
-            while (reader.Read())
-            {
-                map[reader.GetString(0)] = reader.GetString(1);
-            }
+            map[reader.GetString(0)] = reader.GetString(1);
         }
 
         var s = new AppSettings();
@@ -193,18 +190,15 @@ public sealed class SettingsRepository
             _ => value.ToString() ?? ""
         };
 
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                INSERT INTO Settings (Key, Value) VALUES ($k, $v)
-                ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
-                """;
-            cmd.Parameters.AddWithValue("$k", key);
-            cmd.Parameters.AddWithValue("$v", str);
-            cmd.ExecuteNonQuery();
-        }
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO Settings (Key, Value) VALUES ($k, $v)
+            ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
+            """;
+        cmd.Parameters.AddWithValue("$k", key);
+        cmd.Parameters.AddWithValue("$v", str);
+        cmd.ExecuteNonQuery();
     }
 
     public void SaveAll(AppSettings s)
@@ -345,40 +339,37 @@ public sealed class SettingsRepository
             (nameof(AppSettings.GuidedViewHighlightFillOpacity), s.GuidedViewHighlightFillOpacity),
         };
 
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO Settings (Key, Value) VALUES ($k, $v)
+            ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
+            """;
+        var pK = cmd.Parameters.Add("$k", SqliteType.Text);
+        var pV = cmd.Parameters.Add("$v", SqliteType.Text);
+
+        using var deleteCmd = conn.CreateCommand();
+        deleteCmd.Transaction = tx;
+        deleteCmd.CommandText = "DELETE FROM Settings WHERE Key = $k;";
+        var pDelK = deleteCmd.Parameters.Add("$k", SqliteType.Text);
+
+        foreach (var (k, v) in entries)
         {
-            using var conn = _db.CreateConnection();
-            using var tx = conn.BeginTransaction();
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = """
-                INSERT INTO Settings (Key, Value) VALUES ($k, $v)
-                ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
-                """;
-            var pK = cmd.Parameters.Add("$k", SqliteType.Text);
-            var pV = cmd.Parameters.Add("$v", SqliteType.Text);
-
-            using var deleteCmd = conn.CreateCommand();
-            deleteCmd.Transaction = tx;
-            deleteCmd.CommandText = "DELETE FROM Settings WHERE Key = $k;";
-            var pDelK = deleteCmd.Parameters.Add("$k", SqliteType.Text);
-
-            foreach (var (k, v) in entries)
+            if (v is null)
             {
-                if (v is null)
-                {
-                    pDelK.Value = k;
-                    deleteCmd.ExecuteNonQuery();
-                    continue;
-                }
-                pK.Value = k;
-                pV.Value = v is IFormattable fmt
-                    ? fmt.ToString(null, CultureInfo.InvariantCulture)
-                    : v.ToString() ?? "";
-                cmd.ExecuteNonQuery();
+                pDelK.Value = k;
+                deleteCmd.ExecuteNonQuery();
+                continue;
             }
-
-            tx.Commit();
+            pK.Value = k;
+            pV.Value = v is IFormattable fmt
+                ? fmt.ToString(null, CultureInfo.InvariantCulture)
+                : v.ToString() ?? "";
+            cmd.ExecuteNonQuery();
         }
+
+        tx.Commit();
     }
 }

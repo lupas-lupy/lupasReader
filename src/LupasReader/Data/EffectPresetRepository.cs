@@ -28,23 +28,20 @@ public sealed class EffectPresetRepository
     public List<EffectPresetEntry> GetAll()
     {
         var list = new List<EffectPresetEntry>();
-        lock (_db.SyncRoot)
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT Id, Name, SettingsJson, UpdatedUtc
+            FROM EffectPresets
+            ORDER BY Name COLLATE NOCASE ASC;
+            """;
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
         {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                SELECT Id, Name, SettingsJson, UpdatedUtc
-                FROM EffectPresets
-                ORDER BY Name COLLATE NOCASE ASC;
-                """;
-            using var r = cmd.ExecuteReader();
-            while (r.Read())
-            {
-                var settings = DeserializeSettings(r.GetString(2));
-                var updated = DateTime.TryParse(r.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)
-                    ? dt : DateTime.UtcNow;
-                list.Add(new EffectPresetEntry(r.GetInt64(0), r.GetString(1), settings, updated));
-            }
+            var settings = DeserializeSettings(r.GetString(2));
+            var updated = DateTime.TryParse(r.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)
+                ? dt : DateTime.UtcNow;
+            list.Add(new EffectPresetEntry(r.GetInt64(0), r.GetString(1), settings, updated));
         }
         return list;
     }
@@ -60,36 +57,30 @@ public sealed class EffectPresetRepository
         var now = DateTime.UtcNow;
         string nowStr = now.ToString("O", CultureInfo.InvariantCulture);
 
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                INSERT INTO EffectPresets (Name, SettingsJson, UpdatedUtc)
-                VALUES ($name, $json, $now)
-                ON CONFLICT(Name) DO UPDATE SET
-                    SettingsJson = excluded.SettingsJson,
-                    UpdatedUtc   = excluded.UpdatedUtc;
-                SELECT Id FROM EffectPresets WHERE Name = $name;
-                """;
-            cmd.Parameters.AddWithValue("$name", trimmed);
-            cmd.Parameters.AddWithValue("$json", json);
-            cmd.Parameters.AddWithValue("$now", nowStr);
-            long id = (long)(cmd.ExecuteScalar() ?? 0L);
-            return new EffectPresetEntry(id, trimmed, sanitized, now);
-        }
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO EffectPresets (Name, SettingsJson, UpdatedUtc)
+            VALUES ($name, $json, $now)
+            ON CONFLICT(Name) DO UPDATE SET
+                SettingsJson = excluded.SettingsJson,
+                UpdatedUtc   = excluded.UpdatedUtc;
+            SELECT Id FROM EffectPresets WHERE Name = $name;
+            """;
+        cmd.Parameters.AddWithValue("$name", trimmed);
+        cmd.Parameters.AddWithValue("$json", json);
+        cmd.Parameters.AddWithValue("$now", nowStr);
+        long id = (long)(cmd.ExecuteScalar() ?? 0L);
+        return new EffectPresetEntry(id, trimmed, sanitized, now);
     }
 
     public void Delete(long id)
     {
-        lock (_db.SyncRoot)
-        {
-            using var conn = _db.CreateConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "DELETE FROM EffectPresets WHERE Id = $id;";
-            cmd.Parameters.AddWithValue("$id", id);
-            cmd.ExecuteNonQuery();
-        }
+        using var conn = _db.CreateConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM EffectPresets WHERE Id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.ExecuteNonQuery();
     }
 
     public static ComicImageSettings ExtractFilterPreset(ComicImageSettings s) => new()

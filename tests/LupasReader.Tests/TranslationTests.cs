@@ -35,7 +35,9 @@ public sealed class TranslationTests
 
         var firstFile = nllb.Files[0];
         string url = TranslationModelCatalog.GetRemoteUrl(nllb, firstFile);
-        Assert.StartsWith("https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/main/", url);
+        // BUG-05: la URL debe apuntar al commit pineado, no a "main" mutable.
+        Assert.StartsWith($"https://huggingface.co/{nllb.RepoId}/resolve/{nllb.CommitSha}/", url);
+        Assert.DoesNotContain("/resolve/main/", url);
     }
 
     [Fact]
@@ -373,5 +375,15 @@ public sealed class TranslationTests
         File.WriteAllBytes(Path.Combine(dir, "sentencepiece.bpe.model"), [1]);
         File.WriteAllText(Path.Combine(dir, "tokenizer.json"), "{}");
         File.WriteAllText(Path.Combine(dir, "config.json"), "{}");
+    }
+
+    // CONC-09: UnloadCurrentModel no bloquea cuando no hay traducción activa.
+    [Fact]
+    public void OnnxTranslationService_UnloadCurrentModel_IdleService_ReturnsPromptly()
+    {
+        using var svc = new OnnxTranslationService();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        svc.UnloadCurrentModel();
+        Assert.True(sw.ElapsedMilliseconds < 1000);
     }
 }

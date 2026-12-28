@@ -40,6 +40,11 @@ public static class PluginDownloadService
     private const string PiperBaseUrl =
         "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6";
 
+    // SEC-05: techos anti-DoS. 4 GB cubre los archivos legítimos más grandes (modelos
+    // Whisper/NLLB fp32); por entrada extraída, 2 GB.
+    internal const long MaxDownloadBytes = 4L * 1024 * 1024 * 1024;
+    internal const long MaxExtractEntryBytes = 2L * 1024 * 1024 * 1024;
+
     private static readonly HttpClient SharedHttpClient = CreateSharedHttpClient();
 
     private static HttpClient CreateSharedHttpClient()
@@ -59,6 +64,19 @@ public static class PluginDownloadService
         if (value is "." or ".." || value.Contains("..", StringComparison.Ordinal)) return false;
         if (value.Contains('/') || value.Contains('\\') || value.Contains(':')) return false;
         return value.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+    }
+
+    /// <summary>
+    /// SEC-03: exige HTTPS para toda descarga (evita contenido en claro/MITM).
+    /// Nota: los releases dinámicos de diccionarios (freedict/wikdict) no tienen SHA
+    /// pineado; HTTPS + tope de tamaño es la mitigación disponible.
+    /// </summary>
+    internal static string RequireHttps(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Se requiere HTTPS para la descarga: {url}");
+        return url;
     }
 
     internal static void FlattenSingleNestedDictionaryFolder(string dest)
@@ -192,7 +210,7 @@ public static class PluginDownloadService
                             {
                                 string? u = urlProp.GetString();
                                 if (!string.IsNullOrWhiteSpace(u))
-                                    return u;
+                                    return RequireHttps(u);
                             }
                         }
                     }
@@ -225,6 +243,11 @@ public static class PluginDownloadService
     {
         if (!IsSafePathSegment(voiceId))
             throw new ArgumentException($"Invalid Piper voice ID: {voiceId}", nameof(voiceId));
+
+        // SEC-04: solo voces del catálogo (con SHA-256 verificado); se valida
+        // antes de cualquier descarga (incluido espeak-ng-data).
+        var descriptor = PiperVoiceCatalog.FindById(voiceId)
+            ?? throw new ArgumentException($"Voz Piper fuera del catálogo (sin SHA-256): {voiceId}", nameof(voiceId));
 
         Directory.CreateDirectory(targetRoot);
         var http = SharedHttpClient;
@@ -263,16 +286,15 @@ public static class PluginDownloadService
 
         string onnxDest = Path.Combine(dest, $"{voiceId}.onnx");
         string jsonDest = Path.Combine(dest, $"{voiceId}.onnx.json");
-        var descriptor = PiperVoiceCatalog.FindById(voiceId);
 
         status?.Report($"{voiceId}...");
-        await DownloadFileAsync(http, baseUrl + ".onnx", onnxDest, ct, descriptor?.OnnxSha256).ConfigureAwait(false);
-        await DownloadFileAsync(http, baseUrl + ".onnx.json", jsonDest, ct, descriptor?.JsonSha256).ConfigureAwait(false);
+        await DownloadFileAsync(http, baseUrl + ".onnx", onnxDest, ct, descriptor.OnnxSha256).ConfigureAwait(false);
+        await DownloadFileAsync(http, baseUrl + ".onnx.json", jsonDest, ct, descriptor.JsonSha256).ConfigureAwait(false);
 
         try
         {
             string cardUrl = $"{PiperBaseUrl}/{fam}/{locale}/{voiceName}/{quality}/MODEL_CARD";
-            await DownloadFileAsync(http, cardUrl, Path.Combine(dest, "MODEL_CARD"), ct, descriptor?.ModelCardSha256).ConfigureAwait(false);
+            await DownloadFileAsync(http, cardUrl, Path.Combine(dest, "MODEL_CARD"), ct, descriptor.ModelCardSha256).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -434,6 +456,21 @@ public static class PluginDownloadService
         VerifySha256OrThrow(actual, expectedSha256, label);
     }
 
+    /// <summary>SEC-05: copia <c>src</c>→<c>dst</c> abortando si se supera <paramref name="maxBytes"/>.</summary>
+    internal static async Task CopyWithLimitAsync(Stream src, Stream dst, long maxBytes, string label, CancellationToken ct)
+    {
+        long total = 0;
+        byte[] buffer = new byte[81920];
+        int read;
+        while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+                throw new InvalidDataException($"{label} supera el límite de {maxBytes} bytes.");
+            await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+        }
+    }
+
     private static async Task DownloadFileWithProgressAsync(
         HttpClient http,
         string url,
@@ -442,6 +479,7 @@ public static class PluginDownloadService
         CancellationToken ct,
         string? expectedSha256 = null)
     {
+        RequireHttps(url); // SEC-03: defensa en profundidad; toda descarga debe ser HTTPS.
         string tmpPath = destPath + ".dl.tmp";
         try
         {
@@ -449,6 +487,9 @@ public static class PluginDownloadService
             resp.EnsureSuccessStatusCode();
 
             long? totalBytes = resp.Content.Headers.ContentLength;
+            if (totalBytes is > MaxDownloadBytes)
+                throw new InvalidDataException($"La descarga supera el límite de {MaxDownloadBytes} bytes.");
+
             long received = 0;
             int lastReportedPct = -1;
 
@@ -459,8 +500,10 @@ public static class PluginDownloadService
                 int read;
                 while ((read = await remote.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
                 {
-                    await local.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                     received += read;
+                    if (received > MaxDownloadBytes)
+                        throw new InvalidDataException($"La descarga supera el límite de {MaxDownloadBytes} bytes.");
+                    await local.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                     if (totalBytes is > 0)
                     {
                         int pct = (int)Math.Clamp(received * 100L / totalBytes.Value, 0, 100);
@@ -489,15 +532,21 @@ public static class PluginDownloadService
         CancellationToken ct,
         string? expectedSha256 = null)
     {
+        RequireHttps(url); // SEC-03: defensa en profundidad; toda descarga debe ser HTTPS.
         string tmpPath = destPath + ".dl.tmp";
         try
         {
             using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
+
+            long? totalBytes = resp.Content.Headers.ContentLength;
+            if (totalBytes is > MaxDownloadBytes)
+                throw new InvalidDataException($"La descarga supera el límite de {MaxDownloadBytes} bytes.");
+
             await using (var remote = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
             await using (var local = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                await remote.CopyToAsync(local, 81920, ct).ConfigureAwait(false);
+                await CopyWithLimitAsync(remote, local, MaxDownloadBytes, $"La descarga de {Path.GetFileName(destPath)}", ct).ConfigureAwait(false);
             }
             await VerifyDownloadedFileAsync(tmpPath, expectedSha256, Path.GetFileName(destPath), ct).ConfigureAwait(false);
             File.Move(tmpPath, destPath, overwrite: true);
@@ -587,26 +636,28 @@ public static class PluginDownloadService
         return (proc.ExitCode, stdOut, stdErr);
     }
 
-    internal static async Task ExtractArchiveAsync(string archivePath, string destDir, CancellationToken ct)
+    internal static async Task ExtractArchiveAsync(string archivePath, string destDir, CancellationToken ct, long maxEntryBytes = MaxExtractEntryBytes)
     {
         Directory.CreateDirectory(destDir);
 
         if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
-            await ExtractZipSafelyAsync(archivePath, destDir, ct).ConfigureAwait(false);
+            await ExtractZipSafelyAsync(archivePath, destDir, ct, maxEntryBytes).ConfigureAwait(false);
             return;
         }
 
         if (OperatingSystem.IsWindows())
         {
+            // La ruta tar.exe delega la escritura a un proceso externo; el tope por entrada
+            // no se aplica ahí (el archivo fuente ya está acotado por MaxDownloadBytes).
             if (await TryExtractWithWindowsTarAsync(archivePath, destDir, ct).ConfigureAwait(false))
                 return;
         }
 
-        await ExtractWithSharpCompressAsync(archivePath, destDir, ct).ConfigureAwait(false);
+        await ExtractWithSharpCompressAsync(archivePath, destDir, ct, maxEntryBytes).ConfigureAwait(false);
     }
 
-    private static async Task ExtractZipSafelyAsync(string archivePath, string destDir, CancellationToken ct)
+    private static async Task ExtractZipSafelyAsync(string archivePath, string destDir, CancellationToken ct, long maxEntryBytes)
     {
         using var zip = ZipFile.OpenRead(archivePath);
         foreach (var entry in zip.Entries)
@@ -627,7 +678,7 @@ public static class PluginDownloadService
 
             await using var entryStream = entry.Open();
             await using var outStream = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            await entryStream.CopyToAsync(outStream, 81920, ct).ConfigureAwait(false);
+            await CopyWithLimitAsync(entryStream, outStream, maxEntryBytes, $"La entrada {entry.FullName}", ct).ConfigureAwait(false);
         }
     }
 
@@ -735,7 +786,7 @@ public static class PluginDownloadService
         }
     }
 
-    internal static async Task ExtractWithSharpCompressAsync(string archivePath, string destDir, CancellationToken ct)
+    internal static async Task ExtractWithSharpCompressAsync(string archivePath, string destDir, CancellationToken ct, long maxEntryBytes = MaxExtractEntryBytes)
     {
         Directory.CreateDirectory(destDir);
 
@@ -755,7 +806,7 @@ public static class PluginDownloadService
 
             await using var entryStream = entry.OpenEntryStream();
             await using var outStream = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            await entryStream.CopyToAsync(outStream, 81920, ct).ConfigureAwait(false);
+            await CopyWithLimitAsync(entryStream, outStream, maxEntryBytes, $"La entrada {entry.Key}", ct).ConfigureAwait(false);
         }
     }
 }

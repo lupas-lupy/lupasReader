@@ -176,6 +176,11 @@ public partial class LibraryView : UserControl
 
             byte[]? jpeg = await Task.Run(() =>
             {
+                // SEC-02: tope de tamaño de archivo antes de leerlo a RAM.
+                var fileInfo = new FileInfo(localPath);
+                if (fileInfo.Length == 0 || fileInfo.Length > ComicSourceHelpers.MaxCoverImportBytes)
+                    throw new InvalidDataException($"Portada demasiado grande ({fileInfo.Length} bytes). Máximo permitido: {ComicSourceHelpers.MaxCoverImportBytes / (1024 * 1024)} MB.");
+
                 byte[] raw = File.ReadAllBytes(localPath);
                 using var bmp = ComicSourceHelpers.DecodeBitmap(raw);
                 if (bmp is null) return null;
@@ -385,7 +390,7 @@ public partial class LibraryView : UserControl
             var cols = _dragCollectionIds.ToList();
             CancelDrag(e.Pointer);
             if (hadValid && DataContext is MainWindowViewModel vm)
-                vm.Library.MoveSelectionToCollection(files, cols, targetId);
+                vm.FireAndForget(vm.Library.MoveSelectionToCollectionAsync(files, cols, targetId), "MoveSelectionToCollection");
             e.Handled = true;
             return;
         }

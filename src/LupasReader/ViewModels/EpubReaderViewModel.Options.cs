@@ -230,7 +230,7 @@ public sealed partial class EpubReaderViewModel
         }
 
         if (IsPaginatedMode)
-            RebuildPagination(keepRatio: false);
+            RebuildPagination(keepRatio: false); // cambio de modo: inmediato
         else
         {
             VisibleBlocks = _chapterBlocks;
@@ -264,7 +264,7 @@ public sealed partial class EpubReaderViewModel
             SaveBookOptions();
         }
         ApplyFontFamily();
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
     }
 
@@ -275,7 +275,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.Justify = value;
             SaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
     }
 
@@ -289,7 +289,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.BoldText = value;
             SaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
     }
 
@@ -331,7 +331,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.FontSize = clamped;
             ScheduleSaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
     }
 
@@ -343,7 +343,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.LineHeight = clamped;
             ScheduleSaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
     }
 
@@ -355,7 +355,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.ParagraphSpacing = clamped;
             ScheduleSaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
     }
 
@@ -367,7 +367,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.FirstLineIndent = clamped;
             ScheduleSaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
     }
 
@@ -378,7 +378,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.Hyphenation = value;
             SaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
     }
 
@@ -389,7 +389,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.RespectPublisherCss = value;
             SaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
     }
 
@@ -400,7 +400,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.AvoidWidowsOrphans = value;
             SaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
     }
 
@@ -465,7 +465,7 @@ public sealed partial class EpubReaderViewModel
 
         if (IsPaginatedMode)
         {
-            RebuildPagination(keepRatio: true);
+            RequestRebuildPagination(keepRatio: true);
         }
         else
         {
@@ -507,7 +507,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.MaxWidth = clamped;
             ScheduleSaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
         else ContentUpdated?.Invoke();
     }
 
@@ -521,7 +521,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.MarginTop = clamped;
             ScheduleSaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
     }
 
     partial void OnMarginBottomChanged(double value)
@@ -534,7 +534,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.MarginBottom = clamped;
             ScheduleSaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
     }
 
     partial void OnMarginLeftChanged(double value)
@@ -548,7 +548,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.MarginLeft = clamped;
             ScheduleSaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
     }
 
     partial void OnMarginRightChanged(double value)
@@ -562,7 +562,7 @@ public sealed partial class EpubReaderViewModel
             _ebookSettings.MarginRight = clamped;
             ScheduleSaveBookOptions();
         }
-        if (IsPaginatedMode) RebuildPagination(keepRatio: true);
+        if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
     }
 
     private void ApplyThemeBrushes()

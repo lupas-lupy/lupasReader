@@ -113,7 +113,8 @@ public sealed class LibraryCoverPickerTests : IDisposable
         Assert.Equal(loc["toast.coverSet"], toast);
 
         var updatedParent = libRepo.GetAllCollections().Single(c => c.Id == parent.Id);
-        Assert.Equal(expectedBytesByPath[chosen.FilePath], updatedParent.CustomCoverBytes);
+        Assert.True(updatedParent.HasCustomCover);
+        Assert.Equal(expectedBytesByPath[chosen.FilePath], libRepo.GetCollectionCover(parent.Id));
     }
 
     [Fact]

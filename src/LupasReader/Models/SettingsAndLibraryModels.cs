@@ -315,6 +315,9 @@ public sealed class LibraryCollection
     public string Name { get; set; } = "";
     public long? ParentCollectionId { get; set; }
     public byte[]? CustomCoverBytes { get; set; }
+    /// <summary>True si la colección tiene portada custom almacenada (los BLOBs
+    /// no se cargan en listados; usar GetCollectionCover bajo demanda).</summary>
+    public bool HasCustomCover { get; set; }
     public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedUtc { get; set; } = DateTime.UtcNow;
 }
