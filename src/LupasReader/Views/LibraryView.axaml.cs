@@ -210,6 +210,42 @@ public partial class LibraryView : UserControl
         vm.ShowToast(vm.Loc["toast.coverSetFailed"]);
     }
 
+    /// <summary>
+    /// Asigna como portada de la colección la imagen del portapapeles, convertida
+    /// con el mismo pipeline que la importación desde archivo (JPEG 540×720,
+    /// preservando la relación de aspecto). En caso de error se registra en el log
+    /// y se muestra al usuario el motivo.
+    /// </summary>
+    private static async Task SetCoverFromClipboardAsync(MainWindowViewModel vm, long collectionId)
+    {
+        try
+        {
+            byte[]? png = vm.RequestClipboardImageAsync is null
+                ? null
+                : await vm.RequestClipboardImageAsync();
+            if (png is not { Length: > 0 })
+                throw new InvalidDataException(vm.Loc["clipboard.noImage"]);
+
+            byte[]? jpeg = await Task.Run(() =>
+            {
+                using var bmp = ComicSourceHelpers.DecodeBitmap(png);
+                if (bmp is null || bmp.Width <= 0 || bmp.Height <= 0) return null;
+                var imgProc = new ImageProcessingService();
+                return imgProc.CreateCoverJpeg(bmp, maxW: 540, maxH: 720, quality: 88);
+            });
+
+            if (jpeg is null || jpeg.Length == 0)
+                throw new InvalidDataException(vm.Loc["clipboard.noImage"]);
+
+            vm.Library.SetCollectionCoverFromBytes(collectionId, jpeg);
+        }
+        catch (Exception ex)
+        {
+            vm.Log.Warn("LibraryCover", "No se pudo establecer la portada desde la imagen del portapapeles", ex);
+            vm.ShowAlert(vm.Loc.Translate("toast.coverSetClipboardFailed", ("reason", ex.Message)));
+        }
+    }
+
     private void OnLibraryPointerWheelChanged(object? sender, PointerWheelEventArgs e)
     {
         if (!e.KeyModifiers.HasFlag(KeyModifiers.Control)) return;
@@ -744,6 +780,16 @@ public partial class LibraryView : UserControl
             items.Add(coverFromItem);
         }
 
+        var coverFromClipboard = new MenuItem
+        {
+            Header = loc["library.collectionCoverFromClipboard"],
+            // Comprobación rápida y fiable en Windows; en otras plataformas se
+            // optimista y el handler verificará la lectura real.
+            IsEnabled = PlatformService.ClipboardHasImage()
+        };
+        coverFromClipboard.Click += (_, _) => vm.FireAndForget(SetCoverFromClipboardAsync(vm, col.Id), "SetCoverFromClipboard");
+        items.Add(coverFromClipboard);
+
         if (col.HasCustomCover)
         {
             var resetCover = new MenuItem { Header = loc["library.collectionCoverAuto"] };
@@ -803,15 +849,15 @@ public partial class LibraryView : UserControl
         {
             Header = allFav ? loc["library.favoriteRemove"] : loc["library.favoriteAdd"]
         };
-        favItem.Click += (_, _) => lib.SetFavoritesForPaths(paths, !allFav);
+        favItem.Click += (_, _) => vm.FireAndForget(lib.SetFavoritesForPathsAsync(paths, !allFav), "SetFavoritesForPaths"); // UI-01
         items.Add(favItem);
 
         var markReadItem = new MenuItem { Header = loc["library.markAsRead"] };
-        markReadItem.Click += (_, _) => lib.SetReadingStateForPaths(paths, LibraryReadingState.Read);
+        markReadItem.Click += (_, _) => vm.FireAndForget(lib.SetReadingStateForPathsAsync(paths, LibraryReadingState.Read), "SetReadingStateRead"); // UI-01
         items.Add(markReadItem);
 
         var resetStateItem = new MenuItem { Header = loc["library.resetReadingState"] };
-        resetStateItem.Click += (_, _) => lib.SetReadingStateForPaths(paths, LibraryReadingState.Unread);
+        resetStateItem.Click += (_, _) => vm.FireAndForget(lib.SetReadingStateForPathsAsync(paths, LibraryReadingState.Unread), "SetReadingStateUnread"); // UI-01
         items.Add(resetStateItem);
 
         items.Add(new Separator());
@@ -831,7 +877,7 @@ public partial class LibraryView : UserControl
             {
                 long cid = opt.Collection.Id;
                 var mi = new MenuItem { Header = opt.DisplayLabel };
-                mi.Click += (_, _) => lib.MovePathsToCollection(paths, cid);
+                mi.Click += (_, _) => vm.FireAndForget(lib.MovePathsToCollectionAsync(paths, cid), "MovePathsToCollection"); // UI-01
                 colSubItems.Add(mi);
             }
         }
@@ -845,7 +891,7 @@ public partial class LibraryView : UserControl
         if (anyInCollection)
         {
             var removeFromColItem = new MenuItem { Header = loc["library.removeFromCollection"] };
-            removeFromColItem.Click += (_, _) => lib.MovePathsToCollection(paths, null);
+            removeFromColItem.Click += (_, _) => vm.FireAndForget(lib.MovePathsToCollectionAsync(paths, null), "RemoveFromCollection"); // UI-01
             items.Add(removeFromColItem);
         }
 
