@@ -716,37 +716,51 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
     /// una pestaña nueva. No se añade a la biblioteca ni guarda progreso, y el
     /// lector se abre directamente, sin overlay de progreso.
     /// </summary>
+    private int _clipboardOpenInFlight; // UI-05: 0 = libre, 1 = en progreso
+
     [RelayCommand]
     public async Task OpenClipboardComicAsync()
     {
-        byte[]? bytes = RequestClipboardImageAsync is null ? null : await RequestClipboardImageAsync();
-        if (bytes is not { Length: > 0 })
-        {
-            ShowAlert(_loc["clipboard.noImage"]);
+        // UI-05: una pulsación duplicada (p. ej. Ctrl+V repetido) se ignora en
+        // silencio; sin esta guarda, dos llamadas concurrentes creaban dos
+        // pestañas efímeras (y dos alertas si no había imagen).
+        if (Interlocked.CompareExchange(ref _clipboardOpenInFlight, 1, 0) != 0)
             return;
-        }
-
-        bool decodable = await Task.Run(() =>
+        try
         {
-            try
+            byte[]? bytes = RequestClipboardImageAsync is null ? null : await RequestClipboardImageAsync();
+            if (bytes is not { Length: > 0 })
             {
-                using var bmp = SKBitmap.Decode(bytes);
-                return bmp is not null && bmp.Width > 0 && bmp.Height > 0;
+                ShowAlert(_loc["clipboard.noImage"]);
+                return;
             }
-            catch
-            {
-                return false;
-            }
-        });
-        if (!decodable)
-        {
-            ShowAlert(_loc["clipboard.noImage"]);
-            return;
-        }
 
-        NewTab();
-        if (ActiveTab is not { } tab) return;
-        await OpenClipboardInTabAsync(bytes, tab);
+            bool decodable = await Task.Run(() =>
+            {
+                try
+                {
+                    using var bmp = SKBitmap.Decode(bytes);
+                    return bmp is not null && bmp.Width > 0 && bmp.Height > 0;
+                }
+                catch
+                {
+                    return false;
+                }
+            });
+            if (!decodable)
+            {
+                ShowAlert(_loc["clipboard.noImage"]);
+                return;
+            }
+
+            NewTab();
+            if (ActiveTab is not { } tab) return;
+            await OpenClipboardInTabAsync(bytes, tab);
+        }
+        finally
+        {
+            Volatile.Write(ref _clipboardOpenInFlight, 0);
+        }
     }
 
     private async Task<bool> OpenClipboardInTabAsync(byte[] pngBytes, TabViewModel targetTab)

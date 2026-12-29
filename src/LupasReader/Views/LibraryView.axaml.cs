@@ -1013,7 +1013,9 @@ public partial class LibraryView : UserControl
         // Ctrl+V / Shift+Insert: abrir la imagen del portapapeles como cómic efímero
         if (sc.Matches(ShortcutAction.PasteClipboard, e))
         {
-            _ = vm.OpenClipboardComicAsync();
+            // UI-05: Task observada (los errores se loguean con contexto); la
+            // guarda del VM descarta pulsaciones duplicadas.
+            vm.FireAndForget(vm.OpenClipboardComicAsync(), "OpenClipboardComic");
             return true;
         }
 
