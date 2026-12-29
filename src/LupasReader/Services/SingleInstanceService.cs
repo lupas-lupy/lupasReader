@@ -11,6 +11,11 @@ public sealed class SingleInstanceService : IDisposable
     // SEC-08: un cliente que conecta y no escribe no debe bloquear el loop indefinidamente.
     internal const int DefaultReadTimeoutMs = 10_000;
 
+    // SEC-04: CurrentUserOnly acota el pipe al usuario actual (ACL del usuario en
+    // Windows; UDS con permisos 0700 en Unix). El nombre del pipe es determinista
+    // (SHA256(UserName)) y adivinable, así que la ACL es la única defensa real.
+    private const PipeOptions PipeOptionsValue = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+
     private readonly Mutex _mutex;
     private readonly string _pipeName;
     private readonly int _readTimeoutMs;
@@ -79,7 +84,7 @@ public sealed class SingleInstanceService : IDisposable
         {
             try
             {
-                using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out, PipeOptions.Asynchronous);
+                using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out, PipeOptionsValue);
                 client.Connect(timeoutMs);
                 using var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true };
                 writer.WriteLine(payload);
@@ -107,14 +112,9 @@ public sealed class SingleInstanceService : IDisposable
                     PipeDirection.In,
                     NamedPipeServerStream.MaxAllowedServerInstances,
                     PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous);
+                    PipeOptionsValue);
 
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
-
-                // SEC-07 (C): rechazar conexiones de otro usuario (best effort: si la
-                // plataforma no expone identidad, se permite — el pipe ya es por usuario).
-                if (!IsSameUserConnection(server))
-                    throw new UnauthorizedAccessException("Conexión IPC de otro usuario rechazada.");
 
                 consecutiveErrors = 0;
                 using var reader = new StreamReader(server, Encoding.UTF8);
@@ -132,6 +132,12 @@ public sealed class SingleInstanceService : IDisposable
                     throw new TimeoutException($"El cliente IPC no envió datos en {_readTimeoutMs} ms.");
                 }
 
+                // SEC-07 (C) / SEC-04: rechazar conexiones de otro usuario (best effort).
+                // La identidad solo es consultable DESPUÉS de leer datos del pipe; en
+                // Unix la garantía real la da PipeOptions.CurrentUserOnly (UDS 0700).
+                if (!IsSameUserConnection(server))
+                    throw new UnauthorizedAccessException("Conexión IPC de otro usuario rechazada.");
+
                 if (!string.IsNullOrWhiteSpace(line))
                 {
                     string? path = string.Equals(line, ActivateToken, StringComparison.Ordinal) ? null : line;
@@ -147,8 +153,16 @@ public sealed class SingleInstanceService : IDisposable
             {
                 break;
             }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or TimeoutException or InvalidDataException or IOException)
+            {
+                // SEC-04: errores culpa del cliente (connexión ajena, cliente silencioso,
+                // payload inválido): se registran pero NO penalizan al servidor — sin
+                // backoff, el pipe queda listo de inmediato para la siguiente conexión.
+                try { onError?.Invoke(ex); } catch { }
+            }
             catch (Exception ex)
             {
+                // Fallo real de infraestructura del servidor: backoff exponencial.
                 consecutiveErrors++;
                 try { onError?.Invoke(ex); } catch { }
                 int delayMs = Math.Min(250 * (1 << Math.Min(consecutiveErrors - 1, 4)), 4000);
@@ -175,9 +189,18 @@ public sealed class SingleInstanceService : IDisposable
             return string.Equals(user, Environment.UserName, StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(user, $"{Environment.UserDomainName}\\{Environment.UserName}", StringComparison.OrdinalIgnoreCase);
         }
-        catch
+        catch (PlatformNotSupportedException)
         {
-            return true; // plataforma sin API de identidad: fail open
+            // SEC-04: en Unix la garantía la da el transporte: PipeOptions.CurrentUserOnly
+            // crea el UDS con permisos 0700 del usuario, por lo que solo el mismo usuario
+            // puede conectar. No es fail-open: la ACL del socket ya filtró.
+            return true;
+        }
+        catch (IOException)
+        {
+            // SEC-04: Windows lanza IOException si la identidad aún no es consultable;
+            // CurrentUserOnly ya acotó la ACL al usuario actual a nivel de transporte.
+            return true;
         }
     }
 

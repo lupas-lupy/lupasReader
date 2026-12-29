@@ -161,6 +161,71 @@ public sealed class DecompressionBombTests : IDisposable
         return crc ^ 0xFFFFFFFFu;
     }
 
+    // ── SEC-07: preasignación moderada con tamaño declarado spoofeable ──
+
+    [Fact]
+    public void ReadBounded_SpoofedHugeLength_ReadsContentWithoutHugeAllocation()
+    {
+        // Stream seekable que declara 500 MB pero solo tiene 100 bytes:
+        // ReadBounded no debe asignar ~256 MB (initCap clampado a 4 MB) y
+        // debe devolver el contenido real.
+        using var stream = new FakeBigLengthStream(100, 500L * 1024 * 1024);
+        var bytes = ComicSourceHelpers.ReadBounded(stream, ComicSourceHelpers.MaxPageBytes);
+        Assert.Equal(100, bytes.Length);
+        Assert.All(bytes, b => Assert.Equal(42, b));
+    }
+
+    private sealed class FakeBigLengthStream : Stream
+    {
+        private readonly MemoryStream _inner;
+        private readonly long _fakeLength;
+
+        public FakeBigLengthStream(int contentLength, long fakeLength)
+        {
+            _inner = new MemoryStream();
+            var data = new byte[contentLength];
+            Array.Fill(data, (byte)42);
+            _inner.Write(data, 0, data.Length);
+            _inner.Position = 0;
+            _fakeLength = fakeLength;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => _fakeLength;
+        public override long Position { get => _inner.Position; set => _inner.Position = value; }
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+        public override void SetLength(long value) { }
+        public override void Write(byte[] buffer, int offset, int count) { }
+    }
+
+    // ── SEC-08: FolderComicSource con lecturas acotadas ──
+
+    [Fact]
+    public void FolderComicSource_HugeComicInfo_DegradesToNoMetadata()
+    {
+        var folder = Path.Combine(_tempDir, "folder_hugeinfo");
+        Directory.CreateDirectory(folder);
+        // ComicInfo.xml de 2 MB >> ComicInfoParser.MaxXmlBytes (1 MB).
+        var xmlPath = Path.Combine(folder, "ComicInfo.xml");
+        using (var fs = new FileStream(xmlPath, FileMode.Create))
+        {
+            var chunk = new byte[1024 * 1024];
+            Encoding.ASCII.GetBytes("<ComicInfo><Title>").CopyTo(chunk, 0);
+            for (int i = 0; i < 2; i++)
+                fs.Write(chunk);
+        }
+        File.WriteAllBytes(Path.Combine(folder, "page1.png"), new byte[] { 0x89, 0x50, 0x4E, 0x47 });
+
+        using var source = new FolderComicSource(folder);
+        Assert.Null(source.Metadata);   // XML gigante rechazado por el techo, sin OOM
+        Assert.Single(source.Pages);
+        Assert.Null(source.ComicInfoRelativePath);
+    }
+
     [Fact]
     public async Task ZipComicSource_HugeComicInfo_IsRejectedWithoutCrash()
     {

@@ -28,7 +28,10 @@ public sealed class FolderComicSource : IComicSource
         {
             try
             {
-                _comicInfoBytes = File.ReadAllBytes(comicInfoPath);
+                // SEC-08: lectura acotada a ComicInfoParser.MaxXmlBytes (1 MB); un XML
+                // gigante degrada a "sin metadatos" en vez de agotar la RAM.
+                using var fs = new FileStream(comicInfoPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                _comicInfoBytes = ComicSourceHelpers.ReadBounded(fs, ComicInfoParser.MaxXmlBytes);
                 Metadata = ComicInfoParser.Parse(_comicInfoBytes);
             }
             catch (Exception ex)
@@ -70,7 +73,10 @@ public sealed class FolderComicSource : IComicSource
         if (index < 0 || index >= Pages.Count) return null;
         var fullPath = Pages[index].EntryKey;
         if (!File.Exists(fullPath)) return null;
-        return await File.ReadAllBytesAsync(fullPath, ct).ConfigureAwait(false);
+        // SEC-08: lectura acotada a MaxPageBytes (256 MB); FileShare.ReadWrite|Delete
+        // replica el comportamiento de las demás fuentes (no bloquea borrado/movido).
+        await using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return await ComicSourceHelpers.ReadBoundedAsync(fs, ComicSourceHelpers.MaxPageBytes, ct).ConfigureAwait(false);
     }
 
     public async Task<SKBitmap?> DecodePageAsync(int index, CancellationToken ct = default)

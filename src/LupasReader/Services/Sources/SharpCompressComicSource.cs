@@ -18,7 +18,11 @@ public abstract class SharpCompressComicSource : IComicSource
 
     private IArchive? _archive;
     private readonly SemaphoreSlim _ioLock = new(1, 1);
-    private readonly Dictionary<string, int> _relToIndex;
+    private readonly object _solidCacheLock = new();
+    // SRC-03: en modo sólido se mapea rel → cola de índices de página. Las rutas que
+    // difieren solo en casing comparten clave (OrdinalIgnoreCase); el reader de fondo
+    // dequeuea en orden de ocurrencia para no perder ninguna página.
+    private readonly Dictionary<string, Queue<int>>? _relToQueues;
     private readonly Dictionary<string, IArchiveEntry>? _entriesByKey;
     private readonly ConcurrentDictionary<int, byte[]> _solidCache = new();
     private readonly ConcurrentQueue<(int Index, int Length)> _solidCacheOrder = new();
@@ -26,7 +30,7 @@ public abstract class SharpCompressComicSource : IComicSource
     private readonly ConcurrentDictionary<int, TaskCompletionSource<byte[]?>> _solidWaiters = new();
     private readonly CancellationTokenSource _bgCts = new();
     private readonly Task? _bgTask;
-    private long _solidCacheBytes;
+    private long _solidCacheBytes; // protegido por _solidCacheLock (SRC-02)
     private volatile bool _bgFinished;
     private volatile bool _disposed;
     private int _resourcesDisposed;
@@ -83,8 +87,9 @@ public abstract class SharpCompressComicSource : IComicSource
                 .ToList();
 
             var pages = new List<ComicPage>(rawEntries.Count);
-            _relToIndex = new Dictionary<string, int>(rawEntries.Count, StringComparer.OrdinalIgnoreCase);
-            if (!IsSolidStream)
+            if (IsSolidStream)
+                _relToQueues = new Dictionary<string, Queue<int>>(rawEntries.Count, StringComparer.OrdinalIgnoreCase);
+            else
                 _entriesByKey = new Dictionary<string, IArchiveEntry>(rawEntries.Count, StringComparer.Ordinal);
 
             for (int i = 0; i < rawEntries.Count; i++)
@@ -96,8 +101,17 @@ public abstract class SharpCompressComicSource : IComicSource
                     rel,
                     ComicSourceHelpers.GetFolder(rel),
                     entry.Key!));
-                _relToIndex[rel] = i;
-                _entriesByKey?.TryAdd(entry.Key!, entry);
+
+                // SRC-03: encolar TODA ocurrencia de la clave; un diccionario simple
+                // sobrescribiría y la página perdedora quedaría null permanentemente.
+                if (IsSolidStream)
+                {
+                    if (!_relToQueues!.TryGetValue(rel, out var queue))
+                        _relToQueues[rel] = queue = new Queue<int>();
+                    queue.Enqueue(i);
+                }
+                else
+                    _entriesByKey!.TryAdd(entry.Key!, entry);
             }
 
             Pages = pages;
@@ -169,8 +183,11 @@ public abstract class SharpCompressComicSource : IComicSource
 
     private static byte[] ReadEntryBytes(IReader reader, CancellationToken ct, int maxBytes = ComicSourceHelpers.MaxPageBytes)
     {
-        int initCap = reader.Entry.Size > 0 && reader.Entry.Size < maxBytes && reader.Entry.Size < int.MaxValue
-            ? (int)reader.Entry.Size
+        // SEC-07: la capacidad inicial es solo una optimización; el Size declarado es
+        // spoofeable, así que se preasigna de forma moderada (4 KB–4 MB). El techo real
+        // (maxBytes) se aplica durante la copia, entrada a entrada.
+        int initCap = reader.Entry.Size > 0
+            ? (int)Math.Clamp(reader.Entry.Size, 4096, 4 * 1024 * 1024)
             : 65536;
         using var es = reader.OpenEntryStream();
         using var ms = new MemoryStream(initCap);
@@ -220,12 +237,19 @@ public abstract class SharpCompressComicSource : IComicSource
                     continue;
                 }
 
-                if (!_relToIndex.TryGetValue(rel, out int pageIndex))
+                // SRC-03: dequeuea el índice correspondiente a esta ocurrencia (rutas
+                // que difieren solo en casing comparten la clave del diccionario).
+                if (_relToQueues is null ||
+                    !_relToQueues.TryGetValue(rel, out var queue) ||
+                    queue.Count == 0)
                     continue;
+                int pageIndex = queue.Dequeue();
 
                 var bytes = ReadEntryBytes(reader, ct);
 
                 StoreSolidPage(pageIndex, bytes);
+                // SRC-01: completar el waiter compartido; TrySetResult es idempotente,
+                // por lo que un llamador concurrente que ya lo completó+removió es inocuo.
                 if (_solidWaiters.TryRemove(pageIndex, out var tcs))
                     tcs.TrySetResult(bytes);
             }
@@ -251,25 +275,48 @@ public abstract class SharpCompressComicSource : IComicSource
         }
     }
 
+    // SRC-01: completar SIEMPRE el TCS compartido antes de removerlo. TrySetResult es
+    // idempotente, así que la carrera con el reader de fondo (que también completa el
+    // waiter al almacenar la página) es inocua en cualquier orden.
+    private void CompleteAndRemoveSolidWaiter(int index, TaskCompletionSource<byte[]?> waiter, byte[]? value)
+    {
+        waiter.TrySetResult(value);
+        // GetOrAdd garantiza que la instancia registrada es la misma que `waiter`
+        // (nadie la reemplaza), así que la remoción por clave es segura.
+        _solidWaiters.TryRemove(index, out _);
+    }
+
     private void StoreSolidPage(int pageIndex, byte[] bytes)
     {
-        if (_disposed) return;
-
-        _solidCache[pageIndex] = bytes;
-        _evictedSolidPages.TryRemove(pageIndex, out _);
-        _solidCacheOrder.Enqueue((pageIndex, bytes.Length));
-        Interlocked.Add(ref _solidCacheBytes, bytes.Length);
-
-        while (Interlocked.Read(ref _solidCacheBytes) > MaxSolidCacheBytes &&
-               _solidCacheOrder.TryDequeue(out var old))
+        // SRC-02: lock dedicado que (a) sincroniza la caché con TryFinalizeDispose para
+        // que el reader de fondo no reinserte buffers tras el Dispose, y (b) resta el
+        // tamaño de la entrada previa al sobrescribir — si no, _solidCacheBytes queda
+        // inflado permanentemente y provoca expulsiones/re-lecturas constantes.
+        lock (_solidCacheLock)
         {
-            if (old.Index == pageIndex)
-                continue;
+            if (_disposed) return;
 
-            if (_solidCache.TryRemove(old.Index, out var removed))
+            if (_solidCache.TryGetValue(pageIndex, out var previous))
+                _solidCacheBytes -= previous.Length;
+
+            _solidCache[pageIndex] = bytes;
+            _evictedSolidPages.TryRemove(pageIndex, out _);
+            _solidCacheOrder.Enqueue((pageIndex, bytes.Length));
+            _solidCacheBytes += bytes.Length;
+
+            while (_solidCacheBytes > MaxSolidCacheBytes &&
+                   _solidCacheOrder.TryDequeue(out var old))
             {
-                Interlocked.Add(ref _solidCacheBytes, -removed.Length);
-                _evictedSolidPages[old.Index] = 1;
+                if (old.Index == pageIndex)
+                    continue;
+
+                // La tupla obsoleta en la cola es inocua: se resta el tamaño REAL de lo
+                // eliminado (removed.Length) y un TryRemove fallido no resta nada.
+                if (_solidCache.TryRemove(old.Index, out var removed))
+                {
+                    _solidCacheBytes -= removed.Length;
+                    _evictedSolidPages[old.Index] = 1;
+                }
             }
         }
     }
@@ -344,24 +391,32 @@ public abstract class SharpCompressComicSource : IComicSource
 
             var waiter = _solidWaiters.GetOrAdd(index, _ => new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously));
 
+            // SRC-01: cada remoción del TCS compartido debe completarlo; si no, los
+            // llamadores concurrentes que ya esperan en waiter.Task quedan bloqueados
+            // para siempre (reteniendo un permiso de _loadGate en PageCacheManager).
             if (_solidCache.TryGetValue(index, out cached))
             {
-                _solidWaiters.TryRemove(index, out _);
+                CompleteAndRemoveSolidWaiter(index, waiter, cached);
                 return cached;
             }
 
             if (_evictedSolidPages.ContainsKey(index))
             {
-                _solidWaiters.TryRemove(index, out _);
+                // Completar con null: otros waiters caen en la rama evicted y extraen por su cuenta.
+                CompleteAndRemoveSolidWaiter(index, waiter, null);
                 return await ExtractEvictedSolidPageAsync(index, ct).ConfigureAwait(false);
             }
 
             if (_bgFinished || _disposed)
             {
-                _solidWaiters.TryRemove(index, out _);
-                return _solidCache.GetValueOrDefault(index);
+                var cachedOrMissing = _solidCache.GetValueOrDefault(index);
+                CompleteAndRemoveSolidWaiter(index, waiter, cachedOrMissing);
+                return cachedOrMissing;
             }
 
+            // COM-26: si ct se cancela, el waiter queda registrado — el bloque finally
+            // del reader de fondo (y Dispose) garantizan completar todos los waiters
+            // restantes, así que la acumulación está acotada por Pages.Count.
             var result = await waiter.Task.WaitAsync(ct).ConfigureAwait(false);
             if (result is null && _evictedSolidPages.ContainsKey(index) && !_disposed)
                 return await ExtractEvictedSolidPageAsync(index, ct).ConfigureAwait(false);
@@ -484,10 +539,15 @@ public abstract class SharpCompressComicSource : IComicSource
 
         try
         {
-            _solidCache.Clear();
-            while (_solidCacheOrder.TryDequeue(out _)) { }
-            _evictedSolidPages.Clear();
-            Interlocked.Exchange(ref _solidCacheBytes, 0);
+            // SRC-02: sincronizado con StoreSolidPage para que el reader de fondo no
+            // reinserte buffers hasta 256 MB después de limpiar la caché.
+            lock (_solidCacheLock)
+            {
+                _solidCache.Clear();
+                while (_solidCacheOrder.TryDequeue(out _)) { }
+                _evictedSolidPages.Clear();
+                _solidCacheBytes = 0;
+            }
             _archive?.Dispose();
             _archive = null;
         }

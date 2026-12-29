@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Net;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using LupasReader.Models;
 using LupasReader.Services.Sources;
@@ -218,7 +219,9 @@ public sealed class EpubExportService
 
     private static string BuildPageXhtml(int number, EpubPage page, string pageWord)
     {
-        string label = WebUtility.HtmlEncode($"{pageWord} {number}");
+        // SRC-07: el div también necesita height:100% — sin él, el height:100% del img
+        // colapsa (100% de un div con height:auto) y los lectores fixed-layout recortan.
+        string label = WebUtility.HtmlEncode(SanitizeXml($"{pageWord} {number}"));
         return $$"""
             <?xml version="1.0" encoding="utf-8"?>
             <!DOCTYPE html>
@@ -226,7 +229,7 @@ public sealed class EpubExportService
             <head>
             <title>{{label}}</title>
             <meta name="viewport" content="width={{page.Width}}, height={{page.Height}}"/>
-            <style type="text/css">html,body{margin:0;padding:0;height:100%;overflow:hidden;}img{display:block;width:100%;height:100%;}</style>
+            <style type="text/css">html,body,div{margin:0;padding:0;height:100%;overflow:hidden;}img{display:block;width:100%;height:100%;}</style>
             </head>
             <body><div><img src="../{{page.ImgHref}}" alt="{{label}}"/></div></body>
             </html>
@@ -235,7 +238,7 @@ public sealed class EpubExportService
 
     private static string BuildNavXhtml(List<EpubPage> pages, string title, string pageWord)
     {
-        string enc = WebUtility.HtmlEncode(title);
+        string enc = WebUtility.HtmlEncode(SanitizeXml(title));
         var items = new StringBuilder();
         for (int i = 0; i < pages.Count; i++)
         {
@@ -262,8 +265,9 @@ public sealed class EpubExportService
     {
         XNamespace pkg = "http://www.idpf.org/2007/opf";
         XNamespace dc = "http://purl.org/dc/elements/1.1/";
-        XNamespace opf = "http://www.idpf.org/2007/opf";
-        string lang = string.IsNullOrWhiteSpace(languageIso) ? "en" : languageIso.Trim();
+        // SRC-07: ComicInfo.xml puede traer caracteres de control ilegales en XML 1.0.
+        title = SanitizeXml(title);
+        string lang = string.IsNullOrWhiteSpace(languageIso) ? "en" : SanitizeXml(languageIso.Trim());
 
         var metadata = new XElement(pkg + "metadata",
             new XElement(dc + "identifier", new XAttribute("id", "pub-id"), "urn:uuid:" + Guid.NewGuid().ToString("D")),
@@ -277,25 +281,40 @@ public sealed class EpubExportService
 
         if (meta is not null)
         {
+            // SRC-05: EPUB 3 eliminó opf:role — los creadores llevan id y un meta
+            // refines con property="role" scheme="marc:relators".
             if (!string.IsNullOrWhiteSpace(meta.Writer))
-                metadata.Add(new XElement(dc + "creator", new XAttribute(opf + "role", "aut"), meta.Writer));
+            {
+                metadata.Add(new XElement(dc + "creator", new XAttribute("id", "creator-aut"), SanitizeXml(meta.Writer)));
+                metadata.Add(new XElement(pkg + "meta",
+                    new XAttribute("refines", "#creator-aut"),
+                    new XAttribute("property", "role"),
+                    new XAttribute("scheme", "marc:relators"), "aut"));
+            }
             if (!string.IsNullOrWhiteSpace(meta.Penciller))
-                metadata.Add(new XElement(dc + "creator", new XAttribute(opf + "role", "art"), meta.Penciller));
+            {
+                metadata.Add(new XElement(dc + "creator", new XAttribute("id", "creator-art"), SanitizeXml(meta.Penciller)));
+                metadata.Add(new XElement(pkg + "meta",
+                    new XAttribute("refines", "#creator-art"),
+                    new XAttribute("property", "role"),
+                    new XAttribute("scheme", "marc:relators"), "art"));
+            }
             if (!string.IsNullOrWhiteSpace(meta.Publisher))
-                metadata.Add(new XElement(dc + "publisher", meta.Publisher));
+                metadata.Add(new XElement(dc + "publisher", SanitizeXml(meta.Publisher)));
             if (meta.Year.HasValue)
                 metadata.Add(new XElement(dc + "date", meta.Year.Value.ToString(CultureInfo.InvariantCulture)));
             if (!string.IsNullOrWhiteSpace(meta.Summary))
-                metadata.Add(new XElement(dc + "description", meta.Summary));
+                metadata.Add(new XElement(dc + "description", SanitizeXml(meta.Summary)));
             if (!string.IsNullOrWhiteSpace(meta.Series))
             {
+                string series = SanitizeXml(meta.Series);
                 metadata.Add(new XElement(pkg + "meta",
-                    new XAttribute("property", "belongs-to-collection"), new XAttribute("id", "series-col"), meta.Series));
+                    new XAttribute("property", "belongs-to-collection"), new XAttribute("id", "series-col"), series));
                 metadata.Add(new XElement(pkg + "meta",
                     new XAttribute("refines", "#series-col"), new XAttribute("property", "collection-type"), "series"));
                 if (!string.IsNullOrWhiteSpace(meta.Number))
                     metadata.Add(new XElement(pkg + "meta",
-                        new XAttribute("refines", "#series-col"), new XAttribute("property", "group-position"), meta.Number));
+                        new XAttribute("refines", "#series-col"), new XAttribute("property", "group-position"), SanitizeXml(meta.Number)));
             }
         }
 
@@ -324,13 +343,29 @@ public sealed class EpubExportService
         }
 
         var package = new XElement(pkg + "package",
+            // SRC-05: namespace por defecto (sin prefijo opf:) — el OPF canónico de
+            // EPUB 3 declara xmlns="http://www.idpf.org/2007/opf" y preserva dc: para Dublin.
+            new XAttribute("xmlns", pkg.NamespaceName),
             new XAttribute(XNamespace.Xmlns + "dc", dc.NamespaceName),
-            new XAttribute(XNamespace.Xmlns + "opf", opf.NamespaceName),
             new XAttribute("version", "3.0"),
             new XAttribute("unique-identifier", "pub-id"),
             new XAttribute(XNamespace.Xml + "lang", lang),
             metadata, manifest, spine);
 
         return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" + package;
+    }
+
+    // SRC-07: elimina caracteres ilegales en XML 1.0 (controles C0 salvo \t \n \r,
+    // y los no-caracteres) que ComicInfo.xml podría traer desde el origen.
+    private static string SanitizeXml(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return s;
+        var sb = new StringBuilder(s.Length);
+        foreach (char c in s)
+        {
+            if (XmlConvert.IsXmlChar(c))
+                sb.Append(c);
+        }
+        return sb.ToString();
     }
 }

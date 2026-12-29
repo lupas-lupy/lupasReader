@@ -128,7 +128,10 @@ public sealed class PdfComicSource : IComicSource
             {
                 float pxAt144 = maxDim * (144f / 72f);
                 if (pxAt144 > 2800f)
-                    dpi = Math.Max(72, (int)Math.Floor(2800f / maxDim * 72f));
+                    // SEC-06: sin piso de 72 DPI — el DPI se baja hasta ~1 para que la
+                    // dimensión mayor nunca supere ~2800 px (una página de 25.000 pt a
+                    // 72 DPI renderiza ~2,5 GB y provoca OOM).
+                    dpi = Math.Max(1, (int)Math.Floor(2800f / maxDim * 72f));
             }
         }
         return dpi;

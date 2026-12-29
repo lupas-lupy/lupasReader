@@ -79,6 +79,17 @@ public static class PluginDownloadService
         return url;
     }
 
+    /// <summary>
+    /// SEC-05: RequireHttps solo valida la URL inicial; el handler sigue redirecciones
+    /// 301/302 incluso de https:// a http://. Tras cada petición se verifica el URI
+    /// final (post-redirecciones) para evitar el downgrade a texto plano.
+    /// </summary>
+    private static void RequireHttpsAfterRedirects(HttpResponseMessage resp, string originalUrl)
+    {
+        Uri? finalUri = resp.RequestMessage?.RequestUri;
+        RequireHttps(finalUri?.AbsoluteUri ?? originalUrl);
+    }
+
     internal static void FlattenSingleNestedDictionaryFolder(string dest)
     {
         if (Directory.EnumerateFiles(dest, "*.ifo", SearchOption.TopDirectoryOnly).Any())
@@ -192,7 +203,10 @@ public static class PluginDownloadService
             case "eng-spa":
             case "spa-eng":
             {
-                string json = await http.GetStringAsync("https://freedict.org/freedict-database.json", ct).ConfigureAwait(false);
+                using var jsonResp = await http.GetAsync("https://freedict.org/freedict-database.json", ct).ConfigureAwait(false);
+                RequireHttpsAfterRedirects(jsonResp, "https://freedict.org/freedict-database.json"); // SEC-05
+                jsonResp.EnsureSuccessStatusCode();
+                string json = await jsonResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(json);
                 foreach (var entry in doc.RootElement.EnumerateArray())
                 {
@@ -221,13 +235,19 @@ public static class PluginDownloadService
             case "wikt-en":
             {
                 string lang = id == "wikt-es" ? "es" : "en";
-                string json = await http.GetStringAsync(
+                using var jsonResp = await http.GetAsync(
                     "https://api.github.com/repos/xxyzz/wiktionary_stardict/releases/latest", ct).ConfigureAwait(false);
+                RequireHttpsAfterRedirects(jsonResp, "https://api.github.com/repos/xxyzz/wiktionary_stardict/releases/latest"); // SEC-05
+                jsonResp.EnsureSuccessStatusCode();
+                string json = await jsonResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(json);
                 string? tag = doc.RootElement.TryGetProperty("tag_name", out var tProp) ? tProp.GetString() : null;
                 if (string.IsNullOrWhiteSpace(tag))
                     throw new InvalidOperationException("Could not resolve xxyzz/wiktionary_stardict release tag.");
-                return $"https://huggingface.co/buckets/xxyzz/wiktionary_stardict/resolve/{tag}/{lang}/{lang}-{lang}.tar.zst?download=true";
+                // SEC-05: el tag se interpola en la URL; validar segmento seguro y escapar.
+                if (!IsSafePathSegment(tag))
+                    throw new InvalidOperationException($"Tag de release no válido: {tag}");
+                return $"https://huggingface.co/buckets/xxyzz/wiktionary_stardict/resolve/{Uri.EscapeDataString(tag)}/{lang}/{lang}-{lang}.tar.zst?download=true";
             }
             default:
                 throw new ArgumentException($"Unknown dictionary id: {id}", nameof(id));
@@ -457,7 +477,7 @@ public static class PluginDownloadService
     }
 
     /// <summary>SEC-05: copia <c>src</c>→<c>dst</c> abortando si se supera <paramref name="maxBytes"/>.</summary>
-    internal static async Task CopyWithLimitAsync(Stream src, Stream dst, long maxBytes, string label, CancellationToken ct)
+    internal static async Task<long> CopyWithLimitAsync(Stream src, Stream dst, long maxBytes, string label, CancellationToken ct)
     {
         long total = 0;
         byte[] buffer = new byte[81920];
@@ -469,6 +489,7 @@ public static class PluginDownloadService
                 throw new InvalidDataException($"{label} supera el límite de {maxBytes} bytes.");
             await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
         }
+        return total;
     }
 
     private static async Task DownloadFileWithProgressAsync(
@@ -484,6 +505,7 @@ public static class PluginDownloadService
         try
         {
             using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            RequireHttpsAfterRedirects(resp, url); // SEC-05: evita downgrade HTTPS→HTTP en redirecciones.
             resp.EnsureSuccessStatusCode();
 
             long? totalBytes = resp.Content.Headers.ContentLength;
@@ -537,6 +559,7 @@ public static class PluginDownloadService
         try
         {
             using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            RequireHttpsAfterRedirects(resp, url); // SEC-05: evita downgrade HTTPS→HTTP en redirecciones.
             resp.EnsureSuccessStatusCode();
 
             long? totalBytes = resp.Content.Headers.ContentLength;
@@ -646,15 +669,10 @@ public static class PluginDownloadService
             return;
         }
 
-        if (OperatingSystem.IsWindows())
-        {
-            // La ruta tar.exe delega la escritura a un proceso externo; el tope por entrada
-            // no se aplica ahí (el archivo fuente ya está acotado por MaxDownloadBytes).
-            if (await TryExtractWithWindowsTarAsync(archivePath, destDir, ct).ConfigureAwait(false))
-                return;
-        }
-
-        await ExtractWithSharpCompressAsync(archivePath, destDir, ct, maxEntryBytes).ConfigureAwait(false);
+        // SEC-01: extracción gestionada con SharpCompress para tar/tar.gz/tar.bz2/tar.xz/tar.zst:
+        // las rutas se validan ANTES de escribir (sin TOCTOU), symlinks/hardlinks se rechazan,
+        // y se aplican límites por entrada y acumulado. Sin dependencia de tar.exe.
+        await ExtractTarManagedAsync(archivePath, destDir, ct, maxEntryBytes, MaxDownloadBytes).ConfigureAwait(false);
     }
 
     private static async Task ExtractZipSafelyAsync(string archivePath, string destDir, CancellationToken ct, long maxEntryBytes)
@@ -682,107 +700,45 @@ public static class PluginDownloadService
         }
     }
 
-    private static async Task<bool> TryExtractWithWindowsTarAsync(string archivePath, string destDir, CancellationToken ct)
+    /// <summary>
+    /// SEC-01: extracción TAR gestionada (tar, tar.gz, tar.bz2, tar.xz, tar.zst) con
+    /// SharpCompress en streaming. Sustituye a la delegación en tar.exe, que: (1) se
+    /// saltaba la validación de rutas si `tar -tf` fallaba; (2) materializaba
+    /// symlinks/hardlinks en disco y validaba DESPUÉS de extraer (TOCTOU); (3) no
+    /// aplicaba ningún límite de tamaño.
+    /// </summary>
+    private static async Task ExtractTarManagedAsync(string archivePath, string destDir, CancellationToken ct, long maxEntryBytes, long maxTotalBytes)
     {
         ct.ThrowIfCancellationRequested();
 
-        var listPsi = new ProcessStartInfo("tar.exe")
+        using var archive = ArchiveFactory.OpenArchive(archivePath);
+        long totalExtracted = 0;
+        foreach (var entry in archive.Entries)
         {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        listPsi.ArgumentList.Add("-tf");
-        listPsi.ArgumentList.Add(archivePath);
+            ct.ThrowIfCancellationRequested();
+            if (entry.IsDirectory) continue;
 
-        var (listExit, listStdOut, _) = await RunProcessAsync(listPsi, ct).ConfigureAwait(false);
-        if (listExit == 0)
-        {
-            using var reader = new StringReader(listStdOut);
-            string? line;
-            while ((line = reader.ReadLine()) is not null)
-            {
-                string trimmed = line.Trim();
-                if (trimmed.Length == 0) continue;
-                string normalized = trimmed.TrimEnd('/', '\\');
-                if (normalized.Length == 0 || normalized == ".") continue;
-                _ = ResolveSafeExtractPath(destDir, normalized);
-            }
-        }
+            // Symlinks y hardlinks se rechazan antes de escribir: nunca se materializan.
+            if (!string.IsNullOrEmpty(entry.LinkTarget))
+                throw new InvalidDataException($"Disallowed archive link entry: {entry.Key}");
 
-        var extractPsi = new ProcessStartInfo("tar.exe")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardError = true
-        };
-        extractPsi.ArgumentList.Add("-xf");
-        extractPsi.ArgumentList.Add(archivePath);
-        extractPsi.ArgumentList.Add("-C");
-        extractPsi.ArgumentList.Add(destDir);
+            if (entry.Size > maxEntryBytes)
+                throw new InvalidDataException($"La entrada {entry.Key} supera el límite por entrada de {maxEntryBytes} bytes.");
 
-        var (extractExit, _, _) = await RunProcessAsync(extractPsi, ct).ConfigureAwait(false);
-        if (extractExit != 0)
-            return false;
+            long remaining = maxTotalBytes - totalExtracted;
+            if (remaining <= 0)
+                throw new InvalidDataException($"La extracción supera el límite acumulado de {maxTotalBytes} bytes.");
 
-        ValidateNoEscapingReparsePoints(destDir);
-        return true;
-    }
+            // Validación de ruta ANTES de abrir el stream de salida (sin TOCTOU).
+            string targetPath = ResolveSafeExtractPath(destDir, entry.Key ?? "");
+            string? parentDir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(parentDir))
+                Directory.CreateDirectory(parentDir);
 
-    private static void ValidateNoEscapingReparsePoints(string destDir)
-    {
-        string destRoot = Path.GetFullPath(destDir);
-        string destRootWithSep = destRoot.EndsWith(Path.DirectorySeparatorChar)
-            ? destRoot
-            : destRoot + Path.DirectorySeparatorChar;
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-
-        var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
-        foreach (var path in Directory.EnumerateFileSystemEntries(destRoot, "*", opts))
-        {
-            FileAttributes attrs;
-            try
-            {
-                attrs = File.GetAttributes(path);
-            }
-            catch
-            {
-                continue;
-            }
-
-            if ((attrs & FileAttributes.ReparsePoint) == 0)
-                continue;
-
-            FileSystemInfo? info = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
-            string? linkTarget = info.LinkTarget;
-            bool unsafeLink = true;
-            if (!string.IsNullOrEmpty(linkTarget))
-            {
-                string baseDir = Path.GetDirectoryName(path) ?? destRoot;
-                string resolved = Path.IsPathRooted(linkTarget)
-                    ? Path.GetFullPath(linkTarget)
-                    : Path.GetFullPath(Path.Combine(baseDir, linkTarget));
-                unsafeLink = !resolved.StartsWith(destRootWithSep, comparison);
-            }
-
-            if (unsafeLink)
-            {
-                try
-                {
-                    if ((attrs & FileAttributes.Directory) != 0)
-                        Directory.Delete(path, recursive: false);
-                    else
-                        File.Delete(path);
-                }
-                catch
-                {
-                    // Best-effort removal of unsafe link before throwing.
-                }
-                throw new InvalidDataException($"Disallowed archive link escaping target directory: {path}");
-            }
+            await using var entryStream = entry.OpenEntryStream();
+            await using var outStream = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            long written = await CopyWithLimitAsync(entryStream, outStream, Math.Min(maxEntryBytes, remaining), $"La entrada {entry.Key}", ct).ConfigureAwait(false);
+            totalExtracted += written;
         }
     }
 

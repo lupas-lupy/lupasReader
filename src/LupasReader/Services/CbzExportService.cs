@@ -84,6 +84,7 @@ public sealed class CbzExportService
         int exportTotal = taskList.Count;
         int threads = Math.Clamp(options.Threads, 1, Math.Max(1, Environment.ProcessorCount));
         int completed = 0;
+        int written = 0; // SRC-06: páginas realmente escritas en el zip
         var zipLock = new SemaphoreSlim(1, 1);
         string tmpPath = options.OutputPath + $".tmp_{Guid.NewGuid():N}";
 
@@ -145,6 +146,7 @@ public sealed class CbzExportService
                         var entry = archive.CreateEntry(item.OutRelPath, CompressionLevel.NoCompression);
                         await using var es = entry.Open();
                         await es.WriteAsync(converted, token).ConfigureAwait(false);
+                        Interlocked.Increment(ref written); // SRC-06
                     }
                     finally
                     {
@@ -155,6 +157,11 @@ public sealed class CbzExportService
                     progress?.Report((done, exportTotal));
                 }).ConfigureAwait(false);
             }
+
+            // SRC-06: si todas las páginas fallaron, no sobrescribir un destino válido
+            // con un CBZ vacío (Epub/Pdf ya tienen su propia verificación de kids/pages).
+            if (Volatile.Read(ref written) == 0)
+                throw new InvalidOperationException("No se pudo escribir ninguna página válida en el CBZ.");
 
             File.Move(tmpPath, options.OutputPath, overwrite: true);
         }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -75,6 +76,10 @@ public sealed class PdfExportService
         var kids = new List<int>();
 
         string tmpPath = options.OutputPath + $".tmp_{Guid.NewGuid():N}";
+        // SRC-04: token enlazado — al fallar/cancelar se cancelan y DRENAJAN las tareas
+        // in-flight antes de relanzar, para que el llamador pueda hacer Dispose(source)
+        // en cuanto reciba la excepción (sin use-after-dispose ni UnobservedTaskException).
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         int completed = 0;
         var inFlight = new Queue<Task<(byte[] ImageBytes, string Filter, int Width, int Height)?>>(threads);
         int nextToStart = 0;
@@ -84,7 +89,7 @@ public sealed class PdfExportService
             int pageIdx = pageIndexes[slot];
             return Task.Run(async () =>
             {
-                byte[]? rawBytes = await source.GetPageBytesAsync(pageIdx, ct).ConfigureAwait(false);
+                byte[]? rawBytes = await source.GetPageBytesAsync(pageIdx, linkedCts.Token).ConfigureAwait(false);
                 // EXP-01: sin pre-validación redundante — ProcessForExport valida
                 // cabecera + límites SEC-02 y lanza en bytes no-imagen (catch → omite).
                 if (rawBytes is null || rawBytes.Length == 0)
@@ -113,7 +118,7 @@ public sealed class PdfExportService
                     _log?.Warn("PdfExport", $"Página #{pageIdx + 1} omitida al exportar PDF", ex);
                     return null;
                 }
-            }, ct);
+            }, linkedCts.Token);
         }
 
         try
@@ -129,7 +134,7 @@ public sealed class PdfExportService
 
                 for (int i = 0; i < total; i++)
                 {
-                    ct.ThrowIfCancellationRequested();
+                    linkedCts.Token.ThrowIfCancellationRequested();
                     var payload = await inFlight.Dequeue().ConfigureAwait(false);
 
                     if (nextToStart < total)
@@ -138,12 +143,19 @@ public sealed class PdfExportService
                     if (payload is not null)
                     {
                         int pageObj = 1 + i * 3;
+                        // SRC-08: PDF 1.4 limita las páginas a 14400 pt por lado. Las tiras
+                        // Webtoon (>14400 px) escalan la PÁGINA (MediaBox + matriz cm); el
+                        // XObject conserva sus dimensiones reales y el visor escala al dibujar.
+                        double maxDim = Math.Max(payload.Value.Width, payload.Value.Height);
+                        double scale = maxDim > 14400 ? 14400.0 / maxDim : 1.0;
+                        string pageW = (payload.Value.Width * scale).ToString("0.##", CultureInfo.InvariantCulture);
+                        string pageH = (payload.Value.Height * scale).ToString("0.##", CultureInfo.InvariantCulture);
                         WriteObject(fs, offsets, pageObj,
-                            $"<< /Type /Page /Parent {pagesObj} 0 R /MediaBox [0 0 {payload.Value.Width} {payload.Value.Height}] " +
+                            $"<< /Type /Page /Parent {pagesObj} 0 R /MediaBox [0 0 {pageW} {pageH}] " +
                             $"/Resources << /XObject << /Im0 {pageObj + 2} 0 R >> >> /Contents {pageObj + 1} 0 R >>");
 
                         byte[] content = Encoding.ASCII.GetBytes(
-                            $"q\n{payload.Value.Width} 0 0 {payload.Value.Height} 0 0 cm\n/Im0 Do\nQ\n");
+                            $"q\n{pageW} 0 0 {pageH} 0 0 cm\n/Im0 Do\nQ\n");
                         WriteStreamObject(fs, offsets, pageObj + 1, $"<< /Length {content.Length} >>", content);
 
                         WriteStreamObject(fs, offsets, pageObj + 2,
@@ -179,6 +191,15 @@ public sealed class PdfExportService
         }
         catch
         {
+            // SRC-04: cancelar y drenar las tareas in-flight (absorbiendo excepciones
+            // secundarias, incluida TaskCanceledException de las ya canceladas) para que
+            // el llamador pueda hacer Dispose(source) sin tareas huérfanas.
+            linkedCts.Cancel();
+            while (inFlight.Count > 0)
+            {
+                try { await inFlight.Dequeue().ConfigureAwait(false); } catch { }
+            }
+
             // Eliminar únicamente el archivo temporal; preservar cualquier destino previo.
             try
             {

@@ -72,6 +72,15 @@ public static class PlatformService
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr GlobalFree(IntPtr hMem);
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr ILCreateFromPathW(string pszPath);
+
+    [DllImport("shell32.dll")]
+    private static extern void ILFree(IntPtr pidl);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHOpenFolderAndSelectItems(IntPtr pidlFolder, uint cidl, IntPtr[]? apidl, uint dwFlags);
+
     public static void AllowPrimaryInstanceForeground()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -113,7 +122,11 @@ public static class PlatformService
             {
                 if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 {
-                    using var _ = Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"\"{filePath}\"", UseShellExecute = true });
+                    // SEC-03: ArgumentList evita la inyección de argumentos a explorer.exe;
+                    // GetFullPath normaliza el '\' final que rompía el entrecomillado manual.
+                    var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
+                    psi.ArgumentList.Add(Path.GetFullPath(filePath));
+                    using var _ = Process.Start(psi);
                 }
                 else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
                 {
@@ -132,12 +145,15 @@ public static class PlatformService
 
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
-                using var _ = Process.Start(new ProcessStartInfo
+                // SEC-03: API nativa del Shell (SHOpenFolderAndSelectItems) en vez de
+                // interpolar la ruta en Arguments; sin parseo de comandos ni inyección.
+                if (!TryOpenFolderAndSelectItemsWindows(filePath))
                 {
-                    FileName = "explorer.exe",
-                    Arguments = $"/select,\"{filePath}\"",
-                    UseShellExecute = true
-                });
+                    var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
+                    psi.ArgumentList.Add("/select,");
+                    psi.ArgumentList.Add(filePath);
+                    using var _ = Process.Start(psi);
+                }
             }
             else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
             {
@@ -160,6 +176,36 @@ public static class PlatformService
         catch
         {
             // Ignorar si no se puede abrir el explorador
+        }
+    }
+
+    /// <summary>
+    /// SEC-03: abre la carpeta padre y selecciona el archivo vía SHOpenFolderAndSelectItems.
+    /// Devuelve false si las PIDL no se pueden crear (llamante debe usar el fallback).
+    /// </summary>
+    private static bool TryOpenFolderAndSelectItemsWindows(string filePath)
+    {
+        string? dir = Path.GetDirectoryName(filePath);
+        if (string.IsNullOrEmpty(dir)) return false;
+
+        IntPtr folderPidl = ILCreateFromPathW(dir);
+        if (folderPidl == IntPtr.Zero) return false;
+
+        IntPtr filePidl = ILCreateFromPathW(filePath);
+        if (filePidl == IntPtr.Zero)
+        {
+            ILFree(folderPidl);
+            return false;
+        }
+
+        try
+        {
+            return SHOpenFolderAndSelectItems(folderPidl, 1, new[] { filePidl }, 0) == 0;
+        }
+        finally
+        {
+            ILFree(filePidl);
+            ILFree(folderPidl);
         }
     }
 
@@ -206,9 +252,16 @@ public static class PlatformService
 
         int w = bgra.Width;
         int h = bgra.Height;
-        int stride = w * 4;
-        int pixelBytes = stride * h;
+        // SEC-02: cálculo en long para evitar desbordamiento con imágenes ≥2 GB
+        // (BGRA32); un entero negativo hacía que GlobalAlloc reservara pocos bytes
+        // y Buffer.MemoryCopy corrompiera memoria nativa.
+        long strideL = (long)w * 4;
+        long pixelBytesL = strideL * h;
         const int headerSize = 40;
+        if (pixelBytesL <= 0 || (long)headerSize + pixelBytesL > int.MaxValue)
+            return false; // DIB de 32 bits demasiado grande
+        int stride = (int)strideL;
+        int pixelBytes = (int)pixelBytesL;
         nuint totalBytes = (nuint)(headerSize + pixelBytes);
 
         IntPtr hMem = GlobalAlloc(0x0002 /* GMEM_MOVEABLE */, totalBytes);

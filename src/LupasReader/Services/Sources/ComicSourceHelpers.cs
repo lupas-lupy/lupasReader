@@ -163,7 +163,11 @@ public static class ComicSourceHelpers
     /// </summary>
     public static byte[] ReadBounded(Stream src, int maxBytes)
     {
-        int initCap = src.CanSeek ? (int)Math.Min(src.Length, maxBytes) : 65536;
+        // SEC-07: usar los bytes RESTANTES (no src.Length, spoofeable) y preasignar
+        // de forma moderada; el techo real se aplica en el copy.
+        long remaining = src.CanSeek ? Math.Max(0, src.Length - src.Position) : 0;
+        int initCap = (int)Math.Clamp(remaining, 0, 4 * 1024 * 1024);
+        if (initCap == 0) initCap = 65536;
         using var ms = new MemoryStream(initCap);
         var buffer = new byte[81920];
         long total = 0;
@@ -180,7 +184,10 @@ public static class ComicSourceHelpers
 
     public static async Task<byte[]> ReadBoundedAsync(Stream src, int maxBytes, CancellationToken ct)
     {
-        int initCap = src.CanSeek ? (int)Math.Min(src.Length, maxBytes) : 65536;
+        // SEC-07: bytes restantes + preasignación moderada (ver ReadBounded).
+        long remaining = src.CanSeek ? Math.Max(0, src.Length - src.Position) : 0;
+        int initCap = (int)Math.Clamp(remaining, 0, 4 * 1024 * 1024);
+        if (initCap == 0) initCap = 65536;
         using var ms = new MemoryStream(initCap);
         var buffer = new byte[81920];
         long total = 0;

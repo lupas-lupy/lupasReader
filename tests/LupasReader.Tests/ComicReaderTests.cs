@@ -1166,6 +1166,32 @@ public sealed class ComicReaderTests : IDisposable
     }
 
     [Fact]
+    public async Task SingleInstanceService_ClientErrorsDoNotTriggerServerBackoff()
+    {
+        string pipeName = "LupasReader_Test_" + Guid.NewGuid().ToString("N");
+        var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var server = SingleInstanceService.CreateServerForTest(pipeName, readTimeoutMs: 200);
+        server.StartListening(msg => tcs.TrySetResult(msg), _ => { });
+
+        // SEC-04: 4 errores de cliente consecutivos (conexión silenciosa → read timeout).
+        // Sin el fix, cada uno incrementa consecutiveErrors y el servidor duerme
+        // backoff exponencial (250+500+1000+2000 = 3750 ms) con el pipe cerrado.
+        for (int i = 0; i < 4; i++)
+        {
+            using var silent = new NamedPipeClientStream(".", pipeName, PipeDirection.Out);
+            silent.Connect(2000);
+            await Task.Delay(300); // dejar que el servidor expire el read (200 ms)
+        }
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Assert.True(SingleInstanceService.SendMessage(pipeName, null, timeoutMs: 5000));
+        Assert.Null(await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(sw.ElapsedMilliseconds < 2500,
+            $"El servidor tardó {sw.ElapsedMilliseconds} ms en reaceptar conexiones (backoff indevido por errores de cliente).");
+    }
+
+    [Fact]
     public void SingleInstanceService_IsAcceptablePayloadPath_RequiresExistingComicOrDirectory()
     {
         string comic = Path.Combine(_tempDir, "libro.cbz");
