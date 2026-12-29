@@ -188,12 +188,26 @@ public static class PluginDownloadService
         if (sub is null)
             return;
 
-        MoveDirectoryContents(sub, dest);
-        try { Directory.Delete(sub, recursive: true); } catch { }
+        // SEC-09: mover primero a un directorio temporal único para evitar pérdida de datos
+        // si 'sub' contiene un subdirectorio con su mismo nombre (p. ej. dest/dict/dict/).
+        string tempSub = Path.Combine(dest, $".flatten_{Guid.NewGuid():N}");
+        Directory.Move(sub, tempSub);
+        try
+        {
+            MoveDirectoryContents(tempSub, dest);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempSub)) Directory.Delete(tempSub, recursive: true); } catch { }
+        }
     }
 
     private static void MoveDirectoryContents(string sourceDir, string targetDir)
     {
+        if (string.Equals(Path.GetFullPath(sourceDir), Path.GetFullPath(targetDir),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            return;
+
         Directory.CreateDirectory(targetDir);
 
         foreach (var file in Directory.EnumerateFiles(sourceDir))
@@ -259,19 +273,26 @@ public static class PluginDownloadService
                 : url.Contains(".tar.gz", StringComparison.OrdinalIgnoreCase) ? ".tar.gz"
                 : ".zip";
 
-            string arcPath = Path.Combine(dest, "dict_tmp" + ext);
+            string stageDir = Path.Combine(targetRoot, $".{id}.stage_{Guid.NewGuid():N}");
+            string arcPath = Path.Combine(stageDir, "dict_tmp" + ext);
             try
             {
+                Directory.CreateDirectory(stageDir);
                 await DownloadFileAsync(http, url, arcPath, ct).ConfigureAwait(false);
-                await ExtractArchiveAsync(arcPath, dest, ct).ConfigureAwait(false);
+                await ExtractArchiveAsync(arcPath, stageDir, ct).ConfigureAwait(false);
+                try { if (File.Exists(arcPath)) File.Delete(arcPath); } catch { }
+
+                // Flatten single nested folder if .ifo is one level down (preserving subfolders like res/)
+                FlattenSingleNestedDictionaryFolder(stageDir);
+
+                if (Directory.Exists(dest))
+                    Directory.Delete(dest, recursive: true);
+                Directory.Move(stageDir, dest);
             }
             finally
             {
-                try { if (File.Exists(arcPath)) File.Delete(arcPath); } catch { }
+                try { if (Directory.Exists(stageDir)) Directory.Delete(stageDir, recursive: true); } catch { }
             }
-
-            // Flatten single nested folder if .ifo is one level down (preserving subfolders like res/)
-            FlattenSingleNestedDictionaryFolder(dest);
 
             if (Directory.EnumerateFiles(dest, "*.ifo", SearchOption.AllDirectories).Any())
                 installed++;
@@ -363,15 +384,19 @@ public static class PluginDownloadService
         if (ensureEspeak && PiperVoiceDiscovery.FindEspeakDataDir() is null)
         {
             status?.Report("espeak-ng-data...");
-            string arcPath = Path.Combine(targetRoot, "espeak-ng-data.tar.bz2");
+            string stageDir = Path.Combine(targetRoot, $".espeak.stage_{Guid.NewGuid():N}");
+            string arcPath = Path.Combine(stageDir, "espeak-ng-data.tar.bz2");
             try
             {
+                Directory.CreateDirectory(stageDir);
                 await DownloadFileAsync(http, EspeakUrl, arcPath, ct, EspeakSha256).ConfigureAwait(false);
-                await ExtractArchiveAsync(arcPath, targetRoot, ct).ConfigureAwait(false);
+                await ExtractArchiveAsync(arcPath, stageDir, ct).ConfigureAwait(false);
+                try { if (File.Exists(arcPath)) File.Delete(arcPath); } catch { }
+                MoveDirectoryContents(stageDir, targetRoot);
             }
             finally
             {
-                try { if (File.Exists(arcPath)) File.Delete(arcPath); } catch { }
+                try { if (Directory.Exists(stageDir)) Directory.Delete(stageDir, recursive: true); } catch { }
             }
         }
 
@@ -426,8 +451,9 @@ public static class PluginDownloadService
         {
             ct.ThrowIfCancellationRequested();
             string voiceId = ids[i];
+            int index = i;
             var itemStatus = new Progress<string>(msg =>
-                status?.Report($"[{i + 1}/{ids.Count}] {msg}"));
+                status?.Report($"[{index + 1}/{ids.Count}] {msg}"));
             await DownloadPiperVoiceAsync(voiceId, targetRoot, ensureEspeak: i == 0, itemStatus, ct)
                 .ConfigureAwait(false);
             completed++;
@@ -739,6 +765,11 @@ public static class PluginDownloadService
             {
                 // Best-effort cleanup of cancelled/failed child process tree.
             }
+            // SEC-09: observar las tareas de stdout/stderr para evitar UnobservedTaskException.
+            try { await Task.WhenAll(stdOutTask, stdErrTask).WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false); }
+            catch { }
+            _ = stdOutTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            _ = stdErrTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
             throw;
         }
 
@@ -747,25 +778,31 @@ public static class PluginDownloadService
         return (proc.ExitCode, stdOut, stdErr);
     }
 
-    internal static async Task ExtractArchiveAsync(string archivePath, string destDir, CancellationToken ct, long maxEntryBytes = MaxExtractEntryBytes)
+    internal static async Task ExtractArchiveAsync(
+        string archivePath,
+        string destDir,
+        CancellationToken ct,
+        long maxEntryBytes = MaxExtractEntryBytes,
+        long maxTotalBytes = MaxDownloadBytes)
     {
         Directory.CreateDirectory(destDir);
 
         if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
-            await ExtractZipSafelyAsync(archivePath, destDir, ct, maxEntryBytes).ConfigureAwait(false);
+            await ExtractZipSafelyAsync(archivePath, destDir, ct, maxEntryBytes, maxTotalBytes).ConfigureAwait(false);
             return;
         }
 
         // SEC-01: extracción gestionada con SharpCompress para tar/tar.gz/tar.bz2/tar.xz/tar.zst:
         // las rutas se validan ANTES de escribir (sin TOCTOU), symlinks/hardlinks se rechazan,
         // y se aplican límites por entrada y acumulado. Sin dependencia de tar.exe.
-        await ExtractTarManagedAsync(archivePath, destDir, ct, maxEntryBytes, MaxDownloadBytes).ConfigureAwait(false);
+        await ExtractTarManagedAsync(archivePath, destDir, ct, maxEntryBytes, maxTotalBytes).ConfigureAwait(false);
     }
 
-    private static async Task ExtractZipSafelyAsync(string archivePath, string destDir, CancellationToken ct, long maxEntryBytes)
+    private static async Task ExtractZipSafelyAsync(string archivePath, string destDir, CancellationToken ct, long maxEntryBytes, long maxTotalBytes)
     {
         using var zip = ZipFile.OpenRead(archivePath);
+        long totalExtracted = 0;
         foreach (var entry in zip.Entries)
         {
             ct.ThrowIfCancellationRequested();
@@ -777,6 +814,10 @@ public static class PluginDownloadService
             if (((entry.ExternalAttributes >> 16) & unixSymlinkMask) == unixSymlinkType)
                 throw new InvalidDataException($"Disallowed archive symlink entry: {entry.FullName}");
 
+            long remaining = maxTotalBytes - totalExtracted;
+            if (remaining <= 0)
+                throw new InvalidDataException($"La extracción supera el límite acumulado de {maxTotalBytes} bytes.");
+
             string targetPath = ResolveSafeExtractPath(destDir, entry.FullName);
             string? parentDir = Path.GetDirectoryName(targetPath);
             if (!string.IsNullOrEmpty(parentDir))
@@ -784,7 +825,8 @@ public static class PluginDownloadService
 
             await using var entryStream = entry.Open();
             await using var outStream = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            await CopyWithLimitAsync(entryStream, outStream, maxEntryBytes, $"La entrada {entry.FullName}", ct).ConfigureAwait(false);
+            long written = await CopyWithLimitAsync(entryStream, outStream, Math.Min(maxEntryBytes, remaining), $"La entrada {entry.FullName}", ct).ConfigureAwait(false);
+            totalExtracted += written;
         }
     }
 

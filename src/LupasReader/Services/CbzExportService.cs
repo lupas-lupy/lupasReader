@@ -24,7 +24,31 @@ public sealed class CbzExportService
         var clean = new List<string>();
         foreach (var segment in normalized.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
-            string s = segment.Trim();
+            // SEC-11: eliminar caracteres de control, prefijos de unidad (C:),
+            // streams NTFS (:Zone.Identifier), inválidos de nombre y puntos finales.
+            var sb = new System.Text.StringBuilder(segment.Length);
+            foreach (char c in segment)
+            {
+                if (c >= 0x20 && c != 0x7F)
+                    sb.Append(c);
+            }
+            string s = sb.ToString().Trim();
+            if (s.Length == 2 && char.IsAsciiLetter(s[0]) && s[1] == ':')
+                continue;
+            if (s.Length > 2 && char.IsAsciiLetter(s[0]) && s[1] == ':')
+                s = s[2..];
+
+            int colonIdx = s.IndexOf(':');
+            if (colonIdx >= 0)
+                s = s[..colonIdx];
+
+            char[] chars = s.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+            {
+                if (chars[i] is '<' or '>' or ':' or '"' or '|' or '?' or '*')
+                    chars[i] = '_';
+            }
+            s = new string(chars).Trim().TrimEnd('.');
             if (s is "" or "." or "..")
                 continue;
             clean.Add(s);

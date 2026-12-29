@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace LupasReader.Services.Sources;
 
 /// <summary>
@@ -18,19 +20,19 @@ public sealed class NaturalSortComparer : IComparer<string>
 
         while (ix < lx && iy < ly)
         {
-            bool dx = char.IsDigit(x[ix]);
-            bool dy = char.IsDigit(y[iy]);
+            bool dx = CharUnicodeInfo.GetDecimalDigitValue(x[ix]) >= 0;
+            bool dy = CharUnicodeInfo.GetDecimalDigitValue(y[iy]) >= 0;
 
             if (dx && dy)
             {
                 // Saltar ceros iniciales pero recordar longitud para desempate
                 int sx = ix, sy = iy;
-                while (ix < lx && x[ix] == '0') ix++;
-                while (iy < ly && y[iy] == '0') iy++;
+                while (ix < lx && CharUnicodeInfo.GetDecimalDigitValue(x[ix]) == 0) ix++;
+                while (iy < ly && CharUnicodeInfo.GetDecimalDigitValue(y[iy]) == 0) iy++;
 
                 int nxStart = ix, nyStart = iy;
-                while (ix < lx && char.IsDigit(x[ix])) ix++;
-                while (iy < ly && char.IsDigit(y[iy])) iy++;
+                while (ix < lx && CharUnicodeInfo.GetDecimalDigitValue(x[ix]) >= 0) ix++;
+                while (iy < ly && CharUnicodeInfo.GetDecimalDigitValue(y[iy]) >= 0) iy++;
 
                 int nxLen = ix - nxStart;
                 int nyLen = iy - nyStart;
@@ -40,7 +42,8 @@ public sealed class NaturalSortComparer : IComparer<string>
 
                 for (int k = 0; k < nxLen; k++)
                 {
-                    int c = x[nxStart + k].CompareTo(y[nyStart + k]);
+                    int c = CharUnicodeInfo.GetDecimalDigitValue(x[nxStart + k])
+                        .CompareTo(CharUnicodeInfo.GetDecimalDigitValue(y[nyStart + k]));
                     if (c != 0) return c;
                 }
 

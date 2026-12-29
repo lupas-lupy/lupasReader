@@ -93,19 +93,50 @@ public sealed class ImageProcessingService
         return lut;
     }
 
+    private static SKBitmap CloneOrThrow(SKBitmap bmp)
+        => bmp.Copy() ?? throw new InvalidOperationException("No se pudo copiar la imagen.");
+
+    private static SKBitmap EnsureBgra8888(SKBitmap source, out SKBitmap? owned)
+    {
+        if (source.ColorType == SKColorType.Bgra8888)
+        {
+            owned = null;
+            return source;
+        }
+
+        owned = source.Copy(SKColorType.Bgra8888);
+        if (owned is not null)
+            return owned;
+
+        owned = new SKBitmap(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(owned);
+        canvas.Clear(SKColors.Transparent);
+        canvas.DrawBitmap(source, 0, 0);
+        return owned;
+    }
+
+    private static SKBitmap CompositeOnWhite(SKBitmap source)
+    {
+        var flattened = new SKBitmap(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        using var canvas = new SKCanvas(flattened);
+        canvas.Clear(SKColors.White);
+        canvas.DrawBitmap(source, 0, 0);
+        return flattened;
+    }
+
     public SKBitmap ApplyAutoCrop(SKBitmap source)
     {
-        using var srcConverted = source.ColorType == SKColorType.Bgra8888
-            ? null
-            : source.Copy(SKColorType.Bgra8888);
-        var src = srcConverted ?? source;
+        int sw = source.Width;
+        int sh = source.Height;
+        if (sw < 10 || sh < 10) return CloneOrThrow(source);
 
-        int sw = src.Width;
-        int sh = src.Height;
-        if (sw < 10 || sh < 10) return source.Copy();
+        var src = EnsureBgra8888(source, out var srcConverted);
+        using var _ = srcConverted;
 
         var pixels = src.GetPixelSpan();
         int stride = sw * 4;
+        if (pixels.Length < (long)sh * stride)
+            return CloneOrThrow(source);
 
         // Muestrear 3 esquinas (B, G, R)
         int iTL = 0;
@@ -153,7 +184,7 @@ public sealed class ImageProcessingService
         int cropW = right - left + 1;
         int cropH = bottom - top + 1;
         if (cropW < 10 || cropH < 10 || (cropW == sw && cropH == sh))
-            return source.Copy();
+            return CloneOrThrow(source);
 
         var cropped = new SKBitmap(cropW, cropH, src.ColorType, src.AlphaType);
         using var canvas = new SKCanvas(cropped);
@@ -185,6 +216,14 @@ public sealed class ImageProcessingService
             using var lbImg = SKImage.FromBitmap(letterboxed);
             using var lbData = lbImg?.Encode(SKEncodedImageFormat.Jpeg, quality);
             return lbData?.ToArray() ?? [];
+        }
+
+        if (scaled.AlphaType != SKAlphaType.Opaque)
+        {
+            using var flattened = CompositeOnWhite(scaled);
+            using var fImg = SKImage.FromBitmap(flattened);
+            using var fData = fImg?.Encode(SKEncodedImageFormat.Jpeg, quality);
+            return fData?.ToArray() ?? [];
         }
 
         using var img = SKImage.FromBitmap(scaled);
@@ -319,6 +358,17 @@ public sealed class ImageProcessingService
             "jpg" or "jpeg" => SKEncodedImageFormat.Jpeg,
             _ => SKEncodedImageFormat.Webp
         };
+
+        // SRC-11: componer sobre blanco antes de codificar a JPEG para no volver negra la transparencia.
+        if (outFormat == SKEncodedImageFormat.Jpeg && current.AlphaType != SKAlphaType.Opaque)
+        {
+            using var flattened = CompositeOnWhite(current);
+            using var fImage = SKImage.FromBitmap(flattened)
+                ?? throw new InvalidOperationException("No se pudo crear la imagen para codificar.");
+            using var fData = fImage.Encode(outFormat, quality)
+                ?? throw new InvalidOperationException("No se pudo codificar la imagen exportada.");
+            return fData.ToArray();
+        }
 
         using var image = SKImage.FromBitmap(current)
             ?? throw new InvalidOperationException("No se pudo crear la imagen para codificar.");
@@ -529,11 +579,14 @@ public sealed class ImageProcessingService
         return (origW, origH);
     }
 
-    private static SKBitmap ApplyConvolveSharp(SKBitmap src, int sharpLevel)
+    internal static SKBitmap ApplyConvolveSharp(SKBitmap source, int sharpLevel)
     {
-        int w = src.Width;
-        int h = src.Height;
-        if (w < 2 || h < 2) return src.Copy();
+        int w = source.Width;
+        int h = source.Height;
+        if (w < 2 || h < 2) return CloneOrThrow(source);
+
+        var src = EnsureBgra8888(source, out var srcConverted);
+        using var _ = srcConverted;
 
         float k = sharpLevel * 0.15f;
         float center = 1f + 4f * k;
@@ -542,7 +595,10 @@ public sealed class ImageProcessingService
         var srcPx = src.GetPixelSpan();
         var dstPx = dst.GetPixelSpan();
         int stride = w * 4;
+        if (srcPx.Length < (long)h * stride || dstPx.Length < (long)h * stride)
+            return CloneOrThrow(source);
 
+        bool isPremul = src.AlphaType == SKAlphaType.Premul;
         for (int y = 0; y < h; y++)
         {
             int yTop = Math.Max(0, y - 1) * stride;
@@ -561,13 +617,15 @@ public sealed class ImageProcessingService
                 int iL = yMid + xL;
                 int iR = yMid + xR;
 
+                byte alpha = srcPx[iC + 3];
+                int maxChannel = isPremul ? alpha : 255;
                 for (int ch = 0; ch < 3; ch++)
                 {
                     float val = srcPx[iC + ch] * center
                               - k * (srcPx[iT + ch] + srcPx[iB + ch] + srcPx[iL + ch] + srcPx[iR + ch]);
-                    dstPx[iC + ch] = (byte)Math.Clamp((int)Math.Round(val), 0, 255);
+                    dstPx[iC + ch] = (byte)Math.Clamp((int)Math.Round(val), 0, maxChannel);
                 }
-                dstPx[iC + 3] = srcPx[iC + 3];
+                dstPx[iC + 3] = alpha;
             }
         }
 

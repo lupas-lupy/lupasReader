@@ -18,12 +18,24 @@ public sealed class FolderComicSource : IComicSource
     public string? ComicInfoRelativePath => _comicInfoBytes is not null ? "ComicInfo.xml" : null;
     public byte[]? GetComicInfoXmlBytes() => _comicInfoBytes;
 
+    internal static string NormalizeFolderPath(string folderPath)
+    {
+        string full = Path.GetFullPath(folderPath);
+        string? root = Path.GetPathRoot(full);
+        return string.Equals(full, root, StringComparison.Ordinal)
+            ? full
+            : full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
     public FolderComicSource(string folderPath)
     {
-        FilePath = folderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        FilePath = NormalizeFolderPath(folderPath);
 
-        var comicInfoPath = Directory.EnumerateFiles(FilePath, "ComicInfo.xml", SearchOption.TopDirectoryOnly)
-            .FirstOrDefault();
+        var comicInfoPath = Directory.EnumerateFiles(
+                FilePath,
+                "*",
+                new EnumerationOptions { RecurseSubdirectories = false, IgnoreInaccessible = true })
+            .FirstOrDefault(f => string.Equals(Path.GetFileName(f), "ComicInfo.xml", StringComparison.OrdinalIgnoreCase));
         if (comicInfoPath is not null)
         {
             try

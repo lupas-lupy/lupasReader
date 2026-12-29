@@ -10,6 +10,8 @@ public sealed class SingleInstanceService : IDisposable
 
     // SEC-08: un cliente que conecta y no escribe no debe bloquear el loop indefinidamente.
     internal const int DefaultReadTimeoutMs = 10_000;
+    // SEC-10: tope de caracteres por línea IPC para evitar DoS por memoria.
+    internal const int MaxPayloadChars = 4096;
 
     // SEC-04: CurrentUserOnly acota el pipe al usuario actual (ACL del usuario en
     // Windows; UDS con permisos 0700 en Unix). El nombre del pipe es determinista
@@ -125,7 +127,7 @@ public sealed class SingleInstanceService : IDisposable
                 {
                     using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     readCts.CancelAfter(_readTimeoutMs);
-                    line = await reader.ReadLineAsync(readCts.Token).ConfigureAwait(false);
+                    line = await ReadBoundedLineAsync(reader, MaxPayloadChars, readCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
@@ -214,11 +216,37 @@ public sealed class SingleInstanceService : IDisposable
         return Convert.ToHexString(hash)[..12].ToLowerInvariant();
     }
 
+    internal static async Task<string?> ReadBoundedLineAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    {
+        var sb = new StringBuilder(Math.Min(maxChars, 256));
+        char[] buf = new char[1];
+        while (true)
+        {
+            int read = await reader.ReadAsync(buf.AsMemory(), ct).ConfigureAwait(false);
+            if (read == 0)
+                return sb.Length > 0 ? sb.ToString() : null;
+
+            char c = buf[0];
+            if (c == '\n')
+            {
+                if (sb.Length > 0 && sb[^1] == '\r')
+                    sb.Length--;
+                return sb.ToString();
+            }
+
+            if (sb.Length >= maxChars)
+                throw new InvalidDataException($"El mensaje IPC supera el límite de {maxChars} caracteres.");
+
+            sb.Append(c);
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         _cts.Cancel();
+        try { _listenTask?.Wait(TimeSpan.FromSeconds(2)); } catch { }
         try
         {
             if (IsPrimaryInstance)

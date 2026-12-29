@@ -219,8 +219,11 @@ public static class PlatformService
                 using var data = img?.Encode(SKEncodedImageFormat.Png, 100);
                 if (data is not null)
                 {
+                    byte[] pngBytes = data.ToArray();
                     var dataObj = new DataObject();
-                    dataObj.Set("PNG", data.ToArray());
+                    dataObj.Set("PNG", pngBytes);
+                    dataObj.Set("image/png", pngBytes);
+                    dataObj.Set("public.png", pngBytes);
                     await clipboard.SetDataObjectAsync(dataObj);
                     return true;
                 }
@@ -421,24 +424,48 @@ public static class PlatformService
     /// Interpreta los bytes del formato "FileNames" del portapapeles como una
     /// lista de rutas separadas por nulos (UTF-16 o UTF-8).
     /// </summary>
-    private static List<string>? ParseFileNames(byte[]? raw)
+    internal static List<string>? ParseFileNames(byte[]? raw)
     {
         if (raw is not { Length: > 1 }) return null;
         try
         {
-            // UTF-16LE: dos nulos consecutivos delimitan el final de cada cadena.
-            if (raw.Length >= 2 && raw[1] == 0)
+            string text;
+            if (raw.Length >= 2 && raw[0] == 0xFF && raw[1] == 0xFE)
             {
-                var text = System.Text.Encoding.Unicode.GetString(raw);
-                return text.Split('\0', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+                text = System.Text.Encoding.Unicode.GetString(raw, 2, raw.Length - 2);
+            }
+            else if (raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF)
+            {
+                text = System.Text.Encoding.UTF8.GetString(raw, 3, raw.Length - 3);
+            }
+            else if (raw.Length % 2 == 0 &&
+                     (raw[1] == 0 || (raw[^1] == 0 && raw[^2] == 0) || !IsValidStrictUtf8(raw)))
+            {
+                text = System.Text.Encoding.Unicode.GetString(raw);
+            }
+            else
+            {
+                text = System.Text.Encoding.UTF8.GetString(raw);
             }
 
-            var text8 = System.Text.Encoding.UTF8.GetString(raw);
-            return text8.Split('\0', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+            return text.Split('\0', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
         }
         catch
         {
             return null;
+        }
+    }
+
+    private static bool IsValidStrictUtf8(byte[] raw)
+    {
+        try
+        {
+            _ = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(raw);
+            return true;
+        }
+        catch (System.Text.DecoderFallbackException)
+        {
+            return false;
         }
     }
 
@@ -643,18 +670,15 @@ public static class PlatformService
             if (compression != 0 /* BI_RGB */ && compression != 3 /* BI_BITFIELDS */)
                 return null;
 
-            int paletteEntries = bitCount <= 8
-                ? (compression == 0
-                    ? BitConverter.ToInt32(dib, 32) is int clrUsed && clrUsed > 0 ? clrUsed : 1 << bitCount
-                    : 0)
-                : 0;
+            int clrUsed = BitConverter.ToInt32(dib, 32);
+            if (clrUsed < 0 || clrUsed > 65536) return null;
+            int paletteEntries = clrUsed > 0
+                ? clrUsed
+                : (bitCount <= 8 ? 1 << bitCount : 0);
 
-            int pixelOffset = headerSize + paletteEntries * 4;
-            // Con BITFIELDS y cabecera de 40 bytes, las máscaras van justo después.
-            if (compression == 3 && headerSize == 40)
-                pixelOffset += 12;
-
-            if (dib.Length < pixelOffset) return null;
+            long pixelOffsetL = (long)headerSize + (compression == 3 && headerSize == 40 ? 12L : 0L) + (long)paletteEntries * 4L;
+            if (pixelOffsetL < 0 || pixelOffsetL > dib.Length) return null;
+            int pixelOffset = (int)pixelOffsetL;
 
             int bytesPerPixel = bitCount / 8;
             int stride = (width * bytesPerPixel + 3) & ~3;

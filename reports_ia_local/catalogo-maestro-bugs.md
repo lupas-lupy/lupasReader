@@ -18,10 +18,10 @@
 - [x] **SEC-06** 🔴 · `PdfComicSource.ComputeRenderDpi`: piso 72 DPI anula techo 2800 px → OOM — `PdfComicSource.cs:85-128`
 - [x] **SEC-07** 🔴 · `MemoryStream` preasignado con `Entry.Size` spoofeable (RAR/7z/TAR → ~5 GB LOH) — `SharpCompressComicSource.cs:166-172`
 - [x] **SEC-08** 🔴 · `FolderComicSource` lee páginas y `ComicInfo.xml` sin límite → OOM — `FolderComicSource.cs:31,73`
-- [ ] **SEC-09** 🟠 · 5 defectos `PluginDownloadService`: closure de bucle en progreso, extracción parcial permanente, bomba multi-entrada, pérdida en aplanado, stdout/stderr no observados — `PluginDownloadService.cs:82-811`
-- [ ] **SEC-10** 🟠 · `SingleInstanceService.Dispose` libera `_cts` sin esperar listener; `ReadLineAsync` sin límite — `SingleInstanceService.cs:126-207`
-- [ ] **SEC-11** 🟠 · `SanitizeZipEntryPath` no sanea unidades (`C:`), colons, streams NTFS, controles — `CbzExportService.cs:17-33`
-- [ ] **SEC-12** 🟠 · Portapapeles: solo publica "PNG" (roto Linux/macOS); detección UTF-16 falla con CJK; DIB `biClrUsed` ignorado — `PlatformService.cs:185,377-396,525-606`
+- [x] **SEC-09** 🟠 · 5 defectos `PluginDownloadService`: closure de bucle en progreso, extracción parcial permanente, bomba multi-entrada, pérdida en aplanado, stdout/stderr no observados — `PluginDownloadService.cs:82-811`
+- [x] **SEC-10** 🟠 · `SingleInstanceService.Dispose` libera `_cts` sin esperar listener; `ReadLineAsync` sin límite — `SingleInstanceService.cs:126-207`
+- [x] **SEC-11** 🟠 · `SanitizeZipEntryPath` no sanea unidades (`C:`), colons, streams NTFS, controles — `CbzExportService.cs:17-33`
+- [x] **SEC-12** 🟠 · Portapapeles: solo publica "PNG" (roto Linux/macOS); detección UTF-16 falla con CJK; DIB `biClrUsed` ignorado — `PlatformService.cs:185,377-396,525-606`
 - [ ] **SRC-18** 🟡 · Detección TAR solo por magia `ustar` (GNU/v7 no); FileStream sin `FileShare.Delete` bloquea el borrado — `ComicSourceFactory.cs:47-94` *(LOC COM-10)*
 - [ ] **SRC-19** 🟡 · `samePath` con `OrdinalIgnoreCase` en todos los SO → overwrite erróneo en Linux/macOS — `BatchExportViewModel.cs:574-577` *(LOC IA-12)*
 - [ ] **SRC-20** 🟡 · `BatchExportViewModel.Dispose` cancela `_cts` pero no lo disposea — `BatchExportViewModel.cs:456-461` *(LOC IA-13)*
@@ -57,11 +57,11 @@
 - [x] **SRC-06** 🟠 · CBZ con 0 páginas sobrescribe el destino válido preexistente (verificado) — `CbzExportService.cs:111-162`
 - [x] **SRC-07** 🟠 · EPUB export: `height:100%` roto por div; caracteres de control XML sin filtrar — `EpubExportService.cs:222-335`
 - [x] **SRC-08** 🟠 · PDF export supera 14400 pt en webtons largos (fuera de estándar PDF 1.4) — `PdfExportService.cs:121-145`
-- [ ] **SRC-09** 🟠 · `NaturalSortComparer` ordena mal dígitos Unicode de ancho completo (verificado) — `NaturalSortComparer.cs:20-51`
-- [ ] **SRC-10** 🟠 · `ApplyAutoCrop`: IndexOutOfRange si `Copy(Bgra8888)` falla; retornos null — `ImageProcessingService.cs:96-149,536`
-- [ ] **SRC-11** 🟠 · Convolución viola premultiplicación; JPEG sin componer sobre blanco — `ImageProcessingService.cs:186-575`
-- [ ] **SRC-12** 🟠 · `FolderComicSource` falla en raíces (`C:\`, `/`); ComicInfo case-sensitive en Linux — `FolderComicSource.cs:23-25`
-- [ ] **SRC-13** 🟠 · `ComicInfo.xml` con separador `\` no se detecta en Linux/macOS — `SharpCompressComicSource.cs:54-57`
+- [x] **SRC-09** 🟠 · `NaturalSortComparer` ordena mal dígitos Unicode de ancho completo (verificado) — `NaturalSortComparer.cs:20-51`
+- [x] **SRC-10** 🟠 · `ApplyAutoCrop`: IndexOutOfRange si `Copy(Bgra8888)` falla; retornos null — `ImageProcessingService.cs:96-149,536`
+- [x] **SRC-11** 🟠 · Convolución viola premultiplicación; JPEG sin componer sobre blanco — `ImageProcessingService.cs:186-575`
+- [x] **SRC-12** 🟠 · `FolderComicSource` falla en raíces (`C:\`, `/`); ComicInfo case-sensitive en Linux — `FolderComicSource.cs:23-25`
+- [x] **SRC-13** 🟠 · `ComicInfo.xml` con separador `\` no se detecta en Linux/macOS — `SharpCompressComicSource.cs:54-57`
 - [ ] **SRC-14** 🟡 · `ComicInfoParser` acepta años centinela (`-1`, `0`) → OPF con `<dc:date>-1` — `ComicInfoParser.cs:108`
 - [ ] **SRC-15** 🟡 · `RenderGrayscale` no limpia a blanco → paneles oscuros con márgenes transparentes — `ComicPanelDetectorService.cs:222-240`
 - [ ] **SRC-16** 🟡 · `WaitForMetadataAsync` traga la cancelación del llamador — `SharpCompressComicSource.cs:407-420`

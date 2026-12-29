@@ -62,7 +62,7 @@ public abstract class SharpCompressComicSource : IComicSource
                 var xmlEntry = archive.Entries.FirstOrDefault(e =>
                     !e.IsDirectory &&
                     !string.IsNullOrEmpty(e.Key) &&
-                    string.Equals(Path.GetFileName(e.Key), "ComicInfo.xml", StringComparison.OrdinalIgnoreCase));
+                    string.Equals(ComicSourceHelpers.GetFileName(ComicSourceHelpers.NormalizeRelativePath(e.Key)), "ComicInfo.xml", StringComparison.OrdinalIgnoreCase));
                 if (xmlEntry is not null)
                 {
                     try
@@ -219,7 +219,7 @@ public abstract class SharpCompressComicSource : IComicSource
 
                 var rel = ComicSourceHelpers.NormalizeRelativePath(reader.Entry.Key);
                 if (_comicInfoBytes is null &&
-                    string.Equals(Path.GetFileName(rel), "ComicInfo.xml", StringComparison.OrdinalIgnoreCase))
+                    string.Equals(ComicSourceHelpers.GetFileName(rel), "ComicInfo.xml", StringComparison.OrdinalIgnoreCase))
                 {
                     try
                     {
