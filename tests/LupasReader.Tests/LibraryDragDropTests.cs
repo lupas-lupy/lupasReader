@@ -85,6 +85,56 @@ public sealed class LibraryDragDropTests : IDisposable
     }
 
     [Fact]
+    public void BeginDragValidation_PrecomputedValidator_MatchesCanDropSemantics()
+    {
+        // UI-04: el validador precomputado (ruta que usa el drag en cada move)
+        // debe dar exactamente los mismos resultados que CanDropSelectionOnCollection.
+        var (vm, repo, _) = CreateHarness("validator.db");
+        var parent = repo.CreateCollection("Parent");
+        var child = repo.CreateCollection("Child", parent.Id);
+        var other = repo.CreateCollection("Other");
+
+        var rootFile = AddItem(repo, "root.cbz", null);
+        var childFile = AddItem(repo, "child.cbz", child.Id);
+        vm.Refresh();
+
+        // El target desconocido lo rechaza el wrapper (CanDrop); el validador
+        // precomputado asume target conocido (lo documenta).
+        Assert.False(vm.CanDropSelectionOnCollection([rootFile], [], 9999));
+
+        long?[] targets = [null, parent.Id, child.Id, other.Id];
+
+        foreach (var (files, cols) in new (string[] Files, long[] Cols)[]
+        {
+            ([rootFile, childFile], []),
+            ([childFile], []),
+            ([], [parent.Id]),
+            ([rootFile], [child.Id]),
+        })
+        {
+            var validator = vm.BeginDragValidation(files, cols);
+            foreach (var t in targets)
+            {
+                Assert.Equal(
+                    vm.CanDropSelectionOnCollection(files, cols, t),
+                    validator.IsValidTarget(t));
+            }
+        }
+
+        // Casos fijos adicionales (documentan la semántica del validador).
+        var fileValidator = vm.BeginDragValidation([childFile], []);
+        Assert.False(fileValidator.IsValidTarget(child.Id));  // no-op
+        Assert.True(fileValidator.IsValidTarget(other.Id));   // cambio de colección
+        Assert.True(fileValidator.IsValidTarget(null));       // a raíz
+
+        var colValidator = vm.BeginDragValidation([], [parent.Id]);
+        Assert.False(colValidator.IsValidTarget(parent.Id));  // sobre sí misma
+        Assert.False(colValidator.IsValidTarget(child.Id));   // sobre descendiente
+        Assert.False(colValidator.IsValidTarget(null));       // ya está en raíz
+        Assert.True(colValidator.IsValidTarget(other.Id));    // cambia de padre
+    }
+
+    [Fact]
     public void MoveSelectionToCollection_MovesMultipleFilesIntoCollectionAndRootWithToast()
     {
         var (vm, repo, loc) = CreateHarness("move_files.db");

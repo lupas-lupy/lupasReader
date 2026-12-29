@@ -235,14 +235,16 @@
         </Border>
 
         <!-- TIRADOR TOC -->
-        <Border Grid.Column="1"
+        <Border x:Name="TocSplitter"
+                Grid.Column="1"
                 IsVisible="{Binding IsTocVisible}"
                 Width="5"
                 Background="{DynamicResource BorderSubtleBrush}"
                 Cursor="SizeWestEast"
                 PointerPressed="TocSplitter_PointerPressed"
                 PointerMoved="TocSplitter_PointerMoved"
-                PointerReleased="TocSplitter_PointerReleased" />
+                PointerReleased="TocSplitter_PointerReleased"
+                PointerCaptureLost="TocSplitter_PointerCaptureLost" />
 
         <!-- ÁREA DE LECTURA -->
         <Grid x:Name="ReadingHost" Grid.Column="2" Focusable="True" Background="{Binding PageBgBrush}">

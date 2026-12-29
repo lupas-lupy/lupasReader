@@ -1822,6 +1822,14 @@ public partial class EpubReaderView : UserControl
         _vm.SetTocWidth(_resizeStartWidth + delta, persist: true);
     }
 
+    // UI-03: si se pierde la captura (Alt+Tab, diálogo del sistema, cancelación),
+    // PointerReleased puede no llegar; sin este handler el tirador queda en modo
+    // "redimensionando" y responde al hover.
+    private void TocSplitter_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _isResizingToc = false;
+    }
+
     private void ReadingArea_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (_vm is null) return;

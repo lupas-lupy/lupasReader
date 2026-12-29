@@ -40,6 +40,7 @@ public partial class LibraryView : UserControl
     private bool _hasValidDropTarget;
     private DispatcherTimer? _autoScrollTimer;
     private double _autoScrollDeltaY;
+    private LibraryViewModel.LibraryDropValidator? _dropValidator; // UI-04
 
     public LibraryView()
     {
@@ -465,6 +466,7 @@ public partial class LibraryView : UserControl
         _draggedCollections = selectedCols;
         _dragFilePaths = selectedFiles.Select(c => c.FilePath).ToList();
         _dragCollectionIds = selectedCols.Select(c => c.Id).ToList();
+        _dropValidator = vm.Library.BeginDragValidation(_dragFilePaths, _dragCollectionIds); // UI-04
 
         foreach (var c in _draggedCards) c.IsDragging = true;
         foreach (var col in _draggedCollections) col.IsDragging = true;
@@ -539,7 +541,11 @@ public partial class LibraryView : UserControl
             return;
         }
 
-        bool valid = vm.Library.CanDropSelectionOnCollection(_dragFilePaths, _dragCollectionIds, candidateId);
+        // UI-04: validación precomputada por drag (O(1) por move); el fallback
+        // conserva la ruta completa si el validador no existe.
+        bool valid = _dropValidator is not null
+            ? _dropValidator.IsValidTarget(candidateId)
+            : vm.Library.CanDropSelectionOnCollection(_dragFilePaths, _dragCollectionIds, candidateId);
         _hasValidDropTarget = valid;
         _currentDropTargetId = valid ? candidateId : null;
 
@@ -653,6 +659,7 @@ public partial class LibraryView : UserControl
         _draggedCollections.Clear();
         _dragFilePaths.Clear();
         _dragCollectionIds.Clear();
+        _dropValidator = null; // UI-04
 
         _isDragging = false;
         _isPointerTracking = false;

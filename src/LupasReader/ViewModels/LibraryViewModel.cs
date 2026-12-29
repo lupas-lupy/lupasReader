@@ -1693,6 +1693,70 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         await RefreshAsync();
     }
 
+    /// <summary>
+    /// UI-04: validador de drop precomputado por drag. Se construye una vez al
+    /// iniciar el drag para que cada mouse-move y tick de autoscrol no escaneen
+    /// la biblioteca completa. La semántica es idéntica a
+    /// <see cref="CanDropSelectionOnCollection"/> (que delega en él).
+    /// </summary>
+    public sealed class LibraryDropValidator
+    {
+        private readonly HashSet<long> _forbiddenTargets;      // IDs arrastrados + sus descendientes
+        private readonly List<(long Id, long? Parent)> _draggedCols;
+        private readonly HashSet<long?> _fileCollIds;          // CollectionIds distintos de los archivos arrastrados
+
+        internal LibraryDropValidator(
+            HashSet<long> forbiddenTargets,
+            List<(long Id, long? Parent)> draggedCols,
+            HashSet<long?> fileCollIds)
+        {
+            _forbiddenTargets = forbiddenTargets;
+            _draggedCols = draggedCols;
+            _fileCollIds = fileCollIds;
+        }
+
+        /// <summary>Supone un target conocido (el wrapper valida existencia antes).</summary>
+        public bool IsValidTarget(long? targetCollectionId)
+        {
+            if (targetCollectionId.HasValue && _forbiddenTargets.Contains(targetCollectionId.Value))
+                return false; // sobre sí misma o sobre un descendiente (ciclo)
+
+            foreach (var (_, parent) in _draggedCols)
+                if (parent != targetCollectionId)
+                    return true; // alguna colección cambia de padre
+
+            return _fileCollIds.Any(id => id != targetCollectionId);
+        }
+    }
+
+    /// <summary>UI-04: construye el validador precomputado (una pasada O(E) al crearlo).</summary>
+    public LibraryDropValidator BeginDragValidation(
+        IReadOnlyList<string> filePaths,
+        IReadOnlyList<long> collectionIds)
+    {
+        var forbidden = new HashSet<long>();
+        var draggedCols = new List<(long, long?)>();
+        foreach (var colId in collectionIds.Distinct())
+        {
+            forbidden.Add(colId);
+            foreach (var d in GetDescendantCollectionIds(colId))
+                forbidden.Add(d);
+            if (_collectionsById.TryGetValue(colId, out var col))
+                draggedCols.Add((colId, col.ParentCollectionId));
+        }
+
+        var fileCollIds = new HashSet<long?>();
+        if (filePaths.Count > 0)
+        {
+            var fileSet = new HashSet<string>(filePaths, _coveredPaths.Comparer);
+            foreach (var e in _allEntries)
+                if (fileSet.Contains(e.FilePath))
+                    fileCollIds.Add(e.CollectionId);
+        }
+
+        return new LibraryDropValidator(forbidden, draggedCols, fileCollIds);
+    }
+
     public bool CanDropSelectionOnCollection(
         IReadOnlyList<string> filePaths,
         IReadOnlyList<long> collectionIds,
@@ -1702,26 +1766,8 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         if (targetCollectionId.HasValue && !_collectionsById.ContainsKey(targetCollectionId.Value))
             return false;
 
-        foreach (var colId in collectionIds)
-        {
-            if (targetCollectionId.HasValue &&
-                (colId == targetCollectionId.Value || GetDescendantCollectionIds(colId).Contains(targetCollectionId.Value)))
-            {
-                return false;
-            }
-        }
-
-        bool anyCollectionChanges = collectionIds.Any(id =>
-            _collectionsById.TryGetValue(id, out var col) && col.ParentCollectionId != targetCollectionId);
-        if (anyCollectionChanges) return true;
-
-        if (filePaths.Count > 0)
-        {
-            var fileSet = new HashSet<string>(filePaths, _coveredPaths.Comparer);
-            return _allEntries.Any(e => fileSet.Contains(e.FilePath) && e.CollectionId != targetCollectionId);
-        }
-
-        return false;
+        // UI-04: la lógica vive en el validador precomputado (equivalencia exacta).
+        return BeginDragValidation(filePaths, collectionIds).IsValidTarget(targetCollectionId);
     }
 
     public LibraryDropMoveResult MoveSelectionToCollection(

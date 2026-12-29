@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
@@ -42,11 +43,8 @@ public partial class App : Application
         ApplyTheme(settings.Theme);
 
         var thumbCacheRepo = Services.GetRequiredService<ThumbnailCacheRepository>();
-        _ = Task.Run(() =>
-        {
-            try { thumbCacheRepo.PurgeOrphansNotInLibrary(); }
-            catch { }
-        });
+        // HIG-01: la purga de huérfanos ya no traga el error en un catch {}.
+        _ = Task.Run(() => PurgeThumbnailCache(thumbCacheRepo, logService));
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
@@ -61,7 +59,7 @@ public partial class App : Application
                 vm.ThemeApplyRequested -= ApplyTheme;
                 var sp = Services;
                 Services = null;
-                DisposeShutdownResources(sp, vm, Program.SingleInstance);
+                DisposeShutdownResources(sp, vm, Program.SingleInstance, logService);
             };
 
             Program.SingleInstance?.StartListening(
@@ -109,15 +107,40 @@ public partial class App : Application
         }
     }
 
+    /// <summary>
+    /// HIG-02: ejecuta un paso de shutdown (o de limpieza) sin propagar
+    /// excepciones; cada fallo queda registrado en el log. Si no hay
+    /// LogService, el rastro va a Trace (best-effort en shutdown).
+    /// </summary>
+    internal static void RunGuarded(string what, Action step, LogService? log, string source = "Shutdown")
+    {
+        try { step(); }
+        catch (Exception ex)
+        {
+            if (log is not null)
+                log.Error(source, $"Fallo en {what}", ex);
+            else
+                Trace.WriteLine($"[{source}] Fallo en {what}: {ex}");
+        }
+    }
+
+    /// <summary>HIG-01: purga de thumbnails huérfanos en background; el fallo
+    /// se registra en vez de tragarse en un catch {}.</summary>
+    internal static void PurgeThumbnailCache(ThumbnailCacheRepository repo, LogService? log)
+        => RunGuarded("PurgeOrphansNotInLibrary", () => repo.PurgeOrphansNotInLibrary(), log, source: "Startup");
+
     internal static void DisposeShutdownResources(
         IServiceProvider? services,
         MainWindowViewModel? vm,
-        SingleInstanceService? singleInstance = null)
+        SingleInstanceService? singleInstance = null,
+        LogService? log = null)
     {
-        try { vm?.SaveAllOnShutdown(); } catch { }
-        try { vm?.Dispose(); } catch { }
-        try { singleInstance?.Dispose(); } catch { }
-        try { (services as IDisposable)?.Dispose(); } catch { }
+        // HIG-02: cada paso queda registrado si falla (antes: catch {} × 4,
+        // pérdida silenciosa de posición/orden si SaveAllOnShutdown fallaba).
+        RunGuarded("SaveAllOnShutdown", () => vm?.SaveAllOnShutdown(), log);
+        RunGuarded("Dispose MainWindowViewModel", () => vm?.Dispose(), log);
+        RunGuarded("Dispose SingleInstanceService", () => singleInstance?.Dispose(), log);
+        RunGuarded("Dispose ServiceProvider", () => (services as IDisposable)?.Dispose(), log);
     }
 
     public void ApplyTheme(string theme)
