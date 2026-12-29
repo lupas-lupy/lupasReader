@@ -351,4 +351,152 @@ public sealed class CrossBlockSelectionTests : IDisposable
 
         win.Close();
     }
+
+    [AvaloniaTheory]
+    [InlineData(0)] // Scroll mode
+    [InlineData(1)] // Paginated mode
+    public void MarkdownTable_SelectionProgressesCellByCell_NotMirroredAcrossAllCells(int readingModeIndex)
+    {
+        string docPath = Path.Combine(_tempDir, $"table_sel_{readingModeIndex}.md");
+        File.WriteAllText(docPath, """
+            Párrafo inicial antes de la tabla.
+
+            | Columna Uno | Columna Dos | Columna Tres |
+            | --- | --- | --- |
+            | Alfa primero | Beta segundo | Gamma tercero |
+            | Delta cuarto | Épsilon quinto | Zeta sexto |
+
+            Párrafo final después de la tabla.
+            """, new UTF8Encoding(false));
+
+        var db = new AppDatabase(Path.Combine(_tempDir, $"table_sel_{readingModeIndex}.db"));
+        var libRepo = new LibraryRepository(db);
+        var settingsRepo = new SettingsRepository(db);
+        var annRepo = new EbookAnnotationRepository(db);
+        var settings = settingsRepo.Load();
+        var loc = new LocalizationService();
+        loc.SetLanguage("es");
+
+        using var book = EpubBook.OpenDocument(docPath);
+        using var vm = new EpubReaderViewModel(
+            book, libRepo, settingsRepo, settings, loc,
+            initialChapterIndex: 0, onSessionChanged: () => { },
+            annotationRepo: annRepo,
+            ttsService: new NullTtsService());
+
+        PumpUntilLoaded(vm);
+        vm.JustifyText = false;
+        vm.ReadingModeIndex = readingModeIndex;
+        vm.ParagraphSpacing = 12;
+
+        var view = new EpubReaderView { DataContext = vm };
+        var win = new Window { Width = 1000, Height = 800, Content = view };
+        win.Show();
+        PumpLayout(win);
+        var resizeTimerField = typeof(EpubReaderView).GetField("_resizeDebounceTimer", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        ((DispatcherTimer)resizeTimerField.GetValue(view)!).Stop();
+        typeof(EpubReaderView).GetMethod("ApplyPendingViewportResize", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(view, null);
+        PumpLayout(win);
+
+        var targetPanel = view.FindControl<StackPanel>(readingModeIndex == 1 ? "PaginatedBlocksPanel" : "ScrollBlocksPanel")!;
+        var allStbs = targetPanel.GetVisualDescendants().OfType<SelectableTextBlock>().ToList();
+        // 1 initial paragraph + 9 table cells (3x3) + 1 trailing paragraph = 11
+        Assert.Equal(11, allStbs.Count);
+
+        var firstPara = allStbs[0];
+        var cells = allStbs.Skip(1).Take(9).ToList();
+        var lastPara = allStbs[10];
+
+        // 1. All table cells must be externally managed (not independently focusable).
+        Assert.All(cells, c => Assert.False(c.Focusable));
+        Assert.All(cells, c => Assert.Null(c.ContextFlyout));
+
+        int tableBlockIndex = (int)cells[0].Tag!;
+        Assert.All(cells, c => Assert.Equal(tableBlockIndex, (int)c.Tag!));
+
+        // 2. Selecting inside a single cell (row 1, col 1 -> subIndex 4) selects ONLY that cell.
+        view.ApplyCrossBlockSelectionRange(
+            targetPanel,
+            startBlock: tableBlockIndex,
+            startChar: 0,
+            endBlock: tableBlockIndex,
+            endChar: 4,
+            out var singleCtrl,
+            out string singleText,
+            startSub: 4,
+            endSub: 4);
+        Assert.Same(cells[4], singleCtrl);
+        Assert.Equal("Beta", singleText);
+        for (int i = 0; i < cells.Count; i++)
+        {
+            if (i == 4)
+                Assert.Equal("Beta", cells[i].SelectedText);
+            else
+                Assert.True(string.IsNullOrEmpty(cells[i].SelectedText), $"Cell {i} should be unselected, got '{cells[i].SelectedText}'");
+        }
+        Assert.True(string.IsNullOrEmpty(firstPara.SelectedText));
+        Assert.True(string.IsNullOrEmpty(lastPara.SelectedText));
+
+        // 3. Real pointer drag from first paragraph into cell (0,0) -> only firstPara + partial cell (0,0).
+        var startPt = firstPara.TranslatePoint(new Point(10, 10), win)!.Value;
+        var cell00Pt = cells[0].TranslatePoint(new Point(22, 10), win)!.Value;
+        win.MouseDown(startPt, MouseButton.Left);
+        win.MouseMove(cell00Pt, RawInputModifiers.LeftMouseButton);
+        PumpLayout(win);
+
+        Assert.False(string.IsNullOrEmpty(firstPara.SelectedText));
+        Assert.False(string.IsNullOrEmpty(cells[0].SelectedText));
+        Assert.True(cells[0].SelectedText.Length < (cells[0].Text?.Length ?? int.MaxValue),
+            $"Expected partial selection in cell (0,0), got '{cells[0].SelectedText}'");
+        for (int i = 1; i < cells.Count; i++)
+            Assert.True(string.IsNullOrEmpty(cells[i].SelectedText), $"Cell {i} should be unselected after dragging into (0,0), got '{cells[i].SelectedText}'");
+        Assert.True(string.IsNullOrEmpty(lastPara.SelectedText));
+
+        // 4. Drag right into cell (0,1) -> firstPara + full cell (0,0) + partial cell (0,1).
+        var cell01Pt = cells[1].TranslatePoint(new Point(22, 10), win)!.Value;
+        win.MouseMove(cell01Pt, RawInputModifiers.LeftMouseButton);
+        PumpLayout(win);
+
+        Assert.False(string.IsNullOrEmpty(firstPara.SelectedText));
+        Assert.Equal("Columna Uno", cells[0].SelectedText);
+        Assert.False(string.IsNullOrEmpty(cells[1].SelectedText));
+        Assert.True(cells[1].SelectedText.Length < (cells[1].Text?.Length ?? int.MaxValue),
+            $"Expected partial selection in cell (0,1), got '{cells[1].SelectedText}'");
+        for (int i = 2; i < cells.Count; i++)
+            Assert.True(string.IsNullOrEmpty(cells[i].SelectedText), $"Cell {i} should be unselected after dragging into (0,1), got '{cells[i].SelectedText}'");
+        Assert.True(string.IsNullOrEmpty(lastPara.SelectedText));
+
+        // 5. Drag down into row 1 col 0 (cell 3) -> firstPara + all of row 0 (0..2) + partial cell 3.
+        var cell10Pt = cells[3].TranslatePoint(new Point(22, 10), win)!.Value;
+        win.MouseMove(cell10Pt, RawInputModifiers.LeftMouseButton);
+        PumpLayout(win);
+
+        Assert.Equal("Columna Uno", cells[0].SelectedText);
+        Assert.Equal("Columna Dos", cells[1].SelectedText);
+        Assert.Equal("Columna Tres", cells[2].SelectedText);
+        Assert.False(string.IsNullOrEmpty(cells[3].SelectedText));
+        Assert.True(cells[3].SelectedText.Length < (cells[3].Text?.Length ?? int.MaxValue),
+            $"Expected partial selection in cell (1,0), got '{cells[3].SelectedText}'");
+        for (int i = 4; i < cells.Count; i++)
+            Assert.True(string.IsNullOrEmpty(cells[i].SelectedText), $"Cell {i} should be unselected after dragging into (1,0), got '{cells[i].SelectedText}'");
+        Assert.True(string.IsNullOrEmpty(lastPara.SelectedText));
+
+        // 6. Drag into trailing paragraph -> firstPara + all cells + lastPara, joined with \t and newlines.
+        var lastParaPt = lastPara.TranslatePoint(new Point(60, 10), win)!.Value;
+        win.MouseMove(lastParaPt, RawInputModifiers.LeftMouseButton);
+        win.MouseUp(lastParaPt, MouseButton.Left);
+        PumpLayout(win);
+
+        Assert.All(cells, c => Assert.False(string.IsNullOrEmpty(c.SelectedText)));
+        Assert.False(string.IsNullOrEmpty(lastPara.SelectedText));
+
+        var getSelected = typeof(EpubReaderView).GetMethod("GetSelectedText", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        string allSelected = (string)getSelected.Invoke(view, null)!;
+        Assert.Contains("Columna Uno\tColumna Dos\tColumna Tres", allSelected);
+        Assert.Contains("Alfa primero\tBeta segundo\tGamma tercero", allSelected);
+        Assert.Contains("Delta cuarto\tÉpsilon quinto\tZeta sexto", allSelected);
+        Assert.Contains("Columna Tres" + Environment.NewLine + "Alfa primero", allSelected);
+
+        win.Close();
+    }
 }

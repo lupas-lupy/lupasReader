@@ -174,7 +174,7 @@ internal sealed class EpubBlockRenderer
         return Math.Max(1, Math.Ceiling(imgSize.Height * scale));
     }
 
-    internal sealed class ReaderSelectableTextBlock : SelectableTextBlock
+    internal class ReaderSelectableTextBlock : SelectableTextBlock
     {
         protected override Type StyleKeyOverride => typeof(SelectableTextBlock);
 
@@ -573,9 +573,11 @@ internal sealed class EpubBlockRenderer
         return widths;
     }
 
-    private sealed class TableCellTextBlock : SelectableTextBlock
+    internal sealed class TableCellTextBlock : ReaderSelectableTextBlock
     {
-        protected override Type StyleKeyOverride => typeof(SelectableTextBlock);
+        public int RowIndex { get; init; }
+        public int ColumnIndex { get; init; }
+        public int CellIndex { get; init; }
 
         protected override Size MeasureOverride(Size availableSize)
         {
@@ -587,17 +589,6 @@ internal sealed class EpubBlockRenderer
                 : availableSize.Width;
             var measured = base.MeasureOverride(new Size(measureWidth, double.PositiveInfinity));
             return new Size(measured.Width, Math.Ceiling(measured.Height) + 1);
-        }
-
-        protected override Size ArrangeOverride(Size finalSize)
-        {
-            // Add a 1px vertical tolerance (keeping height finite so _constraint != (Width, Infinity)
-            // from MeasureOverride) so Avalonia's TextLayout never drops the last line when
-            // Border/Grid DPI layout-rounding or IEEE-754 subtraction produces finalSize.Height
-            // slightly below N * LineHeight, without breaking Avalonia's re-measurement.
-            double arrangeHeight = double.IsFinite(finalSize.Height) ? finalSize.Height + 1.0 : finalSize.Height;
-            base.ArrangeOverride(new Size(finalSize.Width, arrangeHeight));
-            return finalSize;
         }
     }
 
@@ -657,7 +648,12 @@ internal sealed class EpubBlockRenderer
                     align,
                     double.NaN,
                     highlights: cellHighlights,
-                    target: new TableCellTextBlock());
+                    target: new TableCellTextBlock
+                    {
+                        RowIndex = r,
+                        ColumnIndex = c,
+                        CellIndex = r * colCount + c
+                    });
                 tb.LineHeight = cellLineHeight;
                 tb.Tag = chapterBlockIndex;
                 tb.HorizontalAlignment = HorizontalAlignment.Stretch;
