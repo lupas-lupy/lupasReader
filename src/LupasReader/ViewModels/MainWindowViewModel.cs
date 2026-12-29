@@ -1737,25 +1737,27 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        // PERF-01/PERF-02: el snapshot se construye en UI (solo memoria) y el
-        // guardado SQLite ocurre en background con coalescing "último gana".
-        _pendingSessionSnapshot = BuildSessionSnapshot();
-        _ = StartSessionSaveWorker();
+        // PERF-01/PERF-02/SHL-01: el snapshot se construye en UI (solo memoria) y el
+        // guardado SQLite ocurre en background bajo _sessionSaveGate con coalescing
+        // "último gana" y un único worker activo.
+        var snapshot = BuildSessionSnapshot();
+        lock (_sessionSaveGate)
+        {
+            if (_disposed || _shutdownSaved) return;
+            _pendingSessionSnapshot = snapshot;
+            if (!_sessionSaveWorkerRunning)
+            {
+                _sessionSaveWorkerRunning = true;
+                _sessionSaveTask = Task.Run(SessionSaveLoop);
+            }
+        }
     }
 
     private readonly object _sessionSaveGate = new();
+    private readonly object _sessionWriteLock = new();
     private List<SessionTabEntry>? _pendingSessionSnapshot;
+    private bool _sessionSaveWorkerRunning;
     private Task? _sessionSaveTask;
-
-    private Task StartSessionSaveWorker()
-    {
-        lock (_sessionSaveGate)
-        {
-            if (_sessionSaveTask is { IsCompleted: false }) return _sessionSaveTask;
-            _sessionSaveTask = Task.Run(SessionSaveLoop);
-            return _sessionSaveTask;
-        }
-    }
 
     private void SessionSaveLoop()
     {
@@ -1764,13 +1766,21 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             List<SessionTabEntry>? snapshot;
             lock (_sessionSaveGate)
             {
+                if (_shutdownSaved || _pendingSessionSnapshot is null)
+                {
+                    _sessionSaveWorkerRunning = false;
+                    return;
+                }
                 snapshot = _pendingSessionSnapshot;
                 _pendingSessionSnapshot = null;
             }
-            if (snapshot is null) return;
             try
             {
-                _sessionRepo.SaveTabs(snapshot);
+                lock (_sessionWriteLock)
+                {
+                    if (_shutdownSaved) return;
+                    _sessionRepo.SaveTabs(snapshot);
+                }
             }
             catch (Exception ex)
             {
@@ -1786,17 +1796,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         try { task?.Wait(2000); } catch { }
     }
 
-    private void PersistSessionCore()
-    {
-        _sessionRepo.SaveTabs(BuildSessionSnapshot());
-    }
-
     private List<SessionTabEntry> BuildSessionSnapshot()
     {
         var list = new List<SessionTabEntry>();
         int order = 0;
         bool savedLibrary = false;
         bool anyLibraryActive = Tabs.Any(x => !x.IsAnyReaderMode && ReferenceEquals(x, ActiveTab));
+        bool activeAssigned = false;
         foreach (var t in Tabs)
         {
             if (!t.IsAnyReaderMode)
@@ -1804,23 +1810,27 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
                 if (!savedLibrary)
                 {
                     savedLibrary = true;
+                    bool isActive = !activeAssigned && anyLibraryActive;
+                    if (isActive) activeAssigned = true;
                     list.Add(new SessionTabEntry
                     {
                         OrderIndex = order++,
                         FilePath = "library://",
                         CurrentPage = 0,
-                        IsActive = anyLibraryActive
+                        IsActive = isActive
                     });
                 }
             }
             else if (t.IsPending && !string.IsNullOrWhiteSpace(t.PendingPath))
             {
+                bool isActive = !activeAssigned && ReferenceEquals(t, ActiveTab);
+                if (isActive) activeAssigned = true;
                 list.Add(new SessionTabEntry
                 {
                     OrderIndex = order++,
                     FilePath = t.PendingPath!,
                     CurrentPage = t.PendingPage,
-                    IsActive = ReferenceEquals(t, ActiveTab),
+                    IsActive = isActive,
                     AddToLibrary = t.PendingAddToLibrary
                 });
             }
@@ -1830,37 +1840,52 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
                 if (t.Reader.IsFromClipboard)
                     continue;
 
+                bool isActive = !activeAssigned && ReferenceEquals(t, ActiveTab);
+                if (isActive) activeAssigned = true;
                 list.Add(new SessionTabEntry
                 {
                     OrderIndex = order++,
                     FilePath = t.Reader.ComicPath,
                     CurrentPage = t.Reader.CurrentIndex,
-                    IsActive = ReferenceEquals(t, ActiveTab),
+                    IsActive = isActive,
                     AddToLibrary = !t.Reader.IsNotInLibrary
                 });
             }
             else if (t.IsEpubMode && t.EpubReader is not null)
             {
+                bool isActive = !activeAssigned && ReferenceEquals(t, ActiveTab);
+                if (isActive) activeAssigned = true;
                 list.Add(new SessionTabEntry
                 {
                     OrderIndex = order++,
                     FilePath = t.EpubReader.BookPath,
                     CurrentPage = t.EpubReader.CurrentChapterIndex,
-                    IsActive = ReferenceEquals(t, ActiveTab),
+                    IsActive = isActive,
                     AddToLibrary = !t.EpubReader.IsNotInLibrary
                 });
             }
             else if (t.IsExplorerMode && t.Explorer is not null)
             {
+                bool isActive = !activeAssigned && ReferenceEquals(t, ActiveTab);
+                if (isActive) activeAssigned = true;
                 list.Add(new SessionTabEntry
                 {
                     OrderIndex = order++,
                     FilePath = "explorer://" + t.Explorer.CurrentPath,
                     CurrentPage = 0,
-                    IsActive = ReferenceEquals(t, ActiveTab)
+                    IsActive = isActive
                 });
             }
         }
+
+        // DAT-18: garantizar exactamente una pestaña activa si la lista no está vacía
+        // (p. ej. cuando la pestaña activa era efímera de portapapeles).
+        if (list.Count > 0 && !activeAssigned)
+        {
+            var fallback = list.FirstOrDefault(x => x.FilePath == "library://") ?? list[0];
+            fallback.IsActive = true;
+        }
+
         return list;
     }
 
@@ -1869,15 +1894,24 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     public void SaveAllOnShutdown()
     {
-        if (_disposed || _shutdownSaved) return;
-        _shutdownSaved = true;
+        lock (_sessionSaveGate)
+        {
+            if (_disposed || _shutdownSaved) return;
+            _shutdownSaved = true;
+            _pendingSessionSnapshot = null;
+        }
+
         foreach (var t in Tabs)
         {
             t.Reader?.SaveProgressNow();
             t.EpubReader?.SaveProgressNow();
         }
         WaitForPendingSessionSave();
-        PersistSessionCore();
+        var finalSnapshot = BuildSessionSnapshot();
+        lock (_sessionWriteLock)
+        {
+            _sessionRepo.SaveTabs(finalSnapshot);
+        }
         _settingsRepo.SaveAll(_settings);
     }
 

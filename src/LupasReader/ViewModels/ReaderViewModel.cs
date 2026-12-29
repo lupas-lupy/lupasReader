@@ -395,6 +395,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private int _activeThumbLoads;
     private readonly IOcrService _ocr;
     private readonly bool _ownsOcrService;
+    private readonly bool _ownsTtsService;
     private readonly ITtsService _ocrTts;
     private readonly ITranslationService? _translationService;
     private CancellationTokenSource? _ocrCts;
@@ -685,14 +686,16 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         _ocr = ocrService ?? OcrServiceFactory.Create(logService);
         _ownsOcrService = ocrService is null;
         _ocrTts = ttsService ?? TtsServiceFactory.Create(logService);
+        _ownsTtsService = ttsService is null;
         _translationService = translationService;
         _ocrTts.SpeakCompleted += OnOcrTtsSpeakCompleted;
 
         Effects = new ComicEffectsViewModel(presetRepo, settings, loc, showReaderBg: true, logService: logService);
         Effects.SettingsChanged += (s, reRender) =>
         {
-            SaveImageSettingsToLibrary(s);
-            ApplyUpdatedComicImageSettings(s, reRender);
+            var merged = ComicImage is not null ? MergeEffectsPreservingReaderState(ComicImage, s) : s;
+            SaveImageSettingsToLibrary(merged);
+            ApplyUpdatedComicImageSettings(merged, reRender);
         };
         Effects.ResetToDefaultsRequested += ResetComicEffects;
         Effects.CloseRequested += CloseEffects;
@@ -1083,41 +1086,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
         if (ViewMode == ViewMode.Double)
         {
-            if (IsPanoramic(idx))
-            {
-                leftIdx = idx;
-                rightIdx = -1;
-            }
-            else
-            {
-                int coverShift = _settings.DoubleCoverOffset ? 1 : 0;
-                int pairIdx = idx - coverShift;
-                if (pairIdx < 0)
-                {
-                    leftIdx = idx;
-                    rightIdx = -1;
-                }
-                else
-                {
-                    bool isLeft = pairIdx % 2 == 0;
-                    if (MangaMode)
-                    {
-                        leftIdx = isLeft ? idx + 1 : idx;
-                        rightIdx = isLeft ? idx : idx - 1;
-                    }
-                    else
-                    {
-                        leftIdx = isLeft ? idx : idx - 1;
-                        rightIdx = isLeft ? idx + 1 : idx;
-                    }
-
-                    if (rightIdx >= 0 && rightIdx < TotalPages && IsPanoramic(rightIdx))
-                        rightIdx = -1;
-                }
-            }
-
-            if (rightIdx >= TotalPages || rightIdx < 0) rightIdx = -1;
-            if (leftIdx >= TotalPages) leftIdx = idx;
+            (leftIdx, rightIdx) = ComputeDoublePageIndices(idx, TotalPages, MangaMode, _settings.DoubleCoverOffset, IsPanoramic);
         }
 
         SharedBitmap? bmpL = null;
@@ -1173,12 +1142,25 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                 return;
             }
 
-            // Si en doble página la segunda página resultó panorámica tras cargarla, ocultarla
-            if (ViewMode == ViewMode.Double && bmpR is not null && IsPanoramic(rightIdx))
+            // COM-03: si en doble página alguno de los dos lados resultó panorámico tras cargarlo,
+            // mostrar únicamente la página actual (evita duplicados o pares con una panorámica).
+            if (ViewMode == ViewMode.Double && bmpL is not null && bmpR is not null &&
+                (IsPanoramic(leftIdx) || IsPanoramic(rightIdx)))
             {
-                bmpR.Release();
-                bmpR = null;
-                rightIdx = -1;
+                if (idx == leftIdx)
+                {
+                    bmpR.Release();
+                    bmpR = null;
+                    rightIdx = -1;
+                }
+                else
+                {
+                    bmpL.Release();
+                    bmpL = bmpR;
+                    bmpR = null;
+                    leftIdx = rightIdx;
+                    rightIdx = -1;
+                }
             }
 
             LeftBitmap = bmpL;
@@ -1208,6 +1190,64 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             bmpL?.Release();
             bmpR?.Release();
         }
+    }
+
+    internal static (int LeftIdx, int RightIdx) ComputeDoublePageIndices(
+        int idx,
+        int totalPages,
+        bool mangaMode,
+        bool doubleCoverOffset,
+        Func<int, bool> isPanoramic)
+    {
+        if (totalPages <= 0)
+            return (0, -1);
+
+        if (isPanoramic(idx))
+            return (idx, -1);
+
+        int coverShift = doubleCoverOffset ? 1 : 0;
+        int pairIdx = idx - coverShift;
+        if (pairIdx < 0)
+            return (idx, -1);
+
+        bool isLeft = pairIdx % 2 == 0;
+        int leftIdx = mangaMode
+            ? (isLeft ? idx + 1 : idx)
+            : (isLeft ? idx : idx - 1);
+        int rightIdx = mangaMode
+            ? (isLeft ? idx : idx - 1)
+            : (isLeft ? idx + 1 : idx);
+
+        // COM-03: si el compañero está fuera de rango o duplica la página,
+        // mostrar únicamente la página actual en solitario.
+        if (leftIdx < 0 || leftIdx >= totalPages || rightIdx < 0 || rightIdx >= totalPages || leftIdx == rightIdx)
+            return (idx, -1);
+
+        // COM-03: comprobar panorámica en AMBOS índices (en modo Manga el compañero
+        // puede caer en leftIdx).
+        if (isPanoramic(leftIdx) || isPanoramic(rightIdx))
+            return (idx, -1);
+
+        return (leftIdx, rightIdx);
+    }
+
+    internal static ComicImageSettings MergeEffectsPreservingReaderState(
+        ComicImageSettings current,
+        ComicImageSettings effects)
+    {
+        // COM-02: ComicEffectsViewModel no gestiona rotación, modo de vista, zoom
+        // webtoon, columnas de miniaturas ni retardos de Lectura Guiada; preservarlos.
+        var merged = effects.Clone();
+        merged.Rotation = current.Rotation;
+        merged.PageRotations = current.PageRotations is null
+            ? null
+            : new Dictionary<int, int>(current.PageRotations);
+        merged.ThumbColumns = current.ThumbColumns;
+        merged.WebtoonZoom = current.WebtoonZoom;
+        merged.GuidedViewTtsBlockDelayMs = current.GuidedViewTtsBlockDelayMs;
+        merged.GuidedViewAdvanceDelayMs = current.GuidedViewAdvanceDelayMs;
+        merged.ViewMode = current.ViewMode;
+        return merged;
     }
 
     private bool IsPanoramic(int index)
@@ -4237,7 +4277,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
         _ocrTts.SpeakCompleted -= OnOcrTtsSpeakCompleted;
         _ocrTts.Stop();
-        _ocrTts.Dispose();
+        if (_ownsTtsService)
+            _ocrTts.Dispose();
         if (_ownsOcrService)
             (_ocr as IDisposable)?.Dispose();
 

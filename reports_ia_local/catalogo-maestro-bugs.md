@@ -45,7 +45,7 @@
 - [ ] **DAT-15** 🟠 · Purge de huérfanos al inicio borra caché de portadas de pestañas efímeras — `ThumbnailCacheRepository.cs:60-84` *(LOC BIB-01)*
 - [ ] **DAT-16** 🟡 · Import `replace:true` no limpia `SessionTabs` → rutas fantasma al reiniciar — `LibraryBackupService.cs:386-396` *(LOC BIB-14)*
 - [x] **DAT-17** 🟡 · Índice único `UX_LibraryCollections_Parent_Name` creado fuera de la transacción de migración — `AppDatabase.cs:330-335` *(LOC BIB-13, complementa DAT-01)*
-- [ ] **DAT-18** 🟡 · Snapshot de sesión marca varias pestañas biblioteca como `IsActive` → se pierde la activa real — `MainWindowViewModel.cs:1799-1814` *(LOC BIB-08, complementa SHL-01)*
+- [x] **DAT-18** 🟡 · Snapshot de sesión marca varias pestañas biblioteca como `IsActive` → se pierde la activa real — `MainWindowViewModel.cs:1799-1814` *(LOC BIB-08, complementa SHL-01)*
 
 ## 3. Fuentes de cómics, procesado de imagen y exportación (17)
 
@@ -139,9 +139,9 @@
 
 ## 6. Lector de cómics, efectos y diálogos de exportación (16 + 10)
 
-- [ ] **COM-01** 🔴 · `ReaderViewModel.Dispose` disposea el `ITtsService` singleton → mata el TTS de toda la app (verificado) — `ReaderViewModel.cs:673-678,4225`
-- [ ] **COM-02** 🔴 · Cualquier efecto en ComicEffectsPanel borra rotación, ViewMode, WebtoonZoom y delays (verificado) — `ReaderViewModel.cs:680-685`
-- [ ] **COM-03** 🔴 · Doble Página + Manga: última página impar duplicada; solo se comprueba `IsPanoramic(rightIdx)` — `ReaderViewModel.cs:1134-1233`
+- [x] **COM-01** 🔴 · `ReaderViewModel.Dispose` disposea el `ITtsService` singleton → mata el TTS de toda la app (verificado) — `ReaderViewModel.cs:673-678,4225`
+- [x] **COM-02** 🔴 · Cualquier efecto en ComicEffectsPanel borra rotación, ViewMode, WebtoonZoom y delays (verificado) — `ReaderViewModel.cs:680-685`
+- [x] **COM-03** 🔴 · Doble Página + Manga: última página impar duplicada; solo se comprueba `IsPanoramic(rightIdx)` — `ReaderViewModel.cs:1134-1233`
 - [ ] **COM-04** 🟠 · Lectura Guiada locuta texto traducido con perfil de voz del idioma original — `ReaderViewModel.cs:3067-3231`
 - [ ] **COM-05** 🟠 · Banderas OCR/Traducción/Guiada atascadas en true; carrera Unload/Translate — `ReaderViewModel.cs:2852-3884`
 - [ ] **COM-06** 🟠 · Scrub de ProgressBar destruye el binding OneWay (Avalonia 11) → barra muere — `ReaderView.axaml:719`
@@ -168,7 +168,7 @@
 
 ## 7. Biblioteca y explorador (17 + 2)
 
-- [ ] **LIB-01** 🔴 · Mutación cross-thread de ObservableCollection y `ConfigureAwait(false)` al añadir a biblioteca desde Explorador — `ExplorerViewModel.cs:2167-2519`
+- [x] **LIB-01** 🔴 · Mutación cross-thread de ObservableCollection y `ConfigureAwait(false)` al añadir a biblioteca desde Explorador — `ExplorerViewModel.cs:2167-2519`
 - [ ] **LIB-02** 🟠 · Carrera de cancelación deja tarjetas permanentemente sin portada — `ExplorerViewModel.cs:1324-1663`
 - [ ] **LIB-03** 🟠 · `IsLibraryLoading` atascado si `Refresh()` síncrono interrumpe a `RefreshAsync()` — `LibraryViewModel.cs:822-856`
 - [ ] **LIB-04** 🟠 · `LibraryScroll` intercepta clics del botón "Inicio" en estado vacío — `LibraryView.axaml:239-270`
@@ -190,7 +190,7 @@
 
 ## 8. Shell, pestañas, ajustes, atajos, arranque y estilos (27 + 6)
 
-- [ ] **SHL-01** 🔴 · Race con pérdida silenciosa de persistencia de sesión y sobrescritura en apagado — `MainWindowViewModel.cs:1731-1882`
+- [x] **SHL-01** 🔴 · Race con pérdida silenciosa de persistencia de sesión y sobrescritura en apagado — `MainWindowViewModel.cs:1731-1882`
 - [ ] **SHL-02** 🟠 · Captura de atajos incapaz de usar Space/Enter/Tab/flechas/PgUp/PgDn/Home/End — `MainWindow.axaml.cs:776-788`
 - [ ] **SHL-03** 🟠 · Escribir 's' en un TextBox de Ajustes cierra el cajón — `MainWindow.axaml.cs:978-1002`
 - [ ] **SHL-04** 🟠 · Modales sin captura inicial de foco ni Tab-cycle — `MainWindow.axaml.cs:183-201`

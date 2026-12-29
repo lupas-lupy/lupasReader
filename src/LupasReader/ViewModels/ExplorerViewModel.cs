@@ -2178,7 +2178,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             foreach (var item in items)
             {
                 bool exists;
-                try { exists = await Task.Run(() => File.Exists(item.FilePath)).ConfigureAwait(false); }
+                try { exists = await Task.Run(() => File.Exists(item.FilePath)); }
                 catch (Exception ex)
                 {
                     failed++;
@@ -2215,7 +2215,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
             if (collectionId.HasValue && addedPaths.Count > 0)
             {
-                await Task.Run(() => _libraryRepo.SetItemsCollection(addedPaths, collectionId.Value)).ConfigureAwait(false);
+                await Task.Run(() => _libraryRepo.SetItemsCollection(addedPaths, collectionId.Value));
             }
 
             foreach (var addedItem in addedItems)
@@ -2291,7 +2291,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             var existing = await Task.Run(() =>
                 _libraryRepo.GetAllCollections().FirstOrDefault(c =>
                     c.ParentCollectionId is null &&
-                    string.Equals(c.Name.Trim(), name, StringComparison.OrdinalIgnoreCase))).ConfigureAwait(false);
+                    string.Equals(c.Name.Trim(), name, StringComparison.OrdinalIgnoreCase)));
 
             if (existing is not null)
             {
@@ -2303,7 +2303,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                 return;
             }
 
-            var created = await Task.Run(() => _libraryRepo.CreateCollection(name)).ConfigureAwait(false);
+            var created = await Task.Run(() => _libraryRepo.CreateCollection(name));
             if (folder is not null)
                 await AddFolderToLibraryAsync(folder, created.Id);
             else if (files is { Count: > 0 })
@@ -2346,14 +2346,14 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
         try
         {
-            bool exists = await Task.Run(() => Directory.Exists(folder.FullPath)).ConfigureAwait(false);
+            bool exists = await Task.Run(() => Directory.Exists(folder.FullPath));
             if (!exists) return;
 
             string name = folder.Name.Trim();
             var existing = await Task.Run(() =>
                 _libraryRepo.GetAllCollections().FirstOrDefault(c =>
                     c.ParentCollectionId == parentCollectionId &&
-                    string.Equals(c.Name.Trim(), name, StringComparison.OrdinalIgnoreCase))).ConfigureAwait(false);
+                    string.Equals(c.Name.Trim(), name, StringComparison.OrdinalIgnoreCase)));
 
             if (existing is not null)
             {
@@ -2365,7 +2365,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                 return;
             }
 
-            var created = await Task.Run(() => _libraryRepo.CreateCollection(name, parentCollectionId)).ConfigureAwait(false);
+            var created = await Task.Run(() => _libraryRepo.CreateCollection(name, parentCollectionId));
             await AddFolderToLibraryAsync(folder, created.Id);
         }
         catch (Exception ex)
@@ -2420,7 +2420,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
         try
         {
-            bool dirExists = await Task.Run(() => Directory.Exists(folder.FullPath)).ConfigureAwait(false);
+            bool dirExists = await Task.Run(() => Directory.Exists(folder.FullPath));
             if (!dirExists) return;
 
             int filterIdx = FilterIndex;
@@ -2431,7 +2431,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     Directory.EnumerateFiles(folder.FullPath)
                         .Where(f => ExplorerCoverService.IsFilterMatch(f, filterIdx))
                         .OrderBy(f => Path.GetFileName(f), NaturalSortComparer.Instance)
-                        .ToList()).ConfigureAwait(false);
+                        .ToList());
             }
             catch (Exception ex)
             {
@@ -2446,7 +2446,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                 {
                     try
                     {
-                        var fi = await Task.Run(() => new FileInfo(filePath)).ConfigureAwait(false);
+                        var fi = await Task.Run(() => new FileInfo(filePath));
                         if (!fi.Exists) continue;
                         var kind = ExplorerCoverService.ClassifyFile(filePath);
                         var tempItem = new ExplorerFileItemViewModel(
@@ -2487,7 +2487,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                 {
                     hasLooseImages = await Task.Run(() =>
                         Directory.EnumerateFiles(folder.FullPath)
-                            .Any(ComicSourceHelpers.IsImageFile)).ConfigureAwait(false);
+                            .Any(ComicSourceHelpers.IsImageFile));
                 }
                 catch (Exception ex)
                 {
@@ -2521,7 +2521,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                             if (coverBytes is { Length: > 0 })
                                 _libraryRepo.UpdateCoverIfMissing(folder.FullPath, coverBytes);
                             return true;
-                        }).ConfigureAwait(false);
+                        });
 
                         if (added)
                             addedPaths.Add(folder.FullPath);
@@ -2536,7 +2536,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
             if (collectionId.HasValue && addedPaths.Count > 0)
             {
-                await Task.Run(() => _libraryRepo.SetItemsCollection(addedPaths, collectionId.Value)).ConfigureAwait(false);
+                await Task.Run(() => _libraryRepo.SetItemsCollection(addedPaths, collectionId.Value));
             }
 
             InvalidateLibraryCache();
