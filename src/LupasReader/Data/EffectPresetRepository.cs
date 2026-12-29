@@ -64,14 +64,18 @@ public sealed class EffectPresetRepository
             VALUES ($name, $json, $now)
             ON CONFLICT(Name) DO UPDATE SET
                 SettingsJson = excluded.SettingsJson,
-                UpdatedUtc   = excluded.UpdatedUtc;
-            SELECT Id FROM EffectPresets WHERE Name = $name;
+                UpdatedUtc   = excluded.UpdatedUtc
+            RETURNING Id, Name;
             """;
         cmd.Parameters.AddWithValue("$name", trimmed);
         cmd.Parameters.AddWithValue("$json", json);
         cmd.Parameters.AddWithValue("$now", nowStr);
-        long id = (long)(cmd.ExecuteScalar() ?? 0L);
-        return new EffectPresetEntry(id, trimmed, sanitized, now);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read())
+            throw new InvalidOperationException("Failed to save effect preset.");
+        long id = r.GetInt64(0);
+        string storedName = r.GetString(1);
+        return new EffectPresetEntry(id, storedName, sanitized, now);
     }
 
     public void Delete(long id)

@@ -93,9 +93,10 @@ public sealed class ExplorerRepository
             insertCmd.ExecuteNonQuery();
         }
 
-        if (++_upsertsSincePrune >= Math.Max(1, PruneBatchInterval))
+        int interval = Math.Max(1, PruneBatchInterval);
+        if (Interlocked.Increment(ref _upsertsSincePrune) >= interval &&
+            Interlocked.Exchange(ref _upsertsSincePrune, 0) >= interval)
         {
-            _upsertsSincePrune = 0;
             PruneExcessCoversCore(conn, tx, MaxCachedCovers);
         }
 
@@ -217,23 +218,26 @@ public sealed class ExplorerRepository
     public ExplorerBookmark UpsertBookmark(string folderPath, string comment)
     {
         string normalized = NormalizeFolder(folderPath);
+        if (string.IsNullOrEmpty(normalized))
+            throw new ArgumentException("Folder path cannot be empty.", nameof(folderPath));
+
         string now = DateTime.UtcNow.ToString("O");
         using var conn = _db.CreateConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"""
+        cmd.CommandText = """
             INSERT INTO ExplorerBookmarks (FolderPath, Comment, CreatedUtc)
             VALUES (@folder, @comment, @now)
             ON CONFLICT(FolderPath) DO UPDATE SET
-                Comment = excluded.Comment;
-            SELECT Id, FolderPath, Comment, CreatedUtc
-            FROM ExplorerBookmarks WHERE FolderPath = @folder {PathCollation};
+                Comment = excluded.Comment
+            RETURNING Id, FolderPath, Comment, CreatedUtc;
             """;
         cmd.Parameters.AddWithValue("@folder", normalized);
         cmd.Parameters.AddWithValue("@comment", comment ?? "");
         cmd.Parameters.AddWithValue("@now", now);
 
         using var r = cmd.ExecuteReader();
-        r.Read();
+        if (!r.Read())
+            throw new InvalidOperationException("Failed to upsert explorer bookmark.");
         return new ExplorerBookmark(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3));
     }
 

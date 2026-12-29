@@ -300,10 +300,29 @@ public sealed class LibraryBackupService
         return data;
     }
 
+    internal const long MaxBackupFileBytes = 64L * 1024 * 1024;
+    internal const int MaxCollectionCoverBytes = 10 * 1024 * 1024;
+    internal long MaxBackupFileBytesLimit { get; set; } = MaxBackupFileBytes;
+
     /// <summary>Lee y valida un fichero de copia de seguridad. Devuelve null si no es válido.</summary>
     public LibraryBackupData? ReadBackup(string jsonPath)
     {
         if (!File.Exists(jsonPath)) return null;
+
+        try
+        {
+            var fi = new FileInfo(jsonPath);
+            if (fi.Length > MaxBackupFileBytesLimit)
+            {
+                _log?.Warn("LibraryBackup", $"La copia de seguridad '{jsonPath}' supera el límite permitido ({fi.Length} bytes > {MaxBackupFileBytesLimit} bytes).");
+                return null;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log?.Warn("LibraryBackup", $"No se pudo inspeccionar la copia de seguridad '{jsonPath}'", ex);
+            return null;
+        }
 
         LibraryBackupData? data;
         try
@@ -342,18 +361,26 @@ public sealed class LibraryBackupService
         // Normalizar listas y descartar elementos null/vacíos para evitar NREs en Import.
         data.Collections ??= [];
         data.Collections.RemoveAll(c => c is null || string.IsNullOrWhiteSpace(c.Name));
+        foreach (var c in data.Collections)
+        {
+            if (c.CustomCoverBytes is { Length: > MaxCollectionCoverBytes })
+                c.CustomCoverBytes = null;
+        }
         data.Items ??= [];
         data.Items.RemoveAll(i => i is null || string.IsNullOrWhiteSpace(i.FilePath));
         foreach (var item in data.Items)
         {
+            item.CurrentPage = Math.Max(0, item.CurrentPage);
+            item.TotalPages = Math.Max(0, item.TotalPages);
+            item.ReadingState = Math.Clamp(item.ReadingState, 0, 2);
             item.Tags ??= [];
             item.Tags.RemoveAll(string.IsNullOrWhiteSpace);
             item.ComicBookmarks ??= [];
-            item.ComicBookmarks.RemoveAll(b => b is null);
+            item.ComicBookmarks.RemoveAll(b => b is null || b.PageIndex < 0);
             item.EbookBookmarks ??= [];
-            item.EbookBookmarks.RemoveAll(b => b is null);
+            item.EbookBookmarks.RemoveAll(b => b is null || b.ChapterIndex < 0 || b.PageInChapter < 0);
             item.Highlights ??= [];
-            item.Highlights.RemoveAll(h => h is null);
+            item.Highlights.RemoveAll(h => h is null || h.ChapterIndex < 0 || h.BlockIndex < 0 || h.StartChar < 0 || h.EndChar < h.StartChar);
         }
         return data;
     }
@@ -395,7 +422,8 @@ public sealed class LibraryBackupService
                     "DELETE FROM ThumbnailCache;",
                     "DELETE FROM EbookBookmarks;",
                     "DELETE FROM ComicBookmarks;",
-                    "DELETE FROM EbookHighlights;"
+                    "DELETE FROM EbookHighlights;",
+                    "DELETE FROM SessionTabs;"
                 })
                 {
                     using var cmd = conn.CreateCommand();
@@ -451,13 +479,15 @@ public sealed class LibraryBackupService
             // así que viajan en el respaldo y se reescriben sobre las filas nuevas.
             foreach (var c in validCollections)
             {
-                if (c.CustomCoverBytes is not { Length: > 0 })
+                if (c.CustomCoverBytes is not { Length: > 0 and <= MaxCollectionCoverBytes })
                     continue;
                 if (!collectionMap.TryGetValue(c.Id, out var newId))
                     continue;
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
-                cmd.CommandText = "UPDATE LibraryCollections SET CustomCoverBlob = $blob WHERE Id = $id;";
+                cmd.CommandText = replace
+                    ? "UPDATE LibraryCollections SET CustomCoverBlob = $blob WHERE Id = $id;"
+                    : "UPDATE LibraryCollections SET CustomCoverBlob = $blob WHERE Id = $id AND CustomCoverBlob IS NULL;";
                 cmd.Parameters.Add("$blob", SqliteType.Blob).Value = c.CustomCoverBytes;
                 cmd.Parameters.AddWithValue("$id", newId);
                 cmd.ExecuteNonQuery();
@@ -657,14 +687,20 @@ public sealed class LibraryBackupService
 
     private static void InsertAnnotations(SqliteConnection conn, SqliteTransaction tx, LibraryBackupItem item)
     {
+        string pathCollation = AppDatabase.PathCollation;
+
         foreach (var b in item.ComicBookmarks ?? [])
         {
-            if (b is null) continue;
+            if (b is null || b.PageIndex < 0) continue;
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 INSERT INTO ComicBookmarks (FilePath, PageIndex, Title, CreatedUtc)
-                VALUES ($fp, $pi, $title, $now);
+                SELECT $fp, $pi, $title, $now
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM ComicBookmarks
+                    WHERE FilePath = $fp {pathCollation} AND PageIndex = $pi AND Title = $title
+                );
                 """;
             cmd.Parameters.AddWithValue("$fp", item.FilePath);
             cmd.Parameters.AddWithValue("$pi", b.PageIndex);
@@ -675,12 +711,16 @@ public sealed class LibraryBackupService
 
         foreach (var b in item.EbookBookmarks ?? [])
         {
-            if (b is null) continue;
+            if (b is null || b.ChapterIndex < 0 || b.PageInChapter < 0) continue;
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 INSERT INTO EbookBookmarks (FilePath, ChapterIndex, PageInChapter, Title, CreatedUtc)
-                VALUES ($fp, $ch, $pg, $title, $now);
+                SELECT $fp, $ch, $pg, $title, $now
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM EbookBookmarks
+                    WHERE FilePath = $fp {pathCollation} AND ChapterIndex = $ch AND PageInChapter = $pg AND Title = $title
+                );
                 """;
             cmd.Parameters.AddWithValue("$fp", item.FilePath);
             cmd.Parameters.AddWithValue("$ch", b.ChapterIndex);
@@ -692,12 +732,21 @@ public sealed class LibraryBackupService
 
         foreach (var h in item.Highlights ?? [])
         {
-            if (h is null) continue;
+            if (h is null || h.ChapterIndex < 0 || h.BlockIndex < 0 || h.StartChar < 0 || h.EndChar < h.StartChar) continue;
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 INSERT INTO EbookHighlights (FilePath, ChapterIndex, BlockIndex, EndBlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc)
-                VALUES ($fp, $ch, $blk, $endb, $s, $e, $col, $txt, $note, $now);
+                SELECT $fp, $ch, $blk, $endb, $s, $e, $col, $txt, $note, $now
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM EbookHighlights
+                    WHERE FilePath = $fp {pathCollation}
+                      AND ChapterIndex = $ch
+                      AND BlockIndex = $blk
+                      AND EndBlockIndex = $endb
+                      AND StartChar = $s
+                      AND EndChar = $e
+                );
                 """;
             cmd.Parameters.AddWithValue("$fp", item.FilePath);
             cmd.Parameters.AddWithValue("$ch", h.ChapterIndex);

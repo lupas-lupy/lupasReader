@@ -30,30 +30,30 @@ public sealed class SettingsRepository
         var s = new AppSettings();
         if (map.TryGetValue(nameof(AppSettings.Language), out var v)) s.Language = v;
         if (map.TryGetValue(nameof(AppSettings.Theme), out v)) s.Theme = v;
-        if (map.TryGetValue(nameof(AppSettings.LibraryCardScaleIndex), out v) && int.TryParse(v, out var lcs)) s.LibraryCardScaleIndex = Math.Clamp(lcs, 0, 3);
+        if (map.TryGetValue(nameof(AppSettings.LibraryCardScaleIndex), out v) && TryGetInt(v, out var lcs)) s.LibraryCardScaleIndex = Math.Clamp(lcs, 0, 3);
         if (map.TryGetValue(nameof(AppSettings.ReaderBg), out v)) s.ReaderBg = v;
         if (map.TryGetValue(DefaultViewModeKey, out v) && Enum.TryParse<ViewMode>(v, true, out var vm)) s.ViewMode = vm;
         if (map.TryGetValue(nameof(AppSettings.FitMode), out v) && Enum.TryParse<FitMode>(v, true, out var fm)) s.FitMode = fm;
         if (map.TryGetValue(nameof(AppSettings.MangaMode), out v) && bool.TryParse(v, out var b)) s.MangaMode = b;
         if (map.TryGetValue(nameof(AppSettings.DoubleCoverOffset), out v) && bool.TryParse(v, out b)) s.DoubleCoverOffset = b;
         if (map.TryGetValue(nameof(AppSettings.NightFilter), out v) && bool.TryParse(v, out b)) s.NightFilter = b;
-        if (map.TryGetValue(nameof(AppSettings.NightFilterIntensity), out v) && int.TryParse(v, out var i)) s.NightFilterIntensity = Math.Clamp(i, 5, 80);
+        if (map.TryGetValue(nameof(AppSettings.NightFilterIntensity), out v) && TryGetInt(v, out var i)) s.NightFilterIntensity = Math.Clamp(i, 5, 80);
 
-        if (map.TryGetValue(nameof(AppSettings.Brightness), out v) && int.TryParse(v, out i)) s.Brightness = Math.Clamp(i, 0, 200);
-        if (map.TryGetValue(nameof(AppSettings.Contrast), out v) && int.TryParse(v, out i)) s.Contrast = Math.Clamp(i, 0, 200);
-        if (map.TryGetValue(nameof(AppSettings.Sharp), out v) && int.TryParse(v, out i)) s.Sharp = Math.Clamp(i, 0, 10);
+        if (map.TryGetValue(nameof(AppSettings.Brightness), out v) && TryGetInt(v, out i)) s.Brightness = Math.Clamp(i, 0, 200);
+        if (map.TryGetValue(nameof(AppSettings.Contrast), out v) && TryGetInt(v, out i)) s.Contrast = Math.Clamp(i, 0, 200);
+        if (map.TryGetValue(nameof(AppSettings.Sharp), out v) && TryGetInt(v, out i)) s.Sharp = Math.Clamp(i, 0, 10);
         if (map.TryGetValue(nameof(AppSettings.AutoLevels), out v) && bool.TryParse(v, out b)) s.AutoLevels = b;
         if (map.TryGetValue(nameof(AppSettings.AutoCrop), out v) && bool.TryParse(v, out b)) s.AutoCrop = b;
-        if (map.TryGetValue(nameof(AppSettings.Rotation), out v) && int.TryParse(v, out i)) s.Rotation = ((i % 360) + 360) % 360;
+        if (map.TryGetValue(nameof(AppSettings.Rotation), out v) && TryGetInt(v, out i)) s.Rotation = ((i % 360) + 360) % 360;
 
-        if (map.TryGetValue(nameof(AppSettings.PrecachePages), out v) && int.TryParse(v, out i)) s.PrecachePages = Math.Clamp(i, 0, 200);
+        if (map.TryGetValue(nameof(AppSettings.PrecachePages), out v) && TryGetInt(v, out i)) s.PrecachePages = Math.Clamp(i, 0, 200);
         if (map.TryGetValue(nameof(AppSettings.EnableThumbnailCache), out v) && bool.TryParse(v, out b)) s.EnableThumbnailCache = b;
         if (map.TryGetValue(nameof(AppSettings.ShowThumbFolders), out v) && bool.TryParse(v, out b)) s.ShowThumbFolders = b;
-        if (map.TryGetValue(nameof(AppSettings.ThumbnailCacheMinPages), out v) && int.TryParse(v, out i)) s.ThumbnailCacheMinPages = Math.Clamp(i, 1, 500);
+        if (map.TryGetValue(nameof(AppSettings.ThumbnailCacheMinPages), out v) && TryGetInt(v, out i)) s.ThumbnailCacheMinPages = Math.Clamp(i, 1, 500);
         if (map.TryGetValue(nameof(AppSettings.ThumbSize), out v) && Enum.TryParse<ThumbSizePreset>(v, true, out var ts)) s.ThumbSize = ts;
         if (map.TryGetValue(nameof(AppSettings.ThumbPanelWidth), out v) && TryGetFiniteDouble(v, out var tw)) s.ThumbPanelWidth = Math.Clamp(tw, 120, 1040);
 
-        if (map.TryGetValue(nameof(AppSettings.MagnifierSize), out v) && int.TryParse(v, out i)) s.MagnifierSize = Math.Clamp(i, 220, 660);
+        if (map.TryGetValue(nameof(AppSettings.MagnifierSize), out v) && TryGetInt(v, out i)) s.MagnifierSize = Math.Clamp(i, 220, 660);
         if (map.TryGetValue(nameof(AppSettings.MagnifierZoom), out v) && TryGetFiniteDouble(v, out var d)) s.MagnifierZoom = Math.Clamp(d, 1.5, 8.0);
         if (map.TryGetValue(nameof(AppSettings.ContinuePrevious), out v) && Enum.TryParse<ContinueBehavior>(v, true, out var cb)) s.ContinuePrevious = cb;
         if (map.TryGetValue(nameof(AppSettings.EndOfComicAction), out v) && Enum.TryParse<EndOfComicBehavior>(v, true, out var ecb)) s.EndOfComicAction = ecb;
@@ -63,18 +63,18 @@ public sealed class SettingsRepository
             var fmt = v.Trim().ToLowerInvariant();
             s.ExportFormat = fmt is "png" or "jpg" ? fmt : "webp";
         }
-        if (map.TryGetValue(nameof(AppSettings.ExportQuality), out v) && int.TryParse(v, out i)) s.ExportQuality = Math.Clamp(i, 1, 100);
+        if (map.TryGetValue(nameof(AppSettings.ExportQuality), out v) && TryGetInt(v, out i)) s.ExportQuality = Math.Clamp(i, 1, 100);
         if (map.TryGetValue(nameof(AppSettings.ExportScaleMode), out v)) s.ExportScaleMode = v;
-        if (map.TryGetValue(nameof(AppSettings.ExportScaleValue), out v) && int.TryParse(v, out i)) s.ExportScaleValue = i;
-        if (map.TryGetValue(nameof(AppSettings.ExportThreads), out v) && int.TryParse(v, out i)) s.ExportThreads = Math.Max(0, i);
+        if (map.TryGetValue(nameof(AppSettings.ExportScaleValue), out v) && TryGetInt(v, out i)) s.ExportScaleValue = i;
+        if (map.TryGetValue(nameof(AppSettings.ExportThreads), out v) && TryGetInt(v, out i)) s.ExportThreads = Math.Max(0, i);
         if (map.TryGetValue(nameof(AppSettings.ExportOutputFolder), out v)) s.ExportOutputFolder = v;
         if (map.TryGetValue(nameof(AppSettings.ExportFileSuffix), out v)) s.ExportFileSuffix = v;
         if (map.TryGetValue(nameof(AppSettings.LogFilePath), out v)) s.LogFilePath = v;
 
         if (map.TryGetValue(nameof(AppSettings.WindowWidth), out v) && TryGetFiniteDouble(v, out d)) s.WindowWidth = Math.Max(900, d);
         if (map.TryGetValue(nameof(AppSettings.WindowHeight), out v) && TryGetFiniteDouble(v, out d)) s.WindowHeight = Math.Max(600, d);
-        if (map.TryGetValue(nameof(AppSettings.WindowX), out v) && int.TryParse(v, out i)) s.WindowX = i;
-        if (map.TryGetValue(nameof(AppSettings.WindowY), out v) && int.TryParse(v, out i)) s.WindowY = i;
+        if (map.TryGetValue(nameof(AppSettings.WindowX), out v) && TryGetInt(v, out i)) s.WindowX = i;
+        if (map.TryGetValue(nameof(AppSettings.WindowY), out v) && TryGetInt(v, out i)) s.WindowY = i;
         if (map.TryGetValue(nameof(AppSettings.WindowMaximized), out v) && bool.TryParse(v, out b)) s.WindowMaximized = b;
         if (map.TryGetValue(nameof(AppSettings.WindowFullscreen), out v) && bool.TryParse(v, out b)) s.WindowFullscreen = b;
 
@@ -95,7 +95,7 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.EpubMarginRight), out v) && TryGetFiniteDouble(v, out d)) s.EpubMarginRight = Math.Clamp(d, 0, 180);
         if (map.TryGetValue(nameof(AppSettings.EpubTocWidth), out v) && TryGetFiniteDouble(v, out d)) s.EpubTocWidth = Math.Clamp(d, 160, 1600);
         if (map.TryGetValue(nameof(AppSettings.EpubTocVisible), out v) && bool.TryParse(v, out b)) s.EpubTocVisible = b;
-        if (map.TryGetValue(nameof(AppSettings.EpubSidePanelTabIndex), out v) && int.TryParse(v, out i)) s.EpubSidePanelTabIndex = Math.Clamp(i, 0, 1);
+        if (map.TryGetValue(nameof(AppSettings.EpubSidePanelTabIndex), out v) && TryGetInt(v, out i)) s.EpubSidePanelTabIndex = Math.Clamp(i, 0, 1);
         if (map.TryGetValue(nameof(AppSettings.EpubClickToTurnPage), out v) && bool.TryParse(v, out b)) s.EpubClickToTurnPage = b;
         if (map.TryGetValue(nameof(AppSettings.ComicClickToTurnPage), out v) && bool.TryParse(v, out b)) s.ComicClickToTurnPage = b;
         if (map.TryGetValue(nameof(AppSettings.EpubShowHighlights), out v) && bool.TryParse(v, out b)) s.EpubShowHighlights = b;
@@ -107,14 +107,14 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.TtsVoiceName), out v)) s.TtsVoiceName = v;
         if (map.TryGetValue(nameof(AppSettings.TtsLanguageFilter), out v)) s.TtsLanguageFilter = v;
         if (map.TryGetValue(nameof(AppSettings.TtsAudioOutputId), out v)) s.TtsAudioOutputId = v;
-        if (map.TryGetValue(nameof(AppSettings.TtsRate), out v) && int.TryParse(v, out i)) s.TtsRate = Math.Clamp(i, -10, 10);
-        if (map.TryGetValue(nameof(AppSettings.TtsVolume), out v) && int.TryParse(v, out i)) s.TtsVolume = Math.Clamp(i, 0, 100);
-        if (map.TryGetValue(nameof(AppSettings.TtsPitch), out v) && int.TryParse(v, out i)) s.TtsPitch = Math.Clamp(i, -50, 50);
-        if (map.TryGetValue(nameof(AppSettings.TtsParagraphPauseMs), out v) && int.TryParse(v, out i)) s.TtsParagraphPauseMs = Math.Clamp(i, 0, 1000);
+        if (map.TryGetValue(nameof(AppSettings.TtsRate), out v) && TryGetInt(v, out i)) s.TtsRate = Math.Clamp(i, -10, 10);
+        if (map.TryGetValue(nameof(AppSettings.TtsVolume), out v) && TryGetInt(v, out i)) s.TtsVolume = Math.Clamp(i, 0, 100);
+        if (map.TryGetValue(nameof(AppSettings.TtsPitch), out v) && TryGetInt(v, out i)) s.TtsPitch = Math.Clamp(i, -50, 50);
+        if (map.TryGetValue(nameof(AppSettings.TtsParagraphPauseMs), out v) && TryGetInt(v, out i)) s.TtsParagraphPauseMs = Math.Clamp(i, 0, 1000);
         if (map.TryGetValue(nameof(AppSettings.TtsAutoAdvanceChapter), out v) && bool.TryParse(v, out b)) s.TtsAutoAdvanceChapter = b;
         if (map.TryGetValue(nameof(AppSettings.TtsHighlightParagraph), out v) && bool.TryParse(v, out b)) s.TtsHighlightParagraph = b;
         if (map.TryGetValue(nameof(AppSettings.TtsAutoScroll), out v) && bool.TryParse(v, out b)) s.TtsAutoScroll = b;
-        if (map.TryGetValue(nameof(AppSettings.TtsTrackingMode), out v) && int.TryParse(v, out i)) s.TtsTrackingMode = Math.Clamp(i, 0, 2);
+        if (map.TryGetValue(nameof(AppSettings.TtsTrackingMode), out v) && TryGetInt(v, out i)) s.TtsTrackingMode = Math.Clamp(i, 0, 2);
         if (map.TryGetValue(nameof(AppSettings.TtsDimReadText), out v) && bool.TryParse(v, out b)) s.TtsDimReadText = b;
 
         if (map.TryGetValue(nameof(AppSettings.ExplorerRememberDriveFolder), out v) && bool.TryParse(v, out b)) s.ExplorerRememberDriveFolder = b;
@@ -123,9 +123,9 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.AddToLibraryFromExplorer), out v) && bool.TryParse(v, out b)) s.AddToLibraryFromExplorer = b;
         if (map.TryGetValue(nameof(AppSettings.AddToLibraryFromExternal), out v) && bool.TryParse(v, out b)) s.AddToLibraryFromExternal = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerLastFolder), out v)) s.ExplorerLastFolder = v;
-        if (map.TryGetValue(nameof(AppSettings.ExplorerFilterIndex), out v) && int.TryParse(v, out i)) s.ExplorerFilterIndex = Math.Clamp(i, 0, 4);
-        if (map.TryGetValue(nameof(AppSettings.ExplorerSortIndex), out v) && int.TryParse(v, out i)) s.ExplorerSortIndex = Math.Clamp(i, 0, 2);
-        if (map.TryGetValue(nameof(AppSettings.ExplorerCardScaleIndex), out v) && int.TryParse(v, out i)) s.ExplorerCardScaleIndex = Math.Clamp(i, 0, 3);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerFilterIndex), out v) && TryGetInt(v, out i)) s.ExplorerFilterIndex = Math.Clamp(i, 0, 4);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerSortIndex), out v) && TryGetInt(v, out i)) s.ExplorerSortIndex = Math.Clamp(i, 0, 2);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerCardScaleIndex), out v) && TryGetInt(v, out i)) s.ExplorerCardScaleIndex = Math.Clamp(i, 0, 3);
         if (map.TryGetValue(nameof(AppSettings.ExplorerDrivePathsJson), out v) && !string.IsNullOrWhiteSpace(v)) s.ExplorerDrivePathsJson = v;
         if (map.TryGetValue(nameof(AppSettings.ExplorerSidebarOpen), out v) && bool.TryParse(v, out b)) s.ExplorerSidebarOpen = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerBookmarksOpen), out v) && bool.TryParse(v, out b)) s.ExplorerBookmarksOpen = b;
@@ -134,7 +134,7 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.ExplorerShowFileSize), out v) && bool.TryParse(v, out b)) s.ExplorerShowFileSize = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerShowFoldersInGrid), out v) && bool.TryParse(v, out b)) s.ExplorerShowFoldersInGrid = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerIsDetailView), out v) && bool.TryParse(v, out b)) s.ExplorerIsDetailView = b;
-        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailScaleIndex), out v) && int.TryParse(v, out i)) s.ExplorerDetailScaleIndex = Math.Clamp(i, 0, 7);
+        if (map.TryGetValue(nameof(AppSettings.ExplorerDetailScaleIndex), out v) && TryGetInt(v, out i)) s.ExplorerDetailScaleIndex = Math.Clamp(i, 0, 7);
         if (map.TryGetValue(nameof(AppSettings.ExplorerSortDescending), out v) && bool.TryParse(v, out b)) s.ExplorerSortDescending = b;
         if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColImageWidth), out v) && TryGetFiniteDouble(v, out d)) s.ExplorerDetailColImageWidth = Math.Clamp(d, 40, 220);
         if (map.TryGetValue(nameof(AppSettings.ExplorerDetailColNameWidth), out v) && TryGetFiniteDouble(v, out d)) s.ExplorerDetailColNameWidth = Math.Clamp(d, 140, 1200);
@@ -147,15 +147,15 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.OcrTtsVoiceName), out v)) s.OcrTtsVoiceName = v;
         if (map.TryGetValue(nameof(AppSettings.OcrTtsLanguageFilter), out v)) s.OcrTtsLanguageFilter = v;
         if (map.TryGetValue(nameof(AppSettings.OcrTtsAudioOutputId), out v)) s.OcrTtsAudioOutputId = v;
-        if (map.TryGetValue(nameof(AppSettings.OcrTtsRate), out v) && int.TryParse(v, out i)) s.OcrTtsRate = Math.Clamp(i, -10, 10);
-        if (map.TryGetValue(nameof(AppSettings.OcrTtsVolume), out v) && int.TryParse(v, out i)) s.OcrTtsVolume = Math.Clamp(i, 0, 100);
-        if (map.TryGetValue(nameof(AppSettings.OcrTtsPitch), out v) && int.TryParse(v, out i)) s.OcrTtsPitch = Math.Clamp(i, -50, 50);
+        if (map.TryGetValue(nameof(AppSettings.OcrTtsRate), out v) && TryGetInt(v, out i)) s.OcrTtsRate = Math.Clamp(i, -10, 10);
+        if (map.TryGetValue(nameof(AppSettings.OcrTtsVolume), out v) && TryGetInt(v, out i)) s.OcrTtsVolume = Math.Clamp(i, 0, 100);
+        if (map.TryGetValue(nameof(AppSettings.OcrTtsPitch), out v) && TryGetInt(v, out i)) s.OcrTtsPitch = Math.Clamp(i, -50, 50);
         if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsVoiceName), out v)) s.OcrTranslatedTtsVoiceName = v;
         if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsLanguageFilter), out v)) s.OcrTranslatedTtsLanguageFilter = v;
         if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsAudioOutputId), out v)) s.OcrTranslatedTtsAudioOutputId = v;
-        if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsRate), out v) && int.TryParse(v, out i)) s.OcrTranslatedTtsRate = Math.Clamp(i, -10, 10);
-        if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsVolume), out v) && int.TryParse(v, out i)) s.OcrTranslatedTtsVolume = Math.Clamp(i, 0, 100);
-        if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsPitch), out v) && int.TryParse(v, out i)) s.OcrTranslatedTtsPitch = Math.Clamp(i, -50, 50);
+        if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsRate), out v) && TryGetInt(v, out i)) s.OcrTranslatedTtsRate = Math.Clamp(i, -10, 10);
+        if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsVolume), out v) && TryGetInt(v, out i)) s.OcrTranslatedTtsVolume = Math.Clamp(i, 0, 100);
+        if (map.TryGetValue(nameof(AppSettings.OcrTranslatedTtsPitch), out v) && TryGetInt(v, out i)) s.OcrTranslatedTtsPitch = Math.Clamp(i, -50, 50);
         if (map.TryGetValue(nameof(AppSettings.OcrLocalTranslateEnabled), out v) && bool.TryParse(v, out b)) s.OcrLocalTranslateEnabled = b;
         if (map.TryGetValue(nameof(AppSettings.OcrLocalTranslateModelId), out v)) s.OcrLocalTranslateModelId = v;
         if (map.TryGetValue(nameof(AppSettings.OcrLocalTranslateNllbSource), out v) && !string.IsNullOrWhiteSpace(v)) s.OcrLocalTranslateNllbSource = v;
@@ -163,18 +163,23 @@ public sealed class SettingsRepository
         if (map.TryGetValue(nameof(AppSettings.GuidedViewAutoTts), out v) && bool.TryParse(v, out b)) s.GuidedViewAutoTts = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewAutoTtsTranslate), out v) && bool.TryParse(v, out b)) s.GuidedViewAutoTtsTranslate = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewAutoAdvance), out v) && bool.TryParse(v, out b)) s.GuidedViewAutoAdvance = b;
-        if (map.TryGetValue(nameof(AppSettings.GuidedViewTtsBlockDelayMs), out v) && int.TryParse(v, out i)) s.GuidedViewTtsBlockDelayMs = Math.Clamp(i, 0, 60000);
-        if (map.TryGetValue(nameof(AppSettings.GuidedViewAdvanceDelayMs), out v) && int.TryParse(v, out i)) s.GuidedViewAdvanceDelayMs = Math.Clamp(i, 0, 60000);
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewTtsBlockDelayMs), out v) && TryGetInt(v, out i)) s.GuidedViewTtsBlockDelayMs = Math.Clamp(i, 0, 60000);
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewAdvanceDelayMs), out v) && TryGetInt(v, out i)) s.GuidedViewAdvanceDelayMs = Math.Clamp(i, 0, 60000);
         if (map.TryGetValue(nameof(AppSettings.GuidedViewLowercaseTts), out v) && bool.TryParse(v, out b)) s.GuidedViewLowercaseTts = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewShowTextHighlight), out v) && bool.TryParse(v, out b)) s.GuidedViewShowTextHighlight = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightColor), out v) && !string.IsNullOrWhiteSpace(v)) s.GuidedViewHighlightColor = v;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightThickness), out v) && TryGetFiniteDouble(v, out d)) s.GuidedViewHighlightThickness = Math.Clamp(d, 1.0, 8.0);
         if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightFillEnabled), out v) && bool.TryParse(v, out b)) s.GuidedViewHighlightFillEnabled = b;
         if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightFillColor), out v) && !string.IsNullOrWhiteSpace(v)) s.GuidedViewHighlightFillColor = v;
-        if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightFillOpacity), out v) && int.TryParse(v, out i)) s.GuidedViewHighlightFillOpacity = Math.Clamp(i, 0, 90);
+        if (map.TryGetValue(nameof(AppSettings.GuidedViewHighlightFillOpacity), out v) && TryGetInt(v, out i)) s.GuidedViewHighlightFillOpacity = Math.Clamp(i, 0, 90);
 
         return s;
     }
+
+    // DAT-08: parseo con cultura invariante para que el signo '-' ASCII no falle
+    // en culturas ICU cuyo NegativeSign es U+2212 u otro carácter no ASCII.
+    private static bool TryGetInt(string value, out int result)
+        => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out result);
 
     private static bool TryGetFiniteDouble(string value, out double result)
         => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out result) && double.IsFinite(result);

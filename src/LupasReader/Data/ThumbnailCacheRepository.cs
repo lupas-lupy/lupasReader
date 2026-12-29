@@ -83,6 +83,10 @@ public sealed class ThumbnailCacheRepository
                 WHERE NOT EXISTS (
                     SELECT 1 FROM Library
                     WHERE Library.FilePath = ThumbnailCache.FilePath {AppDatabase.PathCollation}
+                )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM SessionTabs
+                    WHERE SessionTabs.FilePath = ThumbnailCache.FilePath {AppDatabase.PathCollation}
                 );
                 """;
             deleted = cmd.ExecuteNonQuery();

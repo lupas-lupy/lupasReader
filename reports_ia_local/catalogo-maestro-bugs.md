@@ -35,15 +35,15 @@
 - [x] **DAT-05** 🔴 · `MoveCollection` crea huérfanos (padre inexistente), sin transacción, traga errores SQL — `LibraryRepository.cs:533-596`
 - [x] **DAT-06** 🔴 · `GetAll()` hace ~2.000 syscalls `Directory.Exists` con reader abierto — `LibraryRepository.cs:29-131`
 - [x] **DAT-07** 🔴 · TOCTOU de ruta canónica: duplicados por casing; `SaveEbookSettings` reinserta filas zombi `TotalPages=0` — `LibraryRepository.cs:163-279`
-- [ ] **DAT-08** 🟠 · `SettingsRepository.Load()` parsea enteros con cultura actual → falla en 57 culturas ICU — `SettingsRepository.cs:31-170`
-- [ ] **DAT-09** 🟠 · Etiquetas huérfanas tras Remove/RemoveMany/DeleteCollectionWithContents — `LibraryRepository.cs:281-344,718-770`
+- [x] **DAT-08** 🟠 · `SettingsRepository.Load()` parsea enteros con cultura actual → falla en 57 culturas ICU — `SettingsRepository.cs:31-170`
+- [x] **DAT-09** 🟠 · Etiquetas huérfanas tras Remove/RemoveMany/DeleteCollectionWithContents — `LibraryRepository.cs:281-344,718-770`
 - [x] **DAT-10** 🟠 · `CreateCollection`: `HasCustomCover=false` en existentes, TOCTOU, padre sin validar — `LibraryRepository.cs:475-531`
-- [ ] **DAT-11** 🟠 · `_upsertsSincePrune` sin sincronización entre workers de portadas — `ExplorerRepository.cs:96-100`
-- [ ] **DAT-12** 🟠 · Backup merge sobrescribe portadas de colecciones; anotaciones duplicadas; `ReadBackup` sin tope ni validaciones — `LibraryBackupService.cs:301-355,655-709`
-- [ ] **DAT-13** 🟡 · `EffectPresetRepository.Save` devuelve casing divergente en ON CONFLICT — `EffectPresetRepository.cs:49-74`
-- [ ] **DAT-14** 🟡 · `UpsertBookmark` sin validación de ruta vacía ni RETURNING — `ExplorerRepository.cs:211-230`
-- [ ] **DAT-15** 🟠 · Purge de huérfanos al inicio borra caché de portadas de pestañas efímeras — `ThumbnailCacheRepository.cs:60-84` *(LOC BIB-01)*
-- [ ] **DAT-16** 🟡 · Import `replace:true` no limpia `SessionTabs` → rutas fantasma al reiniciar — `LibraryBackupService.cs:386-396` *(LOC BIB-14)*
+- [x] **DAT-11** 🟠 · `_upsertsSincePrune` sin sincronización entre workers de portadas — `ExplorerRepository.cs:96-100`
+- [x] **DAT-12** 🟠 · Backup merge sobrescribe portadas de colecciones; anotaciones duplicadas; `ReadBackup` sin tope ni validaciones — `LibraryBackupService.cs:301-355,655-709`
+- [x] **DAT-13** 🟡 · `EffectPresetRepository.Save` devuelve casing divergente en ON CONFLICT — `EffectPresetRepository.cs:49-74`
+- [x] **DAT-14** 🟡 · `UpsertBookmark` sin validación de ruta vacía ni RETURNING — `ExplorerRepository.cs:211-230`
+- [x] **DAT-15** 🟠 · Purge de huérfanos al inicio borra caché de portadas de pestañas efímeras — `ThumbnailCacheRepository.cs:60-84` *(LOC BIB-01)*
+- [x] **DAT-16** 🟡 · Import `replace:true` no limpia `SessionTabs` → rutas fantasma al reiniciar — `LibraryBackupService.cs:386-396` *(LOC BIB-14)*
 - [x] **DAT-17** 🟡 · Índice único `UX_LibraryCollections_Parent_Name` creado fuera de la transacción de migración — `AppDatabase.cs:330-335` *(LOC BIB-13, complementa DAT-01)*
 - [x] **DAT-18** 🟡 · Snapshot de sesión marca varias pestañas biblioteca como `IsActive` → se pierde la activa real — `MainWindowViewModel.cs:1799-1814` *(LOC BIB-08, complementa SHL-01)*
 

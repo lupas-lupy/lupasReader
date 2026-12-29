@@ -313,6 +313,7 @@ public sealed class LibraryRepository
             cmdNotes.Parameters.AddWithValue("$fp", filePath);
             cmdNotes.ExecuteNonQuery();
         }
+        CleanupOrphanTags(conn, tx);
         tx.Commit();
     }
 
@@ -341,6 +342,7 @@ public sealed class LibraryRepository
             cmd.Parameters.AddWithValue("$fp", fp);
             cmd.ExecuteNonQuery();
         }
+        CleanupOrphanTags(conn, tx);
         tx.Commit();
     }
 
@@ -813,6 +815,7 @@ public sealed class LibraryRepository
             cmd.ExecuteNonQuery();
         }
 
+        CleanupOrphanTags(conn, tx);
         tx.Commit();
     }
 
