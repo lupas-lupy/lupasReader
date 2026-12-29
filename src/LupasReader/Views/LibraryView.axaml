@@ -288,7 +288,7 @@
     <!-- GRID DE TARJETAS (COLECCIONES + OBRAS) -->
     <ScrollViewer x:Name="LibraryScroll"
                   Grid.Row="2"
-                  IsVisible="{Binding !Library.IsEmpty}"
+                  IsVisible="{Binding Library.ShowCardsGrid}"
                   HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto"
                   PointerPressed="LibraryBackground_PointerPressed">

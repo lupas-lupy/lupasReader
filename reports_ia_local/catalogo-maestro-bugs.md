@@ -169,11 +169,11 @@
 ## 7. Biblioteca y explorador (17 + 2)
 
 - [x] **LIB-01** 🔴 · Mutación cross-thread de ObservableCollection y `ConfigureAwait(false)` al añadir a biblioteca desde Explorador — `ExplorerViewModel.cs:2167-2519`
-- [ ] **LIB-02** 🟠 · Carrera de cancelación deja tarjetas permanentemente sin portada — `ExplorerViewModel.cs:1324-1663`
-- [ ] **LIB-03** 🟠 · `IsLibraryLoading` atascado si `Refresh()` síncrono interrumpe a `RefreshAsync()` — `LibraryViewModel.cs:822-856`
-- [ ] **LIB-04** 🟠 · `LibraryScroll` intercepta clics del botón "Inicio" en estado vacío — `LibraryView.axaml:239-270`
-- [ ] **LIB-05** 🟠 · 6 defectos de ciclo de vida FileSystemWatcher/carga incremental en Explorer — `ExplorerViewModel.cs:200-3140`
-- [ ] **LIB-06** 🟠 · Data race leyendo diccionarios mutables desde ThreadPool (collages 2×2) — `LibraryViewModel.cs:346-1340`
+- [x] **LIB-02** 🟠 · Carrera de cancelación deja tarjetas permanentemente sin portada — `ExplorerViewModel.cs:1324-1663`
+- [x] **LIB-03** 🟠 · `IsLibraryLoading` atascado si `Refresh()` síncrono interrumpe a `RefreshAsync()` — `LibraryViewModel.cs:822-856`
+- [x] **LIB-04** 🟠 · `LibraryScroll` intercepta clics del botón "Inicio" en estado vacío — `LibraryView.axaml:239-270`
+- [x] **LIB-05** 🟠 · 6 defectos de ciclo de vida FileSystemWatcher/carga incremental en Explorer — `ExplorerViewModel.cs:200-3140`
+- [x] **LIB-06** 🟠 · Data race leyendo diccionarios mutables desde ThreadPool (collages 2×2) — `LibraryViewModel.cs:346-1340`
 - [ ] **LIB-07** 🟡 · Selector de tamaño de tarjetas no persiste ni notifica `CardScaleChanged` — `LibraryView.axaml:186-197`
 - [ ] **LIB-08** 🟡 · DriveComboBox queda en blanco tras Refrescar — `ExplorerViewModel.cs:536-553`
 - [ ] **LIB-09** 🟡 · Zoom en Vista Detalle sobrescribe permanentemente el ancho de columna — `ExplorerView.axaml.cs:48-63`
@@ -185,7 +185,7 @@
 - [ ] **LIB-15** 🟡 · `DispatcherTimer` de búsqueda no se detiene en Dispose — `LibraryViewModel.cs:740-825`
 - [ ] **LIB-16** 🟡 · Breadcrumb raíz vacío en Linux/macOS; progreso "Leídos" inconsistente — `ExplorerViewModel.cs`
 - [ ] **LIB-17** 🟡 · Symlink roto aborta enumeración; doble snapshot; splitter; scroll no reseteado — varios
-- [ ] **LIB-18** 🟠 · SQLite síncrono en hilo UI en operaciones de usuario (favorite, remove, bookmarks, ctors) — `LibraryViewModel.cs:1610-2549` y otros *(LOC BIB-03)*
+- [x] **LIB-18** 🟠 · SQLite síncrono en hilo UI en operaciones de usuario (favorite, remove, bookmarks, ctors) — `LibraryViewModel.cs:1610-2549` y otros *(LOC BIB-03)*
 - [ ] **LIB-19** 🟡 · `CoverPickerRows` con `Skip(i).Take(...)` → O(n²) — `LibraryViewModel.cs:2408-2409` *(LOC BIB-12)*
 
 ## 8. Shell, pestañas, ajustes, atajos, arranque y estilos (27 + 6)

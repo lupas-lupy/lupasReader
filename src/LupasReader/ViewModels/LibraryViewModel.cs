@@ -633,9 +633,16 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private long? _currentCollectionId;
     [ObservableProperty] private string _currentCollectionName = "";
 
-    [ObservableProperty] private bool _isEmpty = true;
-    [ObservableProperty] private bool _hasNoVisibleItems;
-    [ObservableProperty] private bool _isLibraryLoading;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowCardsGrid))]
+    private bool _isEmpty = true;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowCardsGrid))]
+    private bool _hasNoVisibleItems;
+    public bool ShowCardsGrid => !IsEmpty && !HasNoVisibleItems && !IsLibraryLoading;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowCardsGrid))]
+    private bool _isLibraryLoading;
     private int _refreshGeneration;
     [ObservableProperty] private string _emptyVisibleMessage = "";
     [ObservableProperty] private int _cardScaleIndex;
@@ -870,6 +877,8 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     public void Refresh()
     {
         _refreshGeneration++;
+        // LIB-03: limpiar IsLibraryLoading si Refresh() interrumpe a RefreshAsync().
+        IsLibraryLoading = false;
         ApplyRefreshSnapshot(_libraryRepo.GetAll(), _libraryRepo.GetCoveredPaths(), _libraryRepo.GetAllCollections());
     }
 
@@ -1285,63 +1294,73 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     /// resuelven en un hilo en segundo plano cuando la tarjeta se materializa
     /// (PERF-06: sin BLOBs en el listado ni lecturas en el hilo UI).
     /// </summary>
-    private Func<IReadOnlyList<byte[]>> CreateAutoPreviewCoverFetcher(long collectionId)
+    internal Func<IReadOnlyList<byte[]>> CreateAutoPreviewCoverFetcher(long collectionId)
     {
+        // LIB-06: fotografiar las hasta 4 fuentes de portada en el hilo de UI para que el
+        // ThreadPool no lea jamás diccionarios mutables del ViewModel (_coveredEntryPathsByCollection, etc.).
+        var snapshot = new List<(long? CollectionCoverId, string? EntryPath)>(4);
+        var seenPaths = new HashSet<string>(_coveredPaths.Comparer);
+
+        void SnapshotCollectionCover(long colId)
+        {
+            if (snapshot.Count >= 4) return;
+            snapshot.Add((colId, null));
+        }
+
+        void SnapshotEntryPath(string? path)
+        {
+            if (snapshot.Count >= 4 || string.IsNullOrEmpty(path) || !seenPaths.Add(path)) return;
+            snapshot.Add((null, path));
+        }
+
+        foreach (var child in GetDirectChildCollections(collectionId))
+        {
+            if (snapshot.Count >= 4) break;
+            if (child.HasCustomCover)
+            {
+                SnapshotCollectionCover(child.Id);
+                continue;
+            }
+            SnapshotEntryPath(FindFirstCoveredPathInSubtree(child.Id));
+        }
+
+        if (snapshot.Count < 4 && _coveredEntryPathsByCollection.TryGetValue(collectionId, out var directPaths))
+        {
+            foreach (var path in directPaths)
+            {
+                SnapshotEntryPath(path);
+                if (snapshot.Count >= 4) break;
+            }
+        }
+
+        if (snapshot.Count < 4)
+        {
+            foreach (var descId in GetDescendantCollectionIds(collectionId))
+            {
+                if (descId == collectionId) continue;
+                if (!_coveredEntryPathsByCollection.TryGetValue(descId, out var descPaths)) continue;
+                foreach (var path in descPaths)
+                {
+                    SnapshotEntryPath(path);
+                    if (snapshot.Count >= 4) break;
+                }
+                if (snapshot.Count >= 4) break;
+            }
+        }
+
         var repo = _libraryRepo;
         return () =>
         {
-            var covers = new List<byte[]>(4);
-            var seenPaths = new HashSet<string>(_coveredPaths.Comparer);
-
-            void AddInline(byte[]? bytes)
+            var covers = new List<byte[]>(snapshot.Count);
+            foreach (var (colCoverId, entryPath) in snapshot)
             {
-                if (covers.Count >= 4 || bytes is not { Length: > 0 }) return;
-                covers.Add(bytes);
-            }
-
-            void AddPath(string? path)
-            {
-                if (covers.Count >= 4 || string.IsNullOrEmpty(path) || !seenPaths.Add(path)) return;
-                var bytes = repo.GetCoverBytes(path);
+                if (covers.Count >= 4) break;
+                byte[]? bytes = colCoverId.HasValue
+                    ? repo.GetCollectionCover(colCoverId.Value)
+                    : (entryPath is not null ? repo.GetCoverBytes(entryPath) : null);
                 if (bytes is { Length: > 0 })
                     covers.Add(bytes);
             }
-
-            foreach (var child in GetDirectChildCollections(collectionId))
-            {
-                if (covers.Count >= 4) break;
-                if (child.HasCustomCover)
-                {
-                    AddInline(repo.GetCollectionCover(child.Id));
-                    continue;
-                }
-                AddPath(FindFirstCoveredPathInSubtree(child.Id));
-            }
-
-            if (covers.Count < 4 && _coveredEntryPathsByCollection.TryGetValue(collectionId, out var directPaths))
-            {
-                foreach (var path in directPaths)
-                {
-                    AddPath(path);
-                    if (covers.Count >= 4) break;
-                }
-            }
-
-            if (covers.Count < 4)
-            {
-                foreach (var descId in GetDescendantCollectionIds(collectionId))
-                {
-                    if (descId == collectionId) continue;
-                    if (!_coveredEntryPathsByCollection.TryGetValue(descId, out var descPaths)) continue;
-                    foreach (var path in descPaths)
-                    {
-                        AddPath(path);
-                        if (covers.Count >= 4) break;
-                    }
-                    if (covers.Count >= 4) break;
-                }
-            }
-
             return covers;
         };
     }
@@ -1602,13 +1621,29 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     // ACCIONES SOBRE OBRAS (INDIVIDUAL Y LOTE)
     // ═══════════════════════════════════════════════════════════════
 
+    private Task _pendingWriteTask = Task.CompletedTask;
+    internal Task WaitForPendingWritesAsync() => _pendingWriteTask;
+
+    private void EnqueueBackgroundWrite(Action work, string errorContext)
+    {
+        var prev = _pendingWriteTask;
+        _pendingWriteTask = Task.Run(async () =>
+        {
+            try { await prev.ConfigureAwait(false); } catch { }
+            try { work(); }
+            catch (Exception ex) { _log.Error("Library", errorContext, ex); }
+        });
+    }
+
     private void ToggleSingleFavorite(string filePath)
     {
         var entry = _allEntries.FirstOrDefault(e => string.Equals(e.FilePath, filePath, StringComparison.OrdinalIgnoreCase));
         if (entry is null) return;
         bool newValue = !entry.IsFavorite;
-        _libraryRepo.SetFavorite(entry.FilePath, newValue);
+        string targetPath = entry.FilePath;
         entry.IsFavorite = newValue;
+        // LIB-18: persistir en segundo plano sin bloquear el hilo de UI.
+        EnqueueBackgroundWrite(() => _libraryRepo.SetFavorite(targetPath, newValue), "Error al cambiar favorito");
         ToastRequested?.Invoke(_loc[newValue ? "toast.favoriteAdded" : "toast.favoriteRemoved"]);
 
         // Con el filtro "solo favoritos" activo, el conjunto visible cambia:
@@ -2546,8 +2581,21 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
 
     private void RemoveEntry(string filePath)
     {
-        _libraryRepo.Remove(filePath);
-        Refresh();
+        _pendingWriteTask = RemoveEntryAsync(filePath);
+    }
+
+    private async Task RemoveEntryAsync(string filePath)
+    {
+        try
+        {
+            await Task.Run(() => _libraryRepo.Remove(filePath));
+        }
+        catch (Exception ex)
+        {
+            _log.Error("Library", "Error al quitar elemento de la biblioteca", ex);
+            return;
+        }
+        await RefreshAsync();
     }
 
     public void ClearAll()

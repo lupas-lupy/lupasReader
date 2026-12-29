@@ -1345,17 +1345,19 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                     {
                         var bmp = DecodeUiBitmap(cached);
                         item.CoverQueuedOrLoaded = true;
-                        item.CoverLoadedOrAttempted = true;
                         int currentDone = Interlocked.Increment(ref done);
                         Dispatcher.UIThread.Post(() =>
                         {
+                            // LIB-02: solo marcar CoverLoadedOrAttempted cuando el hilo de UI acepta
+                            // el resultado, y no pisar un resultado previo al cancelar.
                             if (ct.IsCancellationRequested || _disposed)
                             {
                                 bmp?.Dispose();
-                                item.CoverLoadedOrAttempted = false;
-                                item.CoverQueuedOrLoaded = false;
+                                if (!item.CoverLoadedOrAttempted)
+                                    item.CoverQueuedOrLoaded = false;
                                 return;
                             }
+                            item.CoverLoadedOrAttempted = true;
                             if (bmp is not null) item.CoverImage = bmp;
                             CoverProgressText = CoverCaption(currentDone, total);
                         });
@@ -1435,12 +1437,11 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                         if (cancelled || ct.IsCancellationRequested)
                         {
                             bmp?.Dispose();
-                            next.CoverQueuedOrLoaded = false;
-                            next.CoverLoadedOrAttempted = false;
+                            if (!next.CoverLoadedOrAttempted)
+                                next.CoverQueuedOrLoaded = false;
                             break;
                         }
 
-                        next.CoverLoadedOrAttempted = true;
                         int currentDone = Interlocked.Increment(ref done);
                         var target = next;
                         var finalBmp = bmp;
@@ -1449,10 +1450,11 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                             if (ct.IsCancellationRequested || _disposed)
                             {
                                 finalBmp?.Dispose();
-                                target.CoverLoadedOrAttempted = false;
-                                target.CoverQueuedOrLoaded = false;
+                                if (!target.CoverLoadedOrAttempted)
+                                    target.CoverQueuedOrLoaded = false;
                                 return;
                             }
+                            target.CoverLoadedOrAttempted = true;
                             if (finalBmp is not null) target.CoverImage = finalBmp;
                             CoverProgressText = CoverCaption(currentDone, total);
                         });
@@ -1647,34 +1649,33 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
                         if (cancelled || ct.IsCancellationRequested)
                         {
                             DisposeBitmapsDelayed(bitmaps);
-                            next.PreviewQueuedOrLoaded = false;
-                            next.PreviewLoadedOrAttempted = false;
+                            if (!next.PreviewLoadedOrAttempted)
+                                next.PreviewQueuedOrLoaded = false;
                             break;
                         }
 
-                        next.PreviewLoadedOrAttempted = true;
-                        if (bitmaps.Count > 0)
+                        var target = next;
+                        int doneNow = Interlocked.Increment(ref doneFolders);
+                        Dispatcher.UIThread.Post(() =>
                         {
-                            var target = next;
-                            Dispatcher.UIThread.Post(() =>
+                            if (ct.IsCancellationRequested || _disposed)
                             {
-                                if (ct.IsCancellationRequested || _disposed)
-                                {
-                                    DisposeBitmapsDelayed(bitmaps);
-                                    target.PreviewLoadedOrAttempted = false;
+                                DisposeBitmapsDelayed(bitmaps);
+                                if (!target.PreviewLoadedOrAttempted)
                                     target.PreviewQueuedOrLoaded = false;
-                                    return;
-                                }
+                                return;
+                            }
+                            target.PreviewLoadedOrAttempted = true;
+                            if (bitmaps.Count > 0)
+                            {
                                 var old = target.PreviewCovers.ToArray();
                                 target.PreviewCovers.Clear();
                                 foreach (var b in bitmaps)
                                     target.PreviewCovers.Add(b);
                                 DisposeBitmapsDelayed(old);
-                            });
-                        }
-
-                        int doneNow = Interlocked.Increment(ref doneFolders);
-                        Dispatcher.UIThread.Post(() => { if (!ct.IsCancellationRequested && !_disposed) FolderProgressText = FolderCaption(doneNow, totalFolders); });
+                            }
+                            FolderProgressText = FolderCaption(doneNow, totalFolders);
+                        });
                     }
                 }, ct)).ToArray();
 
@@ -2676,8 +2677,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     private void SetupWatcher(string fullPath)
     {
+        if (_disposed) return;
         try
         {
+            _watcherDebounce?.Stop();
             while (_pendingFsChanges.TryDequeue(out _)) { }
             _pendingChangedPaths.Clear();
             _watcherNeedsFullReload = false;
@@ -2713,12 +2716,14 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     private void OnFsError(object sender, ErrorEventArgs e)
     {
+        if (_disposed) return;
         _watcherNeedsFullReload = true;
         ScheduleWatcherFlush();
     }
 
     private void OnFsChanged(object sender, FileSystemEventArgs e)
     {
+        if (_disposed) return;
         if (e.ChangeType == WatcherChangeTypes.Changed)
         {
             if (!_pendingChangedPaths.TryAdd(e.FullPath, 0))
@@ -2737,14 +2742,17 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     private void ScheduleWatcherFlush()
     {
+        if (_disposed) return;
         Dispatcher.UIThread.Post(() =>
         {
+            if (_disposed) return;
             if (_watcherDebounce is null)
             {
                 _watcherDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
                 _watcherDebounce.Tick += (_, _) =>
                 {
                     _watcherDebounce.Stop();
+                    if (_disposed) return;
                     ProcessPendingFsChanges();
                 };
             }
@@ -2758,6 +2766,11 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     internal void ProcessPendingFsChanges()
     {
+        if (_disposed)
+        {
+            while (_pendingFsChanges.TryDequeue(out _)) { }
+            return;
+        }
         if (string.IsNullOrEmpty(CurrentPath) || !Directory.Exists(CurrentPath))
         {
             while (_pendingFsChanges.TryDequeue(out _)) { }
@@ -2795,6 +2808,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             return !string.IsNullOrEmpty(parent) &&
                    string.Equals(NormalizeDirPath(parent), dirNorm, StringComparison.OrdinalIgnoreCase);
         }
+
+        // LIB-05: descartar eventos rezagados que no pertenecen a CurrentPath.
+        batch.RemoveAll(c => !IsDirectChild(c.FullPath) && !IsDirectChild(c.OldFullPath));
+        if (batch.Count == 0) return;
 
         void RemovePath(string path)
         {
