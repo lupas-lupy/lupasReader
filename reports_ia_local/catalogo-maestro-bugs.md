@@ -69,12 +69,12 @@
 
 ## 4. IA local: OCR, traducción, TTS, audio y diccionarios (16 + 14)
 
-- [ ] **AI-01** 🔴 · Use-after-free nativo en OCR ONNX al vencer timeout de 120 s (lease liberado con Run huérfano vivo) — `OnnxOcrService.cs:382-460`
-- [ ] **AI-02** 🔴 · Fuga de `InferenceSession` nativa en `Acquire` ante carrera con Dispose — `OnnxOcrService.cs:130-211`
-- [ ] **AI-03** 🔴 · Race `Acquire` vs Refresh/evicción: NRE/KeyNotFoundException — `OnnxOcrService.cs:120-231`
-- [ ] **AI-04** 🔴 · Carrera Speak/EnqueuePcm16 en Sherpa: audio obsoleto y resaltado desincronizado — `SherpaTtsService.cs:346-456`
-- [ ] **AI-05** 🔴 · `Dispose()` prematuro de `_playCts` en Sherpa → ObjectDisposedException — `SherpaTtsService.cs:358-538`
-- [ ] **AI-06** 🔴 · Finalizador de OpenAlAudioPlayer accede a objeto manejado finalizable + fuga de buffers/dispositivo — `OpenAlAudioPlayer.cs:468-505`
+- [x] **AI-01** 🔴 · Use-after-free nativo en OCR ONNX al vencer timeout de 120 s (lease liberado con Run huérfano vivo) — `OnnxOcrService.cs:382-460`
+- [x] **AI-02** 🔴 · Fuga de `InferenceSession` nativa en `Acquire` ante carrera con Dispose — `OnnxOcrService.cs:130-211`
+- [x] **AI-03** 🔴 · Race `Acquire` vs Refresh/evicción: NRE/KeyNotFoundException — `OnnxOcrService.cs:120-231`
+- [x] **AI-04** 🔴 · Carrera Speak/EnqueuePcm16 en Sherpa: audio obsoleto y resaltado desincronizado — `SherpaTtsService.cs:346-456`
+- [x] **AI-05** 🔴 · `Dispose()` prematuro de `_playCts` en Sherpa → ObjectDisposedException — `SherpaTtsService.cs:358-538`
+- [x] **AI-06** 🔴 · Finalizador de OpenAlAudioPlayer accede a objeto manejado finalizable + fuga de buffers/dispositivo — `OpenAlAudioPlayer.cs:468-505`
 - [ ] **AI-07** 🟠 · `_paused` sin volatile; timeout global que trunca frases en pausas largas — `OpenAlAudioPlayer.cs:28,219-273`
 - [ ] **AI-08** 🟠 · Lectura fuera de límites en `ParseNullTerminatedDeviceList` (entornos sin audio) — `OpenAlAudioPlayer.cs:75-87`
 - [ ] **AI-09** 🟠 · Fuga de `SKBitmap` en `WindowsOcrService` si `Task.Run` se cancela antes de arrancar — `WindowsOcrService.cs:112-127`

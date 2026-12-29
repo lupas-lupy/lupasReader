@@ -32,6 +32,8 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
     // Mirror of the OpenAL buffer queue (same order) so we can tell which tagged chunk is
     // currently audible and how far into it playback is.
     private readonly Queue<(int Tag, int SampleCount)> _queuedInfo = new();
+    // AI-06: rastreo de todos los buffer IDs vivos para garantizar su liberación al cerrar.
+    private readonly HashSet<uint> _liveBuffers = new();
 
     private const int AlcAllDevicesSpecifier = 0x1013;
     private const int AlcDeviceSpecifier = 0x1005;
@@ -261,6 +263,7 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
                         return;
                     }
 
+                    _liveBuffers.Add(buf);
                     _queuedInfo.Enqueue((tag, samples.Length));
 
                     if (!_paused)
@@ -421,6 +424,8 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
             _al.SourceUnqueueBuffers(_source, count, bufs);
             if (_al.GetError() != AudioError.NoError) return 0;
             _al.DeleteBuffers(count, bufs);
+            for (int i = 0; i < count; i++)
+                _liveBuffers.Remove(bufs[i]);
             return count;
         }
 
@@ -433,6 +438,8 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
                 _al.SourceUnqueueBuffers(_source, count, bufs);
                 if (_al.GetError() != AudioError.NoError) return 0;
                 _al.DeleteBuffers(count, bufs);
+                for (int i = 0; i < count; i++)
+                    _liveBuffers.Remove(bufs[i]);
                 return count;
             }
         }
@@ -448,13 +455,38 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
         {
             if (_al is not null && _source != 0)
             {
-                Stop();
-                _al.DeleteSource(_source);
+                try
+                {
+                    _al.SourceStop(_source);
+                    _al.GetSourceProperty(_source, GetSourceInteger.BuffersQueued, out int queued);
+                    UnqueueAndDeleteBuffersLocked(queued);
+                }
+                catch { }
+                try { _al.DeleteSource(_source); } catch { }
             }
         }
         catch { }
         _source = 0;
         _queuedInfo.Clear();
+
+        // AI-06: liberar cualquier buffer restante si algún SourceUnqueueBuffers previo falló.
+        if (_al is not null && _liveBuffers.Count > 0)
+        {
+            foreach (uint buf in _liveBuffers)
+            {
+                try
+                {
+                    uint b = buf;
+                    _al.DeleteBuffers(1, &b);
+                }
+                catch { }
+            }
+            _liveBuffers.Clear();
+        }
+        else
+        {
+            _liveBuffers.Clear();
+        }
 
         if (_alc is not null)
         {
@@ -484,48 +516,15 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
         else Trace.TraceWarning(ex is null ? $"[OpenAL] {message}" : $"[OpenAL] {message}: {ex.Message}");
     }
 
-    ~OpenAlAudioPlayer() => Dispose(disposing: false);
-
+    // AI-06: sin finalizador para no acceder a objetos manejados finalizables (_alc/_al)
+    // durante la fase de finalización de .NET; la limpieza se hace de forma determinista en Dispose().
     public void Dispose()
     {
-        Dispose(disposing: true);
-        GC.SuppressFinalize(this);
-    }
-
-    private void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            lock (_sync)
-            {
-                if (_disposed) return;
-                _disposed = true;
-                CloseDeviceLocked();
-            }
-        }
-        else
+        lock (_sync)
         {
             if (_disposed) return;
             _disposed = true;
-            try
-            {
-                if (_alc is not null)
-                {
-                    if (_context != null)
-                    {
-                        try { _alc.MakeContextCurrent(null); } catch { }
-                        try { _alc.DestroyContext(_context); } catch { }
-                    }
-                    if (_device != null)
-                    {
-                        try { _alc.CloseDevice(_device); } catch { }
-                    }
-                }
-            }
-            catch { }
-            _context = null;
-            _device = null;
-            _source = 0;
+            CloseDeviceLocked();
         }
     }
 }

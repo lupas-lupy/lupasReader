@@ -69,6 +69,17 @@ internal readonly struct SessionLease<TSession> : IDisposable where TSession : c
 
     public TSession Value => _value ?? throw new ObjectDisposedException(nameof(SessionLease<TSession>));
 
+    internal bool TryClone(out SessionLease<TSession> clone)
+    {
+        if (_holder is not null && _value is not null && _holder.TryAddRef())
+        {
+            clone = new SessionLease<TSession>(_holder, _value);
+            return true;
+        }
+        clone = default;
+        return false;
+    }
+
     public void Dispose()
     {
         _holder?.Release();
@@ -106,127 +117,144 @@ internal sealed class OnnxSessionPool<TSession> : IDisposable where TSession : c
         Func<string, TSession> detFactory,
         Func<string, (TSession Session, IReadOnlyList<string> Charset)> recFactory)
     {
-        // Camino rápido: todo cacheado → solo refs bajo el lock (sin trabajo nativo).
-        lock (_sync)
+        while (true)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-
-            if (_detSession is not null &&
-                string.Equals(_loadedDetPath, detPath, StringComparison.OrdinalIgnoreCase) &&
-                _recSessions.TryGetValue(recPath, out var cachedRec) &&
-                TryAddLeasesLocked(_detSession, cachedRec.Session, out var fastDet, out var fastRec))
-            {
-                return (new SessionLease<TSession>(_detSession, fastDet),
-                        new SessionLease<TSession>(cachedRec.Session, fastRec),
-                        cachedRec.Charset);
-            }
-        }
-
-        // Camino lento (CONC-06): las factories crean sesiones nativas FUERA del
-        // lock (tardan segundos); el lock solo protege publicación y refs.
-        bool detMiss;
-        bool recMiss;
-        lock (_sync)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            detMiss = _detSession is null || !string.Equals(_loadedDetPath, detPath, StringComparison.OrdinalIgnoreCase);
-            recMiss = !_recSessions.ContainsKey(recPath);
-        }
-
-        TSession? newDet = null;
-        TSession? newRec = null;
-        IReadOnlyList<string>? newCharset = null;
-
-        if (detMiss) newDet = detFactory(detPath);
-        try
-        {
-            if (recMiss) (newRec, newCharset) = recFactory(recPath);
-        }
-        catch
-        {
-            // recFactory lanzó: la det recién creada nunca se publicó; liberarla.
-            newDet?.Dispose();
-            throw;
-        }
-
-        RefCountedSession<TSession>? oldDetToRelease = null;
-        List<TSession> orphans = [];
-        List<RefCountedSession<TSession>> toEvict = [];
-        RefCountedSession<TSession> detHolder;
-        RefCountedSession<TSession> recHolder;
-        TSession detValue;
-        TSession recValue;
-        IReadOnlyList<string> charset;
-
-        try
-        {
+            // Camino rápido: todo cacheado → solo refs bajo el lock (sin trabajo nativo).
             lock (_sync)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
 
-                if (newDet is not null)
+                if (_detSession is not null &&
+                    string.Equals(_loadedDetPath, detPath, StringComparison.OrdinalIgnoreCase) &&
+                    _recSessions.TryGetValue(recPath, out var cachedRec) &&
+                    TryAddLeasesLocked(_detSession, cachedRec.Session, out var fastDet, out var fastRec))
                 {
-                    if (_detSession is null || !string.Equals(_loadedDetPath, detPath, StringComparison.OrdinalIgnoreCase))
-                    {
-                        oldDetToRelease = _detSession;
-                        _detSession = new RefCountedSession<TSession>(newDet);
-                        _loadedDetPath = detPath;
-                    }
-                    else
-                    {
-                        orphans.Add(newDet); // otra thread publicó la det de esta ruta
-                    }
+                    return (new SessionLease<TSession>(_detSession, fastDet),
+                            new SessionLease<TSession>(cachedRec.Session, fastRec),
+                            cachedRec.Charset);
                 }
+            }
 
-                if (newRec is not null)
+            // Camino lento (CONC-06): las factories crean sesiones nativas FUERA del
+            // lock (tardan segundos); el lock solo protege publicación y refs.
+            bool detMiss;
+            bool recMiss;
+            lock (_sync)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                detMiss = _detSession is null || !string.Equals(_loadedDetPath, detPath, StringComparison.OrdinalIgnoreCase);
+                recMiss = !_recSessions.ContainsKey(recPath);
+            }
+
+            TSession? newDet = null;
+            TSession? newRec = null;
+            IReadOnlyList<string>? newCharset = null;
+
+            if (detMiss) newDet = detFactory(detPath);
+            try
+            {
+                if (recMiss) (newRec, newCharset) = recFactory(recPath);
+            }
+            catch
+            {
+                // recFactory lanzó: la det recién creada nunca se publicó; liberarla.
+                try { newDet?.Dispose(); } catch { }
+                throw;
+            }
+
+            RefCountedSession<TSession>? oldDetToRelease = null;
+            List<TSession> orphans = [];
+            List<RefCountedSession<TSession>> toEvict = [];
+            RefCountedSession<TSession>? detHolder = null;
+            RefCountedSession<TSession>? recHolder = null;
+            TSession detValue = null!;
+            TSession recValue = null!;
+            IReadOnlyList<string> charset = [];
+            bool acquired = false;
+
+            try
+            {
+                lock (_sync)
                 {
-                    if (!_recSessions.ContainsKey(recPath))
-                        _recSessions[recPath] = (new RefCountedSession<TSession>(newRec), newCharset!);
-                    else
-                        orphans.Add(newRec); // otra thread publicó el rec de esta ruta
-                }
+                    ObjectDisposedException.ThrowIf(_disposed, this);
 
-                detHolder = _detSession!;
-                var recEntry = _recSessions[recPath];
-                recHolder = recEntry.Session;
-                charset = recEntry.Charset;
-
-                if (!TryAddLeasesLocked(detHolder, recHolder, out detValue, out recValue))
-                    throw new ObjectDisposedException(nameof(OnnxSessionPool<TSession>));
-
-                // CONC-07: evicción LRU simple — conservar como máximo MaxCachedRecSessions
-                // recognizers; solo se evictan los que no tienen leases activos (Count==1).
-                if (_recSessions.Count > MaxCachedRecSessions)
-                {
-                    foreach (var kv in _recSessions.ToList())
+                    if (newDet is not null)
                     {
-                        if (_recSessions.Count <= MaxCachedRecSessions) break;
-                        if (ReferenceEquals(kv.Value.Session, recHolder)) continue;
-                        if (kv.Value.Session.Count != 1) continue; // leases activos: no tocar
-                        toEvict.Add(kv.Value.Session);
-                        _recSessions.Remove(kv.Key);
+                        if (_detSession is null || !string.Equals(_loadedDetPath, detPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            oldDetToRelease = _detSession;
+                            _detSession = new RefCountedSession<TSession>(newDet);
+                            _loadedDetPath = detPath;
+                        }
+                        else
+                        {
+                            orphans.Add(newDet); // otra thread publicó la det de esta ruta
+                        }
+                        newDet = null;
+                    }
+
+                    if (newRec is not null)
+                    {
+                        if (!_recSessions.ContainsKey(recPath))
+                            _recSessions[recPath] = (new RefCountedSession<TSession>(newRec), newCharset!);
+                        else
+                            orphans.Add(newRec); // otra thread publicó el rec de esta ruta
+                        newRec = null;
+                    }
+
+                    // AI-03: Refresh() o una evicción pueden haber quitado det/rec entre
+                    // el check y la publicación; si falta alguno, reintentar el bucle.
+                    if (_detSession is not null &&
+                        string.Equals(_loadedDetPath, detPath, StringComparison.OrdinalIgnoreCase) &&
+                        _recSessions.TryGetValue(recPath, out var recEntry) &&
+                        TryAddLeasesLocked(_detSession, recEntry.Session, out detValue, out recValue))
+                    {
+                        detHolder = _detSession;
+                        recHolder = recEntry.Session;
+                        charset = recEntry.Charset;
+                        acquired = true;
+
+                        // CONC-07: evicción LRU simple — conservar como máximo MaxCachedRecSessions
+                        // recognizers; solo se evictan los que no tienen leases activos (Count==1).
+                        if (_recSessions.Count > MaxCachedRecSessions)
+                        {
+                            foreach (var kv in _recSessions.ToList())
+                            {
+                                if (_recSessions.Count <= MaxCachedRecSessions) break;
+                                if (ReferenceEquals(kv.Value.Session, recHolder)) continue;
+                                if (kv.Value.Session.Count != 1) continue; // leases activos: no tocar
+                                toEvict.Add(kv.Value.Session);
+                                _recSessions.Remove(kv.Key);
+                            }
+                        }
                     }
                 }
             }
-        }
-        catch
-        {
-            // CONC-02: liberar la det anterior y las huérfanas en la ruta de error.
+            catch
+            {
+                // AI-02: liberar cualquier sesión aún no transferida (p. ej. si Dispose()
+                // corrió mientras las factories estaban fuera del lock), oldDet y huérfanas.
+                try { newDet?.Dispose(); } catch { }
+                try { newRec?.Dispose(); } catch { }
+                oldDetToRelease?.Release();
+                foreach (var orphan in orphans)
+                {
+                    try { orphan.Dispose(); } catch { }
+                }
+                throw;
+            }
+
             oldDetToRelease?.Release();
             foreach (var orphan in orphans)
             {
                 try { orphan.Dispose(); } catch { }
             }
-            throw;
+            foreach (var evicted in toEvict)
+                evicted.Release();
+
+            if (acquired)
+                return (new SessionLease<TSession>(detHolder!, detValue), new SessionLease<TSession>(recHolder!, recValue), charset);
         }
-
-        oldDetToRelease?.Release();
-        foreach (var orphan in orphans)
-            orphan.Dispose();
-        foreach (var evicted in toEvict)
-            evicted.Release();
-
-        return (new SessionLease<TSession>(detHolder, detValue), new SessionLease<TSession>(recHolder, recValue), charset);
     }
 
     /// <summary>Toma refs de ambas sesiones bajo el lock; ante fallo libera
@@ -407,11 +435,43 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
     internal static readonly TimeSpan OcrRunTimeout = TimeSpan.FromSeconds(120);
 
     private static IDisposableReadOnlyCollection<DisposableNamedOnnxValue> RunWithTimeout(
-        InferenceSession session, IReadOnlyCollection<NamedOnnxValue> feeds, string label)
+        SessionLease<InferenceSession> sessionLease, IReadOnlyCollection<NamedOnnxValue> feeds, string label)
     {
-        if (!TryRunWithTimeout(() => session.Run(feeds), OcrRunTimeout, out var results))
+        if (!TryRunWithTimeout(sessionLease, s => s.Run(feeds), OcrRunTimeout, out var results))
             throw new TimeoutException($"La inferencia OCR ({label}) superó {OcrRunTimeout.TotalSeconds:0} s.");
         return results;
+    }
+
+    /// <summary>
+    /// AI-01: clona el lease para que la sesión nativa permanezca viva hasta que el
+    /// Run termine, incluso si el timeout expira y el llamador dispone su propio lease.
+    /// </summary>
+    internal static bool TryRunWithTimeout<TSession, TResult>(
+        SessionLease<TSession> lease,
+        Func<TSession, TResult> action,
+        TimeSpan timeout,
+        out TResult result) where TSession : class, IDisposable
+    {
+        if (!lease.TryClone(out var runLease))
+            throw new ObjectDisposedException(nameof(SessionLease<TSession>));
+
+        var task = Task.Run(() =>
+        {
+            try { return action(runLease.Value); }
+            finally { runLease.Dispose(); }
+        });
+        result = default!;
+        if (!task.Wait(timeout))
+        {
+            task.ContinueWith(t =>
+            {
+                if (t.Exception is null && t.Result is IDisposable disposable)
+                    try { disposable.Dispose(); } catch { }
+            }, TaskScheduler.Default);
+            return false;
+        }
+        result = task.Result;
+        return true;
     }
 
     /// <summary>Corre <paramref name="action"/> con timeout; si expira, best effort
@@ -454,7 +514,7 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
             if (sourceImage is null)
                 return new OcrRecognitionResult(false, "");
 
-            var boxes = DetectTextBoxes(detLease.Value, sourceImage, bitmap.Width, bitmap.Height, ct);
+            var boxes = DetectTextBoxes(detLease, sourceImage, bitmap.Width, bitmap.Height, ct);
             if (boxes.Count == 0 && Math.Max(bitmap.Width, bitmap.Height) < 280)
                 boxes.Add(new SKRectI(0, 0, bitmap.Width, bitmap.Height));
 
@@ -471,7 +531,7 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
                 if (box.Width < 3 || box.Height < 3)
                     continue;
 
-                string text = RecognizeBox(recLease.Value, charset, sourceImage, box);
+                string text = RecognizeBox(recLease, charset, sourceImage, box);
                 text = OcrTextPostProcessor.CleanLine(text);
                 if (string.IsNullOrWhiteSpace(text))
                     continue;
@@ -581,7 +641,7 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
             ?? models[0];
     }
 
-    private static unsafe List<SKRectI> DetectTextBoxes(InferenceSession detSession, SKImage sourceImage, int srcW, int srcH, CancellationToken ct)
+    private static unsafe List<SKRectI> DetectTextBoxes(SessionLease<InferenceSession> detLease, SKImage sourceImage, int srcW, int srcH, CancellationToken ct)
     {
         const int pad = 16;
         int paddedW = srcW + pad * 2;
@@ -640,8 +700,8 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         }
 
         ct.ThrowIfCancellationRequested();
-        string inputName = detSession.InputMetadata.Keys.First();
-        using var results = RunWithTimeout(detSession, [NamedOnnxValue.CreateFromTensor(inputName, tensor)], "detector");
+        string inputName = detLease.Value.InputMetadata.Keys.First();
+        using var results = RunWithTimeout(detLease, [NamedOnnxValue.CreateFromTensor(inputName, tensor)], "detector");
         var outTensor = results[0].AsTensor<float>();
         var probMap = outTensor.ToArray();
         if (probMap.Length < targetW * targetH)
@@ -789,7 +849,7 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
     }
 
     private static unsafe string RecognizeBox(
-        InferenceSession recSession,
+        SessionLease<InferenceSession> recLease,
         IReadOnlyList<string> charset,
         SKImage sourceImage,
         SKRectI box)
@@ -832,8 +892,8 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
             }
         }
 
-        string inputName = recSession.InputMetadata.Keys.First();
-        using var results = RunWithTimeout(recSession, [NamedOnnxValue.CreateFromTensor(inputName, tensor)], "recognizer");
+        string inputName = recLease.Value.InputMetadata.Keys.First();
+        using var results = RunWithTimeout(recLease, [NamedOnnxValue.CreateFromTensor(inputName, tensor)], "recognizer");
         var outTensor = results[0].AsTensor<float>();
         var dims = outTensor.Dimensions;
 

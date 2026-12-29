@@ -347,6 +347,7 @@ public sealed class SherpaTtsService : ITtsService
 
         DiscoveredPiperVoice? targetVoice;
         int generation;
+        CancellationTokenSource playCts;
         CancellationToken ct;
 
         lock (_sync)
@@ -358,24 +359,39 @@ public sealed class SherpaTtsService : ITtsService
 
             CancelPlaybackLocked();
             generation = Interlocked.Increment(ref _speakGeneration);
-            _playCts = new CancellationTokenSource();
-            ct = _playCts.Token;
+            playCts = new CancellationTokenSource();
+            _playCts = playCts;
+            ct = playCts.Token;
         }
 
         _player.Stop();
         _player.SetVolume(volume);
         float speed = MapRateToSpeed(rate);
         var sentences = SplitSentencesWithOffsets(text);
-        if (sentences.Count == 0) return;
+        if (sentences.Count == 0)
+        {
+            lock (_sync)
+            {
+                if (ReferenceEquals(_playCts, playCts))
+                    _playCts = null;
+            }
+            try { playCts.Dispose(); } catch { }
+            return;
+        }
 
         lock (_sync)
         {
             if (_disposed || generation != Volatile.Read(ref _speakGeneration))
+            {
+                if (ReferenceEquals(_playCts, playCts))
+                    _playCts = null;
+                try { playCts.Dispose(); } catch { }
                 return;
+            }
             _activePipelines++;
         }
 
-        _ = Task.Run(() => RunSpeakPipeline(targetVoice, text, sentences, speed, audioOutputId, generation, ct), CancellationToken.None);
+        _ = Task.Run(() => RunSpeakPipeline(targetVoice, text, sentences, speed, volume, audioOutputId, generation, playCts, ct), CancellationToken.None);
     }
 
     public void Pause()
@@ -433,8 +449,10 @@ public sealed class SherpaTtsService : ITtsService
         string fullText,
         IReadOnlyList<(string Text, int Start)> sentences,
         float speed,
+        int volume,
         string? audioOutputId,
         int generation,
+        CancellationTokenSource playCts,
         CancellationToken ct)
     {
         bool gateAcquired = false;
@@ -450,6 +468,11 @@ public sealed class SherpaTtsService : ITtsService
 
             if (ct.IsCancellationRequested || _disposed || generation != Volatile.Read(ref _speakGeneration))
                 return;
+
+            // AI-04: una vez adquirido _pipelineGate (el pipeline anterior ya salió),
+            // limpiar cualquier buffer/tag residual y fijar el volumen de esta locución.
+            _player.Stop();
+            _player.SetVolume(volume);
 
             ttsLease = EnsureModelLoaded(voice, ct);
             if (ttsLease is null || ct.IsCancellationRequested || _disposed)
@@ -525,7 +548,7 @@ public sealed class SherpaTtsService : ITtsService
             {
                 while (channel.Reader.TryRead(out var chunk))
                 {
-                    if (ct.IsCancellationRequested) break;
+                    if (ct.IsCancellationRequested || generation != Volatile.Read(ref _speakGeneration)) break;
                     _player.EnqueuePcm16(chunk.Samples, chunk.SampleRate, ct, chunk.SentenceIndex);
                 }
                 if (ct.IsCancellationRequested) break;
@@ -567,6 +590,8 @@ public sealed class SherpaTtsService : ITtsService
             }
             // Only release the native OfflineTts lease after producer has exited Generate().
             ttsLease?.Dispose();
+            if (gateAcquired && (ct.IsCancellationRequested || _disposed || generation != Volatile.Read(ref _speakGeneration)))
+                _player.Stop();
             if (gateAcquired)
             {
                 try { _pipelineGate.Release(); } catch (ObjectDisposedException) { }
@@ -575,9 +600,13 @@ public sealed class SherpaTtsService : ITtsService
             bool shouldFinalize;
             lock (_sync)
             {
+                if (ReferenceEquals(_playCts, playCts))
+                    _playCts = null;
                 _activePipelines--;
                 shouldFinalize = _disposed && _activePipelines == 0;
             }
+            // AI-05: disponer playCts únicamente cuando producer y progressCts ya terminaron.
+            try { playCts.Dispose(); } catch { }
             if (shouldFinalize)
                 TryFinalizeResources();
         }
@@ -763,8 +792,9 @@ public sealed class SherpaTtsService : ITtsService
     {
         if (_playCts is not null)
         {
+            // AI-05: solo cancelar aquí; el Dispose lo realiza el propio pipeline
+            // (o Speak() si no llega a lanzarlo) para evitar ObjectDisposedException.
             try { _playCts.Cancel(); } catch { }
-            try { _playCts.Dispose(); } catch { }
             _playCts = null;
         }
     }
