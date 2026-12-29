@@ -341,7 +341,8 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
     private readonly Func<OcrModelInventory> _inventoryProvider;
     private readonly OnnxSessionPool<InferenceSession> _sessionPool = new();
 
-    private OcrModelInventory? _cachedInventory;
+    private volatile OcrModelInventory? _cachedInventory;
+    private int _inventoryVersion;
     private string? _preferredDetector;
 
     public string? PreferredDetector
@@ -352,8 +353,8 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
             if (string.Equals(_preferredDetector, value, StringComparison.OrdinalIgnoreCase))
                 return;
             _preferredDetector = value;
-            lock (_sync)
-                _cachedInventory = null;
+            Interlocked.Increment(ref _inventoryVersion);
+            _cachedInventory = null;
         }
     }
 
@@ -369,19 +370,30 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
         if (_sessionPool.IsDisposed)
             return new OcrModelInventory(null, null, Array.Empty<DiscoveredOcrRecModel>(), 0);
 
-        lock (_sync)
-        {
-            _cachedInventory ??= _inventoryProvider();
-            return _cachedInventory;
-        }
+        // AI-21: lectura sin lock para no bloquear la UI durante E/S de descubrimiento de modelos.
+        var cached = _cachedInventory;
+        if (cached is not null)
+            return cached;
+
+        int version = Volatile.Read(ref _inventoryVersion);
+        var fresh = _inventoryProvider();
+        if (Volatile.Read(ref _inventoryVersion) == version)
+            _cachedInventory = fresh;
+        return fresh;
+    }
+
+    public Task<OcrModelInventory> GetInventoryAsync(CancellationToken ct = default)
+    {
+        var cached = _cachedInventory;
+        if (cached is not null)
+            return Task.FromResult(cached);
+        return Task.Run(GetInventory, ct);
     }
 
     public void RefreshModels()
     {
-        lock (_sync)
-        {
-            _cachedInventory = null;
-        }
+        Interlocked.Increment(ref _inventoryVersion);
+        _cachedInventory = null;
 
         _sessionPool.Refresh();
     }
@@ -437,9 +449,21 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
     private static IDisposableReadOnlyCollection<DisposableNamedOnnxValue> RunWithTimeout(
         SessionLease<InferenceSession> sessionLease, IReadOnlyCollection<NamedOnnxValue> feeds, string label)
     {
-        if (!TryRunWithTimeout(sessionLease, s => s.Run(feeds), OcrRunTimeout, out var results))
+        // AI-19: ejecutar en el propio hilo OCR usando RunOptions.Terminate para no duplicar hilos en el ThreadPool.
+        using var runOptions = new RunOptions();
+        using var timeoutCts = new CancellationTokenSource(OcrRunTimeout);
+        using var reg = timeoutCts.Token.Register(() =>
+        {
+            try { runOptions.Terminate = true; } catch { }
+        });
+        try
+        {
+            return sessionLease.Value.Run(feeds, sessionLease.Value.OutputNames, runOptions);
+        }
+        catch (OnnxRuntimeException) when (timeoutCts.IsCancellationRequested)
+        {
             throw new TimeoutException($"La inferencia OCR ({label}) superó {OcrRunTimeout.TotalSeconds:0} s.");
-        return results;
+        }
     }
 
     /// <summary>

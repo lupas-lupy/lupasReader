@@ -120,16 +120,12 @@ public sealed class WindowsOcrService : IOcrService
 
         ct.ThrowIfCancellationRequested();
 
-        // Snapshot off the caller (UI STA) thread so preprocessing and WinRT COM run solely on an MTA worker.
-        var snapshot = bitmap.Copy();
+        // AI-09: using fuera de Task.Run garantiza Dispose incluso si ct cancela antes de arrancar el worker.
+        using var snapshot = bitmap.Copy();
         if (snapshot is null)
             return new OcrRecognitionResult(false, "");
 
-        return await Task.Run(async () =>
-        {
-            using (snapshot)
-                return await RecognizeOnWorkerAsync(snapshot, languageTag, ct).ConfigureAwait(false);
-        }, ct).ConfigureAwait(false);
+        return await Task.Run(() => RecognizeOnWorkerAsync(snapshot, languageTag, ct), ct).ConfigureAwait(false);
     }
 
     private async Task<OcrRecognitionResult> RecognizeOnWorkerAsync(SKBitmap bitmap, string? languageTag, CancellationToken ct)
@@ -769,7 +765,9 @@ public sealed class WindowsOcrService : IOcrService
         try
         {
             char* buf = WindowsGetStringRawBuffer(hstr, out uint len);
-            return buf != null && len > 0 ? new string(buf, 0, (int)len) : "";
+            if (buf == null || len == 0 || len > int.MaxValue)
+                return "";
+            return new string(buf, 0, (int)len);
         }
         finally
         {
@@ -780,6 +778,8 @@ public sealed class WindowsOcrService : IOcrService
     private static IntPtr GetActivationFactory(string className, Guid iid)
     {
         IntPtr hClass = CreateHString(className);
+        if (hClass == IntPtr.Zero)
+            return IntPtr.Zero;
         try
         {
             Guid localIid = iid;
@@ -794,14 +794,27 @@ public sealed class WindowsOcrService : IOcrService
 
     private static IntPtr CreateHString(string value)
     {
-        WindowsCreateString(value, value.Length, out IntPtr hstr);
-        return hstr;
+        int hr = WindowsCreateString(value, value.Length, out IntPtr hstr);
+        return hr >= 0 ? hstr : IntPtr.Zero;
     }
+
+    internal static unsafe void ValidateVTableSlotForTest(IntPtr comPtr, int slot)
+        => _ = VTable(comPtr, slot);
 
     private static unsafe void* VTable(IntPtr comPtr, int slot)
     {
+        // AI-20: validar punteros y slot antes de desreferenciar vtable WinRT.
+        if (comPtr == IntPtr.Zero)
+            throw new InvalidOperationException("Null WinRT COM pointer.");
+        if (slot < 0)
+            throw new ArgumentOutOfRangeException(nameof(slot));
         IntPtr vtbl = *(IntPtr*)comPtr;
-        return ((void**)vtbl)[slot];
+        if (vtbl == IntPtr.Zero)
+            throw new InvalidOperationException("Null WinRT vtable pointer.");
+        void* fn = ((void**)vtbl)[slot];
+        if (fn == null)
+            throw new InvalidOperationException($"Null WinRT vtable slot {slot}.");
+        return fn;
     }
 
     [ThreadStatic]

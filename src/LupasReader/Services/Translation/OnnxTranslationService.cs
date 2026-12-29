@@ -118,6 +118,7 @@ public sealed class OnnxTranslationService : ITranslationService
                 gateAcquired = true;
                 _loaded?.Dispose();
                 _loaded = null;
+                Interlocked.Exchange(ref _unloadRequested, 0);
             }
             else
             {
@@ -266,38 +267,14 @@ public sealed class OnnxTranslationService : ITranslationService
                 {
                     if (gateAcquired)
                     {
-                        if (IsDisposed)
+                        // AI-12: descargar bajo el mismo _gate antes de liberarlo para evitar
+                        // tanto _unloadRequested atascado como descargas prematuras tras re-adquirir.
+                        if (IsDisposed || Interlocked.Exchange(ref _unloadRequested, 0) != 0)
                         {
                             _loaded?.Dispose();
                             _loaded = null;
                         }
                         try { _gate.Release(); } catch (ObjectDisposedException) { }
-                    }
-
-                    // CONC-09: si UnloadCurrentModel fue pospuesto durante esta traducción,
-                    // descargar al terminar; si el gate lo ocupa otra traducción nueva,
-                    // el flag persiste para la próxima oportunidad.
-                    if (Volatile.Read(ref _unloadRequested) != 0 && !IsDisposed)
-                    {
-                        bool reacquired = false;
-                        try
-                        {
-                            if (_gate.Wait(TimeSpan.FromMilliseconds(200)))
-                            {
-                                reacquired = true;
-                                _loaded?.Dispose();
-                                _loaded = null;
-                                Interlocked.Exchange(ref _unloadRequested, 0);
-                            }
-                        }
-                        catch (ObjectDisposedException) { }
-                        finally
-                        {
-                            if (reacquired)
-                            {
-                                try { _gate.Release(); } catch (ObjectDisposedException) { }
-                            }
-                        }
                     }
                 }
             }, ct).ConfigureAwait(false);
@@ -305,6 +282,40 @@ public sealed class OnnxTranslationService : ITranslationService
         finally
         {
             ExitGateUser();
+        }
+    }
+
+    internal bool IsUnloadRequestedForTest => Volatile.Read(ref _unloadRequested) != 0;
+    internal void SetUnloadRequestedForTest() => Interlocked.Exchange(ref _unloadRequested, 1);
+
+    // AI-29: timeout por Run para que un modelo colgado no retenga _gate indefinidamente.
+    internal static readonly TimeSpan TranslationRunTimeout = TimeSpan.FromSeconds(120);
+
+    private static IDisposableReadOnlyCollection<DisposableNamedOnnxValue> RunSessionWithTimeout(
+        InferenceSession session,
+        IReadOnlyCollection<NamedOnnxValue> inputs,
+        CancellationToken ct,
+        TimeSpan timeout,
+        string label)
+    {
+        using var runOptions = new RunOptions();
+        using var timeoutCts = new CancellationTokenSource(timeout);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        using var reg = linkedCts.Token.Register(() =>
+        {
+            try { runOptions.Terminate = true; } catch { }
+        });
+        try
+        {
+            return session.Run(inputs, session.OutputNames, runOptions);
+        }
+        catch (OnnxRuntimeException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"La inferencia de traducción ({label}) superó {timeout.TotalSeconds:0} s.");
+        }
+        catch (OnnxRuntimeException) when (ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ct);
         }
     }
 
@@ -370,7 +381,7 @@ public sealed class OnnxTranslationService : ITranslationService
             NamedOnnxValue.CreateFromTensor("attention_mask", attnMaskTensor)
         };
 
-        using var encoderResults = model.Encoder.Run(encoderInputs);
+        using var encoderResults = RunSessionWithTimeout(model.Encoder, encoderInputs, ct, TranslationRunTimeout, "encoder");
         var hidden = encoderResults.First(r =>
             string.Equals(r.Name, "last_hidden_state", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(r.Name, "encoder_hidden_states", StringComparison.OrdinalIgnoreCase));
@@ -446,7 +457,7 @@ public sealed class OnnxTranslationService : ITranslationService
                 }
 
                 long nextToken;
-                var currentResults = model.Decoder.Run(decoderInputs);
+                var currentResults = RunSessionWithTimeout(model.Decoder, decoderInputs, ct, TranslationRunTimeout, "decoder");
                 bool transferred = false;
                 try
                 {

@@ -153,7 +153,17 @@ public sealed class CompositeTtsService : ITtsService
         return false;
     }
 
-    public void RefreshVoices() => _sherpa?.RefreshVoices();
+    private static readonly long AudioOutputsCacheTtlMs = 30_000;
+    private volatile IReadOnlyList<TtsAudioOutputChoice>? _cachedOpenAlOutputs;
+    private long _cachedOpenAlOutputsTicks;
+
+    public void RefreshVoices()
+    {
+        _cachedOpenAlOutputs = null;
+        _cachedOpenAlOutputsTicks = 0;
+        _system?.RefreshVoices();
+        _sherpa?.RefreshVoices();
+    }
 
     public IReadOnlyList<TtsVoiceChoice> GetVoices()
     {
@@ -190,10 +200,12 @@ public sealed class CompositeTtsService : ITtsService
             string? resolvedOutput = audioOutputId;
             if (!string.IsNullOrWhiteSpace(audioOutputId) && _system is { IsSupported: true })
             {
+                // AI-26: cachear la enumeración OpenAL para no consultar dispositivos en cada párrafo.
+                IReadOnlyList<TtsAudioOutputChoice> openAlOutputs = GetCachedOpenAlOutputs();
                 resolvedOutput = OpenAlAudioPlayer.ResolveOpenAlDeviceName(
                     audioOutputId,
                     _system.GetAudioOutputs(),
-                    _sherpa!.GetAudioOutputs());
+                    openAlOutputs);
             }
             _sherpa!.Speak(text, voiceName, rate, volume, pitchPercent, resolvedOutput);
         }
@@ -203,6 +215,19 @@ public sealed class CompositeTtsService : ITtsService
             _active = _system;
             _system.Speak(text, voiceName, rate, volume, pitchPercent, audioOutputId);
         }
+    }
+
+    private IReadOnlyList<TtsAudioOutputChoice> GetCachedOpenAlOutputs()
+    {
+        long now = Environment.TickCount64;
+        var cached = _cachedOpenAlOutputs;
+        if (cached is not null && now - Interlocked.Read(ref _cachedOpenAlOutputsTicks) < AudioOutputsCacheTtlMs)
+            return cached;
+
+        var fresh = _sherpa!.GetAudioOutputs();
+        _cachedOpenAlOutputs = fresh;
+        Interlocked.Exchange(ref _cachedOpenAlOutputsTicks, now);
+        return fresh;
     }
 
     public bool SynthesizeParagraphsToWavFile(
@@ -294,6 +319,12 @@ public sealed class WindowsTtsService : ITtsService
     private const int SvsFlagsAsync = 1;
     private const int SvsfPurgeBeforeSpeak = 2;
     private const int SvsfIsXml = 8;
+    // AI-10: indicar explícitamente texto plano a SAPI para evitar interpretación accidental como XML.
+    private const int SvsfIsNotXml = 16;
+
+    private static readonly long AudioOutputsCacheTtlMs = 30_000;
+    private volatile IReadOnlyList<TtsAudioOutputChoice>? _cachedAudioOutputs;
+    private long _cachedAudioOutputsTicks;
 
     private static readonly (RegistryHive Hive, string HiveName, string SubKeyPath)[] VoiceTokenLocations =
     [
@@ -442,28 +473,25 @@ public sealed class WindowsTtsService : ITtsService
         if (Thread.CurrentThread == _workerThread)
             return func();
 
-        using var done = new ManualResetEventSlim(false);
-        T result = fallback;
+        // AI-11: usar TaskCompletionSource en lugar de ManualResetEventSlim con using,
+        // para que un timeout no provoque ObjectDisposedException en el worker STA.
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         EnqueueCommand(() =>
         {
             try
             {
-                result = func();
+                tcs.TrySetResult(func());
             }
             catch
             {
-                result = fallback;
-            }
-            finally
-            {
-                done.Set();
+                tcs.TrySetResult(fallback);
             }
         });
 
         try
         {
-            if (done.Wait(TimeSpan.FromSeconds(3)))
-                return result;
+            if (tcs.Task.Wait(TimeSpan.FromSeconds(3)))
+                return tcs.Task.Result;
         }
         catch
         {
@@ -603,7 +631,21 @@ public sealed class WindowsTtsService : ITtsService
     }
 
     public IReadOnlyList<TtsAudioOutputChoice> GetAudioOutputs()
-        => InvokeOnWorker(GetAudioOutputsOnWorker, Array.Empty<TtsAudioOutputChoice>());
+    {
+        // AI-26: cachear salidas de audio SAPI para evitar bloquear la UI hasta 3 s en cada apertura/Speak.
+        long now = Environment.TickCount64;
+        var cached = _cachedAudioOutputs;
+        if (cached is not null && now - Interlocked.Read(ref _cachedAudioOutputsTicks) < AudioOutputsCacheTtlMs)
+            return cached;
+
+        var fresh = InvokeOnWorker(GetAudioOutputsOnWorker, Array.Empty<TtsAudioOutputChoice>());
+        if (fresh.Count > 0 || cached is null)
+        {
+            _cachedAudioOutputs = fresh;
+            Interlocked.Exchange(ref _cachedAudioOutputsTicks, now);
+        }
+        return fresh;
+    }
 
     private IReadOnlyList<TtsAudioOutputChoice> GetAudioOutputsOnWorker()
     {
@@ -728,7 +770,7 @@ public sealed class WindowsTtsService : ITtsService
         }
 
         if (!spoke)
-            _voice.Speak(text, SvsFlagsAsync);
+            _voice.Speak(text, SvsFlagsAsync | SvsfIsNotXml);
 
         _activeGeneration = generation;
         _isSpeaking = true;
@@ -913,7 +955,7 @@ public sealed class WindowsTtsService : ITtsService
                 }
                 else
                 {
-                    exportVoice.Speak(sanitized, SvsFlagsAsync);
+                    exportVoice.Speak(sanitized, SvsFlagsAsync | SvsfIsNotXml);
                 }
 
                 while (!(bool)exportVoice.WaitUntilDone(40))
@@ -1138,6 +1180,16 @@ public sealed class WindowsTtsService : ITtsService
         for (int i = 0; i < text.Length; i++)
         {
             char ch = text[i];
+            // AI-10: preservar pares sustitutos UTF-16 válidos (emojis, CJK suplementario).
+            if (i + 1 < text.Length && char.IsHighSurrogate(ch) && char.IsLowSurrogate(text[i + 1]))
+            {
+                sb.Append(ch);
+                sb.Append(text[i + 1]);
+                map.Add(i);
+                map.Add(i + 1);
+                i++;
+                continue;
+            }
             if (!IsValidXmlChar(ch))
                 continue;
             string piece = ch switch

@@ -232,16 +232,27 @@ internal static class PiperVoiceDiscovery
                 ? sr.GetInt32()
                 : 22050;
 
-            AppendOnnxMetadataProps(voice.ModelPath,
-            [
-                ("model_type", "vits"),
-                ("comment", "piper"),
-                ("language", language),
-                ("voice", espeakVoice),
-                ("has_espeak", "1"),
-                ("n_speakers", nSpeakers.ToString(CultureInfo.InvariantCulture)),
-                ("sample_rate", sampleRate.ToString(CultureInfo.InvariantCulture))
-            ]);
+            // AI-14: añadir metadatos a una copia temporal y reemplazar atómicamente para no corromper .prepared.
+            string tempModel = $"{voice.ModelPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.Copy(voice.ModelPath, tempModel, overwrite: true);
+                AppendOnnxMetadataProps(tempModel,
+                [
+                    ("model_type", "vits"),
+                    ("comment", "piper"),
+                    ("language", language),
+                    ("voice", espeakVoice),
+                    ("has_espeak", "1"),
+                    ("n_speakers", nSpeakers.ToString(CultureInfo.InvariantCulture)),
+                    ("sample_rate", sampleRate.ToString(CultureInfo.InvariantCulture))
+                ]);
+                File.Move(tempModel, voice.ModelPath, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(tempModel)) File.Delete(tempModel); } catch { }
+            }
         }
     }
 
@@ -256,11 +267,11 @@ internal static class PiperVoiceDiscovery
         string tokensDst = Path.Combine(preparedDir, "tokens.txt");
 
         if (!File.Exists(modelDst) || new FileInfo(modelDst).Length < new FileInfo(voice.ModelPath).Length)
-            File.Copy(voice.ModelPath, modelDst, overwrite: true);
+            CopyFileAtomic(voice.ModelPath, modelDst);
         if (!File.Exists(configDst))
-            File.Copy(voice.ConfigJsonPath, configDst, overwrite: true);
+            CopyFileAtomic(voice.ConfigJsonPath, configDst);
         if (!File.Exists(tokensDst) && File.Exists(voice.TokensPath))
-            File.Copy(voice.TokensPath, tokensDst, overwrite: true);
+            CopyFileAtomic(voice.TokensPath, tokensDst);
 
         return voice with
         {
@@ -269,6 +280,20 @@ internal static class PiperVoiceDiscovery
             TokensPath = tokensDst,
             VoiceFolder = preparedDir
         };
+    }
+
+    private static void CopyFileAtomic(string src, string dst)
+    {
+        string tmp = $"{dst}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.Copy(src, tmp, overwrite: true);
+            File.Move(tmp, dst, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
     }
 
     internal static bool NeedsTokensRegeneration(string tokensPath)
@@ -430,7 +455,7 @@ internal static class PiperVoiceDiscovery
         return true;
     }
 
-    private static bool IsCommentPiperEntry(byte[] entry)
+    internal static bool IsCommentPiperEntry(byte[] entry)
     {
         int pos = 0;
         string? key = null;
@@ -442,9 +467,11 @@ internal static class PiperVoiceDiscovery
             int field = (int)(tag >> 3);
             int wire = (int)(tag & 0x7);
             if (wire != 2) break;
-            if (!TryReadVarint(entry, ref pos, out ulong len) || pos + (int)len > entry.Length) break;
-            string s = Encoding.UTF8.GetString(entry, pos, (int)len);
-            pos += (int)len;
+            // AI-14: comparar len en ulong antes de castear a int para evitar desbordamiento (0x1_0000_0000 → 0).
+            if (!TryReadVarint(entry, ref pos, out ulong len) || len > (ulong)(entry.Length - pos)) break;
+            int sliceLen = (int)len;
+            string s = Encoding.UTF8.GetString(entry, pos, sliceLen);
+            pos += sliceLen;
             if (field == 1) key = s;
             else if (field == 2) val = s;
         }

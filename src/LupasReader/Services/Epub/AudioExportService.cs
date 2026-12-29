@@ -674,6 +674,9 @@ public static class AudioExportService
         });
     }
 
+    internal static int ClampBitrateKbps(int bitrateKbps, int defaultKbps = 128)
+        => bitrateKbps > 0 ? Math.Clamp(bitrateKbps, 16, 320) : defaultKbps;
+
     private static void ConvertToMp3(
         string ffmpegPath,
         string sourceWav,
@@ -694,7 +697,7 @@ public static class AudioExportService
                 args.AddRange(["-i", coverPath, "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-id3v2_version", "3",
                     "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"]);
             }
-            args.AddRange(["-c:a", "libmp3lame", "-b:a", $"{bitrateKbps}k"]);
+            args.AddRange(["-c:a", "libmp3lame", "-b:a", $"{ClampBitrateKbps(bitrateKbps)}k"]);
             AppendMetadata(args, "title", title);
             AppendMetadata(args, "album", album);
             AppendMetadata(args, "artist", artist);
@@ -834,7 +837,7 @@ public static class AudioExportService
             args.AddRange(["-map", "0:a"]);
             if (hasCover)
                 args.AddRange(["-map", "2:v"]);
-            args.AddRange(["-map_metadata", "1", "-map_chapters", "1", "-c:a", "aac", "-b:a", $"{bitrateKbps}k", "-ac", "1"]);
+            args.AddRange(["-map_metadata", "1", "-map_chapters", "1", "-c:a", "aac", "-b:a", $"{ClampBitrateKbps(bitrateKbps)}k", "-ac", "1"]);
             if (hasCover)
                 args.AddRange(["-c:v", "copy", "-disposition:v", "attached_pic"]);
             args.AddRange(["-f", "mp4", "-movflags", "+faststart", partPath]);
@@ -861,7 +864,7 @@ public static class AudioExportService
                 args.AddRange(["-i", coverPath, "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-id3v2_version", "3",
                     "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"]);
             }
-            args.AddRange(["-c:a", "libmp3lame", "-b:a", $"{bitrateKbps}k"]);
+            args.AddRange(["-c:a", "libmp3lame", "-b:a", $"{ClampBitrateKbps(bitrateKbps)}k"]);
             AppendMetadata(args, "title", title);
             AppendMetadata(args, "album", album);
             AppendMetadata(args, "artist", artist);
@@ -892,6 +895,9 @@ public static class AudioExportService
             RedirectStandardError = true,
             RedirectStandardOutput = true
         };
+        // AI-13: añadir -nostdin para que FFmpeg no se bloquee ni lea stdin heredado.
+        if (arguments.Count == 0 || !string.Equals(arguments[0], "-nostdin", StringComparison.Ordinal))
+            psi.ArgumentList.Add("-nostdin");
         foreach (var arg in arguments)
             psi.ArgumentList.Add(arg);
 
@@ -902,10 +908,14 @@ public static class AudioExportService
     {
         ct.ThrowIfCancellationRequested();
 
+        string effectiveArgs = arguments.Contains("-nostdin", StringComparison.Ordinal)
+            ? arguments
+            : $"-nostdin {arguments}";
+
         var psi = new ProcessStartInfo
         {
             FileName = ffmpegPath,
-            Arguments = arguments,
+            Arguments = effectiveArgs,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardError = true,
@@ -917,18 +927,28 @@ public static class AudioExportService
 
     private static void RunFfmpegCore(ProcessStartInfo psi, CancellationToken ct)
     {
-
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start FFmpeg.");
         using var reg = ct.Register(() =>
         {
             try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
         });
 
-        // Drain stdout concurrently with stderr so neither pipe can fill up and deadlock FFmpeg.
-        Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(CancellationToken.None);
-        string stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit();
-        try { stdoutTask.GetAwaiter().GetResult(); } catch { }
+        Task<string>? stdoutTask = null;
+        string stderr;
+        try
+        {
+            // Drain stdout concurrently with stderr so neither pipe can fill up and deadlock FFmpeg.
+            stdoutTask = proc.StandardOutput.ReadToEndAsync(CancellationToken.None);
+            stderr = proc.StandardError.ReadToEnd();
+            proc.WaitForExit();
+            try { stdoutTask.GetAwaiter().GetResult(); } catch { }
+        }
+        finally
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            if (stdoutTask is not null && !stdoutTask.IsCompleted)
+                _ = stdoutTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        }
         ct.ThrowIfCancellationRequested();
 
         if (proc.ExitCode != 0)

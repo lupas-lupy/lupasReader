@@ -26,7 +26,8 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
     private uint _source;
     private string? _openedDeviceName;
     private float _gain = 1.0f;
-    private bool _paused;
+    // AI-07: volatile para lecturas fuera del lock en EnqueuePcm16.
+    private volatile bool _paused;
     private bool _disposed;
 
     // Mirror of the OpenAL buffer queue (same order) so we can tell which tagged chunk is
@@ -76,8 +77,18 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
         return list;
     }
 
+    internal static List<string> ParseNullTerminatedDeviceListFromArrayForTest(byte[] data)
+    {
+        fixed (byte* ptr = data)
+            return ParseNullTerminatedDeviceList(ptr);
+    }
+
     private static List<string> ParseNullTerminatedDeviceList(byte* ptr)
     {
+        // AI-08: un único '\0' inicial indica lista vacía; no leer ptr[1] fuera de límites.
+        if (ptr == null || ptr[0] == 0)
+            return [];
+
         const int maxBytes = 64 * 1024;
         int len = 0;
         while (len + 1 < maxBytes)
@@ -230,7 +241,8 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
         if (samples.Length == 0 || ct.IsCancellationRequested) return;
 
         // Keep at most 4 queued buffers so Stop/Pause stay responsive and memory stays bounded.
-        var waitSw = Stopwatch.StartNew();
+        // AI-07: medir solo el tiempo acumulado EN PAUSA para no truncar frases largas en reproducción normal.
+        var pausedSw = new Stopwatch();
         while (!ct.IsCancellationRequested)
         {
             lock (_sync)
@@ -276,9 +288,19 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
                 }
             }
 
+            if (_paused)
+            {
+                if (!pausedSw.IsRunning)
+                    pausedSw.Start();
+            }
+            else if (pausedSw.IsRunning)
+            {
+                pausedSw.Reset();
+            }
+
             // CONC-10: en pausa con la cola llena, no retener el worker TTS
             // indefinidamente; tras la gracia, se descarta el buffer (audio truncado).
-            if (ShouldDropWhenQueueFull(_paused, waitSw.ElapsedMilliseconds))
+            if (ShouldDropWhenQueueFull(_paused, pausedSw.ElapsedMilliseconds))
             {
                 _log?.Warn("Audio", "Cola de audio llena en pausa; buffer descartado para no bloquear.");
                 return;
