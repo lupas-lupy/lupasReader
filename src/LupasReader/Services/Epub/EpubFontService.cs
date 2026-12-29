@@ -34,14 +34,16 @@ public static class EpubFontService
         return UserDataFontsRoot;
     }
 
+    public static IReadOnlyList<EpubFontChoice> GetPresetFonts() =>
+    [
+        new("preset:serif", "Serif", SerifFallback, "preset"),
+        new("preset:sans", "Sans-serif", SansFallback, "preset"),
+        new("preset:mono", "Monoespaciada", MonoFallback, "preset")
+    ];
+
     public static IReadOnlyList<EpubFontChoice> LoadFonts(string? customFontsDirectory = null)
     {
-        var result = new List<EpubFontChoice>
-        {
-            new("preset:serif", "Serif", SerifFallback, "preset"),
-            new("preset:sans", "Sans-serif", SansFallback, "preset"),
-            new("preset:mono", "Monoespaciada", MonoFallback, "preset")
-        };
+        var result = new List<EpubFontChoice>(GetPresetFonts());
 
         // 1. Fuentes portables en <exe>/fonts o en %AppData%/LupasReader/fonts
         string fontsDir = customFontsDirectory ?? GetPreferredFontsFolder();

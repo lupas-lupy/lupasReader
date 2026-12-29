@@ -733,13 +733,82 @@ public partial class EpubReaderView : UserControl
 
     // ═══ U5: chunks con ventana visible para el modo scroll ═══
 
-    // EBOOK-09: cache de altura estimada por chunk (se invalida al cambiar layout).
+    // EBOOK-09: cache de altura estimada/real por chunk (se invalida al cambiar layout).
     private readonly Dictionary<(int Start, int Count), (EpubContentBlock First, double Height)> _scrollChunkHeights = new();
+
+    internal static void ReplacePlaceholderInPlace<T>(IList<T> children, T? placeholder, int fallbackIndex, T rendered)
+    {
+        int slot = placeholder is not null ? children.IndexOf(placeholder) : -1;
+        if (slot >= 0)
+        {
+            children[slot] = rendered;
+        }
+        else if (fallbackIndex >= 0 && fallbackIndex < children.Count)
+        {
+            children[fallbackIndex] = rendered;
+        }
+        else
+        {
+            children.Add(rendered);
+        }
+    }
+
+    internal static HashSet<int> ComputeScrollChunksToRender(
+        IReadOnlyList<double> chunkHeights,
+        double offset,
+        double viewport,
+        IEnumerable<int> forcedIndexes,
+        int ttsChunkIndex)
+    {
+        double buffer = viewport > 0 ? viewport : 800;
+        double y = 0;
+        var toRender = new HashSet<int>();
+        for (int i = 0; i < chunkHeights.Count; i++)
+        {
+            double top = y;
+            double bottom = y + chunkHeights[i];
+            if (bottom >= offset - buffer && top <= offset + viewport + buffer)
+                toRender.Add(i);
+            y = bottom;
+        }
+
+        foreach (int idx in forcedIndexes)
+        {
+            if (idx >= 0 && idx < chunkHeights.Count)
+                toRender.Add(idx);
+        }
+
+        if (ttsChunkIndex >= 0 && ttsChunkIndex < chunkHeights.Count)
+            toRender.Add(ttsChunkIndex);
+
+        return toRender;
+    }
+
+    internal static double ComputeScrollOffsetCorrection(
+        IReadOnlyList<(double EstimatedHeight, double? ActualHeight)> chunks,
+        double offset)
+    {
+        double correction = 0;
+        double cum = 0;
+        foreach (var (prevEst, actualOpt) in chunks)
+        {
+            double top = cum;
+            cum += prevEst;
+            if (actualOpt is not { } actual || actual <= 0)
+                continue;
+            double delta = actual - prevEst;
+            if (Math.Abs(delta) > 0.5 && top + prevEst <= offset + 1)
+                correction += delta;
+        }
+        return correction;
+    }
 
     private void BuildScrollChunks(List<int> forcedChunkIndexes)
     {
         _forcedChunkIndexes = forcedChunkIndexes;
         _scrollChunks = new List<ScrollChunk>();
+        var panel = ScrollBlocksPanel;
+        panel.Children.Clear();
         var blocks = _vm!.VisibleBlocks;
         for (int start = 0; start < blocks.Count; start += ScrollChunkSize)
         {
@@ -753,10 +822,18 @@ public partial class EpubReaderView : UserControl
             }
             else
             {
-                est = Math.Max(40, _blockRenderer.MeasurePageHeight(slice, _vm));
+                // EPUB-04: estimación aritmética O(N) sin construir controles Avalonia de todo el capítulo.
+                est = Math.Max(40, EpubHtmlParser.EstimateBlocksHeight(
+                    slice,
+                    _vm.EffectiveColumnWidth,
+                    _vm.FontSize,
+                    _vm.LineHeight,
+                    _vm.UsableViewportHeight));
                 _scrollChunkHeights[key] = (slice[0], est);
             }
-            _scrollChunks.Add(new ScrollChunk { StartBlock = start, Count = count, EstimatedHeight = est });
+            var ph = new Border { Height = est };
+            _scrollChunks.Add(new ScrollChunk { StartBlock = start, Count = count, EstimatedHeight = est, Placeholder = ph });
+            panel.Children.Add(ph);
         }
     }
 
@@ -776,61 +853,61 @@ public partial class EpubReaderView : UserControl
     private void RenderScrollWindow()
     {
         if (_scrollChunks is null || _vm is null) return;
-        var panel = ScrollBlocksPanel;
-        panel.Children.Clear();
-        foreach (var chunk in _scrollChunks)
-        {
-            if (chunk.Rendered is not null)
-            {
-                panel.Children.Add(chunk.Rendered);
-                continue;
-            }
-            var ph = new Border { Height = chunk.EstimatedHeight };
-            chunk.Placeholder = ph;
-            panel.Children.Add(ph);
-        }
 
         double offset = ChapterScroll.Offset.Y;
         double viewport = ChapterScroll.Viewport.Height;
-        double buffer = viewport > 0 ? viewport : 800;
-        double y = 0;
-        var toRender = new HashSet<int>();
+        int ttsIdx = _vm.TtsActiveBlock is not null
+            ? ChunkIndexForBlock(_vm.GetChapterBlockIndex(_vm.TtsActiveBlock))
+            : -1;
+        var heights = new double[_scrollChunks.Count];
         for (int i = 0; i < _scrollChunks.Count; i++)
-        {
-            var c = _scrollChunks[i];
-            double top = y;
-            double bottom = y + c.EstimatedHeight;
-            if (bottom >= offset - buffer && top <= offset + viewport + buffer) toRender.Add(i);
-            y = bottom;
-        }
-        foreach (var idx in _forcedChunkIndexes) if (idx >= 0) toRender.Add(idx);
+            heights[i] = _scrollChunks[i].EstimatedHeight;
+
+        var toRender = ComputeScrollChunksToRender(heights, offset, viewport, _forcedChunkIndexes, ttsIdx);
         _forcedChunkIndexes = [];
-        if (_vm.TtsActiveBlock is not null)
+
+        bool renderedAny = false;
+        foreach (int i in toRender)
         {
-            int ttsIdx = ChunkIndexForBlock(_vm.GetChapterBlockIndex(_vm.TtsActiveBlock));
-            if (ttsIdx >= 0) toRender.Add(ttsIdx);
+            if (i >= 0 && i < _scrollChunks.Count && _scrollChunks[i].Rendered is null)
+            {
+                RenderChunk(i);
+                renderedAny = true;
+            }
         }
 
-        foreach (int i in toRender) RenderChunk(i);
+        // EPUB-04: si ningún chunk nuevo entró en la ventana, no tocar el árbol visual ni forzar UpdateLayout().
+        if (!renderedAny)
+            return;
 
         // Corrige el offset por la diferencia entre alturas estimadas y reales
         // de los chunks totalmente por encima del viewport, para que la lectura no salte.
         ChapterScroll.UpdateLayout();
-        double correction = 0;
-        double cum = 0;
-        foreach (var c in _scrollChunks)
+        var correctionInput = new (double EstimatedHeight, double? ActualHeight)[_scrollChunks.Count];
+        var blocks = _vm.VisibleBlocks;
+        for (int i = 0; i < _scrollChunks.Count; i++)
         {
-            double top = cum;
-            cum += c.EstimatedHeight;
-            if (c.Rendered is null) continue;
-            double actual = c.Rendered.Bounds.Height;
-            double delta = actual - c.EstimatedHeight;
-            if (Math.Abs(delta) > 0.5)
+            var c = _scrollChunks[i];
+            double prevEst = c.EstimatedHeight;
+            double? actualOpt = null;
+            if (c.Rendered is not null)
             {
-                c.EstimatedHeight = actual;
-                if (top + c.EstimatedHeight <= offset + 1) correction += delta;
+                double actual = c.Rendered.Bounds.Height;
+                if (actual > 0)
+                {
+                    actualOpt = actual;
+                    if (Math.Abs(actual - prevEst) > 0.5)
+                    {
+                        c.EstimatedHeight = actual;
+                        if (c.StartBlock >= 0 && c.StartBlock < blocks.Count)
+                            _scrollChunkHeights[(c.StartBlock, c.Count)] = (blocks[c.StartBlock], actual);
+                    }
+                }
             }
+            correctionInput[i] = (prevEst, actualOpt);
         }
+
+        double correction = ComputeScrollOffsetCorrection(correctionInput, offset);
         if (Math.Abs(correction) > 0.5 && offset > 0)
             ChapterScroll.Offset = new Vector(ChapterScroll.Offset.X, Math.Max(0, offset + correction));
     }
@@ -851,11 +928,7 @@ public partial class EpubReaderView : UserControl
                 ?? tts.GetVisualDescendants().OfType<JustifiedParagraphControl>().FirstOrDefault()
                 ?? FindChildJustifiedParagraph(tts);
         }
-        int slot = c.Placeholder is not null ? ScrollBlocksPanel.Children.IndexOf(c.Placeholder) : ScrollBlocksPanel.Children.Count;
-        if (slot >= 0 && slot < ScrollBlocksPanel.Children.Count)
-            ScrollBlocksPanel.Children.Insert(slot, sp);
-        else
-            ScrollBlocksPanel.Children.Add(sp);
+        ReplacePlaceholderInPlace(ScrollBlocksPanel.Children, c.Placeholder, i, sp);
         c.Rendered = sp;
         c.Placeholder = null;
         WireTextBlockControls(sp, ScrollBlocksPanel);
@@ -864,9 +937,17 @@ public partial class EpubReaderView : UserControl
     private bool EnsureChunkForBlock(int blockIndex)
     {
         int idx = ChunkIndexForBlock(blockIndex);
-        if (idx < 0) return false;
+        if (idx < 0 || _scrollChunks is null || _vm is null) return false;
+        var c = _scrollChunks[idx];
+        if (c.Rendered is not null) return true;
         RenderChunk(idx);
         ChapterScroll.UpdateLayout();
+        if (c.Rendered is not null && c.Rendered.Bounds.Height > 0)
+        {
+            c.EstimatedHeight = c.Rendered.Bounds.Height;
+            if (c.StartBlock >= 0 && c.StartBlock < _vm.VisibleBlocks.Count)
+                _scrollChunkHeights[(c.StartBlock, c.Count)] = (_vm.VisibleBlocks[c.StartBlock], c.EstimatedHeight);
+        }
         return true;
     }
 

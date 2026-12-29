@@ -429,7 +429,23 @@ public static partial class EpubHtmlParser
         return new EpubContentBlock(EpubBlockKind.Paragraph, TrimInlines(list));
     }
 
-    private static double EstimateBlockHeight(
+    internal static double EstimateBlocksHeight(
+        IReadOnlyList<EpubContentBlock> blocks,
+        double usableWidth,
+        double fontSize,
+        double lineHeight,
+        double usableHeight)
+    {
+        if (blocks.Count == 0) return 0;
+        double safeWidth = Math.Max(260, usableWidth);
+        double safeHeight = Math.Max(140, usableHeight);
+        double sum = 0;
+        for (int i = 0; i < blocks.Count; i++)
+            sum += EstimateBlockHeight(blocks[i], safeWidth, fontSize, lineHeight, safeHeight) + (i > 0 ? 12 : 0);
+        return sum;
+    }
+
+    internal static double EstimateBlockHeight(
         EpubContentBlock block,
         double usableWidth,
         double fontSize,

@@ -723,11 +723,12 @@ public sealed partial class EpubBook : IDisposable
         int imageChapters = 0;
         int scanned = 0;
 
-        // EBOOK-05: limitar el escaneo a los primeros 12 capítulos (suficiente
-        // para clasificar y evitar decodificar libros grandes enteros al abrir).
-        foreach (var ch in chapters)
+        // Fase 1 (EBOOK-05): clasificar con los primeros 12 capítulos para evitar
+        // decodificar libros de texto grandes enteros al abrir.
+        int sampleLimit = Math.Min(12, chapters.Count);
+        for (int i = 0; i < sampleLimit; i++)
         {
-            if (scanned >= 12) break;
+            var ch = chapters[i];
             scanned++;
             var bytes = ReadBytesStatic(entryMap, ch.Href);
             if (bytes is null) continue;
@@ -755,7 +756,25 @@ public sealed partial class EpubBook : IDisposable
         double avgChars = (double)totalVisibleChars / scanned;
         double imgRatio = (double)imageChapters / scanned;
         bool isComic = avgChars < 80 || (imgRatio >= 0.7 && totalVisibleChars < scanned * 120);
-        return (isComic, isComic ? comicImages : []);
+        if (!isComic)
+            return (false, []);
+
+        // Fase 2 (EPUB-02): una vez clasificado como EPUB-cómic, recolectar las imágenes
+        // de todos los capítulos restantes para no truncar el libro a 12 páginas.
+        for (int i = sampleLimit; i < chapters.Count; i++)
+        {
+            var ch = chapters[i];
+            var bytes = ReadBytesStatic(entryMap, ch.Href);
+            if (bytes is null) continue;
+            var html = DecodeTextBytes(bytes);
+            foreach (var img in ExtractImageSources(html, ch.Href, entryMap))
+            {
+                if (seenImages.Add(img))
+                    comicImages.Add(img);
+            }
+        }
+
+        return (true, comicImages);
     }
 
     private static List<string> ExtractImageSources(string html, string chapterHref, Dictionary<string, ZipArchiveEntry> entryMap)

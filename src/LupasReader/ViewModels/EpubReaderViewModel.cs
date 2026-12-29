@@ -38,6 +38,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     private readonly LocalizationService _loc;
     private readonly Action _onSessionChanged;
     private readonly LogService? _logService;
+    private readonly Func<IReadOnlyList<EpubFontChoice>> _fontLoader;
+    private Task _fontsLoadTask = Task.CompletedTask;
+    internal Task WaitForFontsLoadedAsync() => _fontsLoadTask;
+    internal Task WaitForChapterLoadedAsync() => AwaitChapterLoadAsync();
 
     private CancellationTokenSource? _hudCts;
     private CancellationTokenSource? _saveDebounceCts;
@@ -462,7 +466,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         DictionaryService? dictionaryService = null,
         EbookReaderSettings? ebookSettings = null,
         bool isNotInLibrary = false,
-        LogService? logService = null)
+        LogService? logService = null,
+        Func<IReadOnlyList<EpubFontChoice>>? fontLoader = null)
     {
         _book = book;
         _libraryRepo = libraryRepo;
@@ -476,13 +481,15 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         _onSessionChanged = onSessionChanged;
         _isNotInLibrary = isNotInLibrary;
         _logService = logService;
+        _fontLoader = fontLoader ?? (() => EpubFontService.LoadFonts());
 
         foreach (var item in book.Toc)
             TocItems.Add(item);
 
-        // EBOOK-07: la enumeración de fuentes del sistema puede costar; no bloquea el
-        // constructor — se carga en segundo plano y se publica al terminar.
-        _ = LoadFontsInBackgroundAsync();
+        // EPUB-01: poblar los presets síncronamente para que estén disponibles de inmediato
+        // antes de aplicar _ebookSettings.FontKey.
+        foreach (var preset in EpubFontService.GetPresetFonts())
+            AvailableFonts.Add(preset);
 
         if (_tts is { IsSupported: true })
         {
@@ -553,6 +560,10 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         ApplyFontFamily();
         LoadAnnotations();
         LoadChapter(CurrentChapterIndex, goToLastPage: false);
+
+        // EBOOK-07 / EPUB-01: enumerar fuentes portables y del sistema en segundo plano
+        // y publicarlas en el hilo de UI reaplicando la fuente guardada.
+        _fontsLoadTask = LoadFontsInBackgroundAsync();
 
         _loc.PropertyChanged += OnLocalizationChanged;
     }
@@ -754,17 +765,49 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     private Task? _chapterLoadTask;
 
-    // EBOOK-07: carga de fuentes en segundo plano (publica al terminar).
+    // EBOOK-07 / EPUB-01: carga de fuentes en segundo plano (publica en el contexto de UI al terminar).
     private async Task LoadFontsInBackgroundAsync()
     {
         try
         {
-            IReadOnlyList<EpubFontChoice> fonts = await Task.Run(() => EpubFontService.LoadFonts()).ConfigureAwait(false);
+            IReadOnlyList<EpubFontChoice> fonts = await Task.Run(() => _fontLoader());
             if (_disposed) return;
+
+            var existingKeys = new HashSet<string>(AvailableFonts.Select(f => f.Key), StringComparer.OrdinalIgnoreCase);
             foreach (var font in fonts)
-                AvailableFonts.Add(font);
+            {
+                if (existingKeys.Add(font.Key))
+                    AvailableFonts.Add(font);
+            }
+
+            var prevFamily = ReaderFontFamily;
+            bool prevSuppress = _suppressOptionSave;
+            _suppressOptionSave = true;
+            bool indexChanged = false;
+            try
+            {
+                int targetIdx = EpubFontService.FindFontIndex(_ebookSettings.FontKey, AvailableFonts, _ebookSettings.FontFamily);
+                if (FontChoiceIndex != targetIdx)
+                {
+                    FontChoiceIndex = targetIdx;
+                    indexChanged = true;
+                }
+                else
+                {
+                    ApplyFontFamily();
+                }
+            }
+            finally
+            {
+                _suppressOptionSave = prevSuppress;
+            }
+
             OnPropertyChanged(nameof(AvailableFonts));
-            ContentUpdated?.Invoke();
+            if (!indexChanged && !Equals(prevFamily, ReaderFontFamily))
+            {
+                if (IsPaginatedMode) RequestRebuildPagination(keepRatio: true);
+                else ContentUpdated?.Invoke();
+            }
         }
         catch (Exception ex)
         {

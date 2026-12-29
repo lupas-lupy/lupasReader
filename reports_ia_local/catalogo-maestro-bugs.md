@@ -102,10 +102,10 @@
 
 ## 5. Motor EPUB / eBooks (21 + 13)
 
-- [ ] **EPUB-01** 🔴 · Mutación cross-thread de `AvailableFonts`; fuente guardada ignorada al abrir — `EpubReaderViewModel.cs:544-782`
-- [ ] **EPUB-02** 🔴 · EPUB-cómic truncado a 12 capítulos: páginas perdidas silenciosamente (verificado) — `EpubBook.cs:674-725`
-- [ ] **EPUB-03** 🔴 · Auto-avance TTS: `PaginateBlocks` crea controles Avalonia en ThreadPool; carrera con `GoToChapter` — `EpubReaderViewModel.Tts.cs:549-580`
-- [ ] **EPUB-04** 🔴 · Virtualización scroll rota: placeholder duplicado, `Children.Clear()` por tick, medición eager — `EpubReaderView.axaml.cs:663-863`
+- [x] **EPUB-01** 🔴 · Mutación cross-thread de `AvailableFonts`; fuente guardada ignorada al abrir — `EpubReaderViewModel.cs:544-782`
+- [x] **EPUB-02** 🔴 · EPUB-cómic truncado a 12 capítulos: páginas perdidas silenciosamente (verificado) — `EpubBook.cs:674-725`
+- [x] **EPUB-03** 🔴 · Auto-avance TTS: `PaginateBlocks` crea controles Avalonia en ThreadPool; carrera con `GoToChapter` — `EpubReaderViewModel.Tts.cs:549-580`
+- [x] **EPUB-04** 🔴 · Virtualización scroll rota: placeholder duplicado, `Children.Clear()` por tick, medición eager — `EpubReaderView.axaml.cs:663-863`
 - [ ] **EPUB-05** 🟠 · `ClickToTurnPage` no funciona al clicar sobre texto en modo paginado — `EpubReaderView.axaml.cs:985-1179`
 - [ ] **EPUB-06** 🟠 · `_cellWidthCache` colisiona en clave `""` → columnas de tabla colapsadas — `EpubBlockRenderer.cs:677-1029`
 - [ ] **EPUB-07** 🟠 · Selección/resaltado en tablas afecta a todas las celdas a la vez — `EpubBlockRenderer.cs:587-958`
