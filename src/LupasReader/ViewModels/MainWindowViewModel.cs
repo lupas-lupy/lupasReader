@@ -804,9 +804,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     public async Task OpenAdjacentComicAsync(int delta)
     {
-        if (ActiveTab?.Reader is not { } reader) return;
+        if (ActiveTab is not { Reader: { } reader } sourceTab) return;
         if (reader.IsFromClipboard) return;
         string comicPath = reader.ComicPath;
+        bool addToLibrary = !reader.IsNotInLibrary;
         var nextPath = await Task.Run(() => ComicSourceHelpers.FindSiblingComic(comicPath, delta));
         if (string.IsNullOrEmpty(nextPath))
         {
@@ -814,16 +815,22 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        // SHL-16: no sobrescribir una pestaña distinta si el usuario cambió durante el await.
+        if (!Tabs.Contains(sourceTab) || !ReferenceEquals(sourceTab.Reader, reader))
+            return;
+
+        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var existing = Tabs.FirstOrDefault(t =>
-            t.IsReaderMode &&
-            string.Equals(t.Reader?.ComicPath, nextPath, StringComparison.OrdinalIgnoreCase));
+            (t.IsReaderMode && string.Equals(t.Reader?.ComicPath, nextPath, cmp)) ||
+            (t.IsEpubMode && string.Equals(t.EpubReader?.BookPath, nextPath, cmp)) ||
+            (t.IsPending && !t.IsPendingExplorer && string.Equals(t.PendingPath, nextPath, cmp)));
         if (existing is not null)
         {
             ActivateTab(existing);
             return;
         }
 
-        await OpenComicInTabAsync(nextPath, ActiveTab);
+        await OpenComicInTabAsync(nextPath, sourceTab, addToLibrary: addToLibrary);
     }
 
     public async Task<bool> OpenComicAsync(string filePath, bool openInNewTabIfReading = true, bool? addToLibrary = null)

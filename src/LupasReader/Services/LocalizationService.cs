@@ -106,14 +106,15 @@ public sealed partial class LocalizationService : INotifyPropertyChanged
 
     public string Translate(string key, params (string Key, object? Value)[] args)
     {
-        string raw = LookupRaw(key);
-        if (args.Length == 0) return StripSmallHtml(raw);
+        // SHL-13: limpiar HTML de la plantilla ANTES de interpolar argumentos del usuario.
+        string raw = StripSmallHtml(LookupRaw(key));
+        if (args.Length == 0) return raw;
 
         foreach (var (k, v) in args)
         {
             raw = raw.Replace("{" + k + "}", v?.ToString() ?? "", StringComparison.Ordinal);
         }
-        return StripSmallHtml(raw);
+        return raw;
     }
 
     private string LookupRaw(string key)

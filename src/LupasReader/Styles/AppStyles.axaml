@@ -173,6 +173,11 @@
     <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
     <Setter Property="Foreground" Value="White" />
   </Style>
+  <Style Selector="Button.kbd-badge-btn.capturing:pointerover /template/ ContentPresenter">
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="Foreground" Value="White" />
+  </Style>
   <Style Selector="Button.kbd-badge-btn.unbound">
     <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
     <Setter Property="FontStyle" Value="Italic" />

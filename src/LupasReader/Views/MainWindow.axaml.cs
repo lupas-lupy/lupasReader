@@ -122,7 +122,13 @@ public partial class MainWindow : Window
         PropertyChanged += (_, e) =>
         {
             if (e.Property == WindowStateProperty)
+            {
                 _vm.IsMaximized = WindowState == WindowState.Maximized;
+                // SHL-18: mantener IsFullscreen sincronizado si el SO sale de pantalla completa.
+                bool isFs = WindowState == WindowState.FullScreen;
+                if (_vm.IsFullscreen != isFs)
+                    _vm.OnWindowFullscreenChanged(isFs);
+            }
         };
         SizeChanged += (_, _) => TrackNormalBounds();
 
@@ -1040,6 +1046,31 @@ public partial class MainWindow : Window
             return;
         }
 
+        // SHL-21: diálogo modal "Siguiente cómic" tiene prioridad sobre overlays del lector.
+        if (_vm.IsAdjacentComicDialogOpen)
+        {
+            if (e.Key is Key.Tab or Key.Left or Key.Right)
+            {
+                if (AdjacentContinueBtn.IsFocused)
+                    AdjacentCancelBtn.Focus();
+                else
+                    AdjacentContinueBtn.Focus();
+            }
+            else if (e.Key is Key.Enter or Key.Return or Key.Space)
+            {
+                if (AdjacentCancelBtn.IsFocused)
+                    _vm.CancelAdjacentComicCommand.Execute(null);
+                else
+                    _vm.ConfirmAdjacentComicCommand.Execute(null);
+            }
+            else if (e.Key == Key.Escape)
+            {
+                _vm.CancelAdjacentComicCommand.Execute(null);
+            }
+            e.Handled = true;
+            return;
+        }
+
         if (_vm.IsReaderActive && _vm.ActiveTab?.Reader is { IsEffectsOpen: true, Effects.IsSavePresetOpen: true } rPreset)
         {
             if (e.Key == Key.Escape)
@@ -1092,30 +1123,6 @@ public partial class MainWindow : Window
             }
             if (FocusManager?.GetFocusedElement() is TextBox)
                 return;
-            e.Handled = true;
-            return;
-        }
-
-        if (_vm.IsAdjacentComicDialogOpen)
-        {
-            if (e.Key is Key.Tab or Key.Left or Key.Right)
-            {
-                if (AdjacentContinueBtn.IsFocused)
-                    AdjacentCancelBtn.Focus();
-                else
-                    AdjacentContinueBtn.Focus();
-            }
-            else if (e.Key is Key.Enter or Key.Return or Key.Space)
-            {
-                if (AdjacentCancelBtn.IsFocused)
-                    _vm.CancelAdjacentComicCommand.Execute(null);
-                else
-                    _vm.ConfirmAdjacentComicCommand.Execute(null);
-            }
-            else if (e.Key == Key.Escape)
-            {
-                _vm.CancelAdjacentComicCommand.Execute(null);
-            }
             e.Handled = true;
             return;
         }
@@ -1195,13 +1202,13 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (sc.Matches(ShortcutAction.NextComic, e))
+        if (_vm.IsReaderActive && sc.Matches(ShortcutAction.NextComic, e))
         {
             _vm.FireAndForget(_vm.OpenAdjacentComicAsync(1), "OpenNextComic", alertOnError: true);
             e.Handled = true;
             return;
         }
-        if (sc.Matches(ShortcutAction.PrevComic, e))
+        if (_vm.IsReaderActive && sc.Matches(ShortcutAction.PrevComic, e))
         {
             _vm.FireAndForget(_vm.OpenAdjacentComicAsync(-1), "OpenPrevComic", alertOnError: true);
             e.Handled = true;
@@ -1262,7 +1269,7 @@ public partial class MainWindow : Window
             e.Handled = true;
         }
         else if (sc.Matches(ShortcutAction.ToggleSettings, e) &&
-                 (!_vm.IsExplorerActive || _vm.SettingsVm.IsOpen || _vm.HelpVm.IsOpen))
+                 (!_vm.IsExplorerActive || _vm.SettingsVm.IsOpen || _vm.HelpVm.IsOpen || e.KeyModifiers != KeyModifiers.None))
         {
             _vm.SettingsVm.Toggle();
             e.Handled = true;

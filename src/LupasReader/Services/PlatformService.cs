@@ -91,19 +91,23 @@ public static class PlatformService
     public static void BringWindowToFront(Window win)
     {
         bool wasMinimized = win.WindowState == WindowState.Minimized;
-        if (wasMinimized)
-            win.WindowState = WindowState.Normal;
 
         if (OperatingSystem.IsWindows() && win.TryGetPlatformHandle()?.Handle is { } hwnd && hwnd != IntPtr.Zero)
         {
             try
             {
+                // SHL-22: ShowWindow(SW_RESTORE) restaura una ventana minimizada desde Maximizado
+                // conservando su estado Maximizado (no forzar WindowState.Normal en Windows).
                 if (wasMinimized || IsIconic(hwnd))
                     ShowWindow(hwnd, SwRestore);
                 BringWindowToTop(hwnd);
                 SetForegroundWindow(hwnd);
             }
             catch { }
+        }
+        else if (wasMinimized)
+        {
+            win.WindowState = WindowState.Normal;
         }
 
         bool wasTopmost = win.Topmost;
@@ -489,11 +493,27 @@ public static class PlatformService
     /// <summary>Lee PNG/DIB o CF_HDROP del portapapeles vía Win32 y devuelve PNG normalizado.</summary>
     private static async Task<byte[]?> ReadImageFromWindowsClipboardAsync()
     {
-        if (!TryReadWindowsClipboardPayload(out byte[]? pngBytes, out string? dropImageFile))
+        // SHL-22: decodificar imágenes DESPUÉS de CloseClipboard() para no bloquear el portapapeles del sistema.
+        if (!TryReadWindowsClipboardPayload(out byte[]? rawPng, out byte[]? rawDib, out string? dropImageFile))
             return null;
 
-        if (pngBytes is not null)
-            return pngBytes;
+        if (rawPng is not null)
+        {
+            try
+            {
+                using var check = SKBitmap.Decode(rawPng);
+                if (check is { Width: > 0, Height: > 0 })
+                    return rawPng;
+            }
+            catch { }
+        }
+
+        if (rawDib is not null)
+        {
+            byte[]? png = ConvertToPng(rawDib, decodeDirect: false);
+            if (png is not null)
+                return png;
+        }
 
         if (dropImageFile is not null)
             return await ReadImageFileAsPngAsync(dropImageFile).ConfigureAwait(false);
@@ -501,9 +521,10 @@ public static class PlatformService
         return null;
     }
 
-    private static bool TryReadWindowsClipboardPayload(out byte[]? pngBytes, out string? dropImageFile)
+    private static bool TryReadWindowsClipboardPayload(out byte[]? rawPng, out byte[]? rawDib, out string? dropImageFile)
     {
-        pngBytes = null;
+        rawPng = null;
+        rawDib = null;
         dropImageFile = null;
 
         if (!OpenClipboard(IntPtr.Zero)) return false;
@@ -512,14 +533,10 @@ public static class PlatformService
             if (IsClipboardFormatAvailable(PngClipboardFormat))
             {
                 byte[]? raw = GetClipboardDataBytes(PngClipboardFormat);
-                if (raw is not null)
+                if (raw is { Length: > 0 })
                 {
-                    using var check = SKBitmap.Decode(raw);
-                    if (check is { Width: > 0, Height: > 0 })
-                    {
-                        pngBytes = raw;
-                        return true;
-                    }
+                    rawPng = raw;
+                    return true;
                 }
             }
 
@@ -527,11 +544,9 @@ public static class PlatformService
             {
                 if (!IsClipboardFormatAvailable(fmt)) continue;
                 byte[]? dib = GetClipboardDataBytes(fmt);
-                if (dib is null) continue;
-                byte[]? png = ConvertToPng(dib, decodeDirect: false);
-                if (png is not null)
+                if (dib is { Length: > 0 })
                 {
-                    pngBytes = png;
+                    rawDib = dib;
                     return true;
                 }
             }

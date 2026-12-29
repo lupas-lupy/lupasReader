@@ -195,23 +195,23 @@
 - [x] **SHL-03** 🟠 · Escribir 's' en un TextBox de Ajustes cierra el cajón — `MainWindow.axaml.cs:978-1002`
 - [ ] **SHL-04** 🟠 · Modales sin captura inicial de foco ni Tab-cycle — `MainWindow.axaml.cs:183-201`
 - [ ] **SHL-05** 🟠 · Recarga en vivo de plugins desincronizada (lectores abiertos con inventario viejo) — `SettingsViewModel.cs`
-- [ ] **SHL-06** 🟠 · Barra de pestañas: ScrollViewer dentro de StackPanel horizontal jamás scrollea — `MainWindow.axaml:47-105`
+- [x] **SHL-06** 🟠 · Barra de pestañas: ScrollViewer dentro de StackPanel horizontal jamás scrollea — `MainWindow.axaml:47-105`
 - [x] **SHL-07** 🟠 · Pérdida de logs fatales: escritura asíncrona sin Flush en `UnhandledException` — `App.axaml.cs:39-40`
 - [x] **SHL-08** 🟠 · `LogService.Flush()` colgado por DropOldest; carrera con Dispose/DeleteLog — `LogService.cs:28-201`
 - [x] **SHL-09** 🟠 · `TrySwapConflict` valida el binding equivocado (sobrecarga incorrecta) — `ShortcutService.cs:309-322`
 - [x] **SHL-10** 🟠 · `Matches(allowExtraShift)` ignora Shift cuando el atajo lo requiere (verificado) — `ShortcutService.cs:192-207`
 - [x] **SHL-11** 🟠 · Atajos: memoria vs SQLite desincronizados; sin validar bindings prohibidos — `ShortcutService.cs:136-376`
-- [ ] **SHL-12** 🟠 · Texto blanco sobre blanco en botones de captura (tema claro) — `AppStyles.axaml:164-175`
-- [ ] **SHL-13** 🟠 · `Translate`: StripSmallHtml post-interpolación corrompe nombres de usuario — `LocalizationService.cs:107-117`
+- [x] **SHL-12** 🟠 · Texto blanco sobre blanco en botones de captura (tema claro) — `AppStyles.axaml:164-175`
+- [x] **SHL-13** 🟠 · `Translate`: StripSmallHtml post-interpolación corrompe nombres de usuario — `LocalizationService.cs:107-117`
 - [ ] **SHL-14** 🟠 · Carrera IPC vs inicialización de sesión; fuga de handlers estáticos — `App.axaml.cs:39-144`
-- [ ] **SHL-15** 🟠 · Asociación de archivos ignora `UserChoice`; falsos positivos; registro vía `dotnet.exe` — `FileAssociationService.cs:42-127`
-- [ ] **SHL-16** 🟠 · `OpenAdjacentComicAsync`: sobrescritura tras await, duplicado EPUB, IsNotInLibrary ignorado — `MainWindowViewModel.cs:805-825`
+- [x] **SHL-15** 🟠 · Asociación de archivos ignora `UserChoice`; falsos positivos; registro vía `dotnet.exe` — `FileAssociationService.cs:42-127`
+- [x] **SHL-16** 🟠 · `OpenAdjacentComicAsync`: sobrescritura tras await, duplicado EPUB, IsNotInLibrary ignorado — `MainWindowViewModel.cs:805-825`
 - [ ] **SHL-17** 🟠 · `IsLoading`/`_loadingCount` desincronizados en backup/import; drag&drop sin guards — `MainWindowViewModel.cs`
-- [ ] **SHL-18** 🟠 · `IsFullscreen` desincronizado al salir del SO de pantalla completa — `MainWindow.axaml.cs:132-136`
-- [ ] **SHL-19** 🟠 · `NextComic`/`PrevComic` devoran teclas fuera del lector; `ToggleSettings` rígido en Explorador — `MainWindow.axaml.cs:1126-1235`
+- [x] **SHL-18** 🟠 · `IsFullscreen` desincronizado al salir del SO de pantalla completa — `MainWindow.axaml.cs:132-136`
+- [x] **SHL-19** 🟠 · `NextComic`/`PrevComic` devoran teclas fuera del lector; `ToggleSettings` rígido en Explorador — `MainWindow.axaml.cs:1126-1235`
 - [ ] **SHL-20** 🟠 · Fugas y estados retenidos en ciclo de vida de pestañas; doble clic duplica pestañas — `MainWindowViewModel.cs`
-- [ ] **SHL-21** 🟠 · Prioridad invertida del diálogo "Siguiente cómic" frente a overlays del lector — `MainWindow.axaml.cs:1004-1075`
-- [ ] **SHL-22** 🟠 · Portapapeles de Windows bloqueado durante decodificación; pérdida de Maximizado — `PlatformService.cs:82-97,430-479`
+- [x] **SHL-21** 🟠 · Prioridad invertida del diálogo "Siguiente cómic" frente a overlays del lector — `MainWindow.axaml.cs:1004-1075`
+- [x] **SHL-22** 🟠 · Portapapeles de Windows bloqueado durante decodificación; pérdida de Maximizado — `PlatformService.cs:82-97,430-479`
 - [ ] **SHL-23** 🟡 · `HiddenControlFocusGuard` restaura foco con TopLevel oculto — `HiddenControlFocusGuard.cs:44-53`
 - [ ] **SHL-24** 🟡 · Estilos: `:focus` + cambio de BorderThickness → salto de layout y foco pegajoso — `AppStyles.axaml:40-114`
 - [ ] **SHL-25** 🟡 · `Program.cs`: archivo perdido si `SendToPrimary` falla en arranque lento — `Program.cs:13-20`

@@ -35,12 +35,20 @@ public static class FileAssociationService
         return result;
     }
 
+    internal static bool IsInvalidHostExecutable(string? exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath))
+            return true;
+        string name = Path.GetFileNameWithoutExtension(exePath);
+        return string.Equals(name, "dotnet", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static bool ApplyAssociations(IEnumerable<string> selectedExtensions, IEnumerable<string> managedExtensions, LogService? log = null)
     {
         if (!OperatingSystem.IsWindows()) return false;
 
         string? exePath = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        if (IsInvalidHostExecutable(exePath) || !File.Exists(exePath))
             return false;
 
         var selectedSet = new HashSet<string>(selectedExtensions.Select(NormalizeExt), StringComparer.OrdinalIgnoreCase);
@@ -88,14 +96,17 @@ public static class FileAssociationService
         try
         {
             var norm = NormalizeExt(ext);
+            // SHL-15: respetar UserChoice cuando el usuario fijó una app predeterminada en Windows.
+            using (var userChoiceKey = Registry.CurrentUser.OpenSubKey($@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{norm}\UserChoice"))
+            {
+                if (userChoiceKey?.GetValue("ProgId") is string userChoiceProgId && !string.IsNullOrWhiteSpace(userChoiceProgId))
+                    return string.Equals(userChoiceProgId, ProgId, StringComparison.OrdinalIgnoreCase);
+            }
+
             using var key = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{norm}");
             if (key is null) return false;
 
-            if (string.Equals(key.GetValue("") as string, ProgId, StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            using var openWith = key.OpenSubKey("OpenWithProgids");
-            return openWith?.GetValue(ProgId) is not null;
+            return string.Equals(key.GetValue("") as string, ProgId, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception ex)
         {

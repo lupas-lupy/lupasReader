@@ -52,8 +52,8 @@
               BorderBrush="{DynamicResource BorderSubtleBrush}"
               BorderThickness="0,0,0,1"
               Padding="8,0">
-        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Bottom">
-          <ScrollViewer x:Name="TabsScrollViewer" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+        <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Bottom">
+          <ScrollViewer Grid.Column="0" x:Name="TabsScrollViewer" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
             <ItemsControl x:Name="TabsItemsControl" ItemsSource="{Binding Tabs}"
                           PointerMoved="Tabs_PointerMoved"
                           PointerReleased="Tabs_PointerReleased"
@@ -86,9 +86,9 @@
             </ItemsControl>
           </ScrollViewer>
 
-          <Button Classes="tb-icon" Command="{Binding NewTabCommand}"
+          <Button Grid.Column="1" Classes="tb-icon" Command="{Binding NewTabCommand}"
                   ToolTip.Tip="{Binding Loc[tabs.new]}"
-                  Width="26" Height="26" Padding="0" Margin="2,0,0,4"
+                  Width="26" Height="26" Padding="0" Margin="6,0,0,4"
                   Content="+" FontSize="16">
             <Button.ContextFlyout>
               <MenuFlyout x:DataType="vm:MainWindowViewModel" Opening="NewTabFlyout_Opening">
@@ -103,7 +103,7 @@
               </MenuFlyout>
             </Button.ContextFlyout>
           </Button>
-        </StackPanel>
+        </Grid>
       </Border>
 
       <!-- ÁREA DE CONTENIDO (BIBLIOTECA, LECTOR O EXPLORADOR) -->
