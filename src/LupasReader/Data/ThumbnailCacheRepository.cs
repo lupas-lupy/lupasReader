@@ -32,7 +32,7 @@ public sealed class ThumbnailCacheRepository
         using var conn = _db.CreateConnection();
         // DAT-07: resolución canónica + insert en la misma transacción IMMEDIATE,
         // sin ventana TOCTOU entre ambas operaciones.
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable, deferred: false);
         string canonicalPath = ResolveCanonicalThumbnailPath(conn, tx, filePath);
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;

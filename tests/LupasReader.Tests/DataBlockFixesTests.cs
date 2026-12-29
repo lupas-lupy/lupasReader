@@ -408,4 +408,62 @@ public sealed class DataBlockFixesTests : IDisposable
         Assert.Equal(2, Scalar(conn, "SELECT COUNT(*) FROM ThumbnailCache WHERE FilePath = 'D:\\tab\\old.cbz';"));
         Assert.Equal(0, Scalar(conn, "SELECT COUNT(*) FROM ThumbnailCache WHERE FilePath = 'd:\\TAB\\OLD.cbz';"));
     }
+
+    [Fact]
+    public void DeleteCoversInFolder_RootDirectory_DeletesRootAndSubfoldersOnly()
+    {
+        var db = new AppDatabase(DbPath("covers_root"));
+        var explorer = new ExplorerRepository(db);
+
+        if (OperatingSystem.IsWindows())
+        {
+            explorer.UpsertCover(@"C:\root.cbz", @"C:\", 100, 1, [1]);
+            explorer.UpsertCover(@"C:\Comics\a.cbz", @"C:\Comics", 100, 1, [1]);
+            explorer.UpsertCover(@"C:\Comics\Sub\b.cbz", @"C:\Comics\Sub", 100, 1, [1]);
+            explorer.UpsertCover(@"D:\Other\c.cbz", @"D:\Other", 100, 1, [1]);
+
+            int deleted = explorer.DeleteCoversInFolder(@"C:\");
+            Assert.Equal(3, deleted);
+
+            using var conn = db.CreateConnection();
+            Assert.Equal(1, Scalar(conn, "SELECT COUNT(*) FROM ExplorerCovers;"));
+            Assert.Equal(1, Scalar(conn, "SELECT COUNT(*) FROM ExplorerCovers WHERE FolderPath = 'D:\\Other';"));
+        }
+        else
+        {
+            explorer.UpsertCover("/root.cbz", "/", 100, 1, [1]);
+            explorer.UpsertCover("/comics/a.cbz", "/comics", 100, 1, [1]);
+            int deleted = explorer.DeleteCoversInFolder("/");
+            Assert.Equal(2, deleted);
+        }
+    }
+
+    [Fact]
+    public async Task TouchOpened_AndCreateCollection_ConcurrentCalls_UseImmediateTxWithoutBusy()
+    {
+        var db = new AppDatabase(DbPath("concurrent_immediate"));
+        var repo = new LibraryRepository(db);
+
+        // Con BEGIN DEFERRED, dos hilos concurrentes en SELECT+INSERT promocionan
+        // a la vez y SQLite lanza SQLITE_BUSY inmediatamente sin respetar busy_timeout.
+        var touchTasks = Enumerable.Range(0, 12).Select(i => Task.Run(() =>
+        {
+            string p = i % 2 == 0 ? @"C:\Comics\Same.cbz" : @"c:\comics\same.cbz";
+            repo.TouchOpened(p, 10 + i, new ComicImageSettings());
+        }));
+        await Task.WhenAll(touchTasks);
+
+        var colTasks = Enumerable.Range(0, 12).Select(i => Task.Run(() =>
+        {
+            string name = i % 2 == 0 ? "Shared" : "shared";
+            return repo.CreateCollection(name);
+        }));
+        var collections = await Task.WhenAll(colTasks);
+
+        using var conn = db.CreateConnection();
+        if (OperatingSystem.IsWindows())
+            Assert.Equal(1, Scalar(conn, "SELECT COUNT(*) FROM Library;"));
+        Assert.Equal(1, Scalar(conn, "SELECT COUNT(*) FROM LibraryCollections;"));
+        Assert.Single(collections.Select(c => c.Id).Distinct());
+    }
 }

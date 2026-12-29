@@ -1,3 +1,4 @@
+using System.Data;
 using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 
@@ -309,50 +310,48 @@ public sealed class AppDatabase
             createSql = cmd.ExecuteScalar() as string;
         }
 
+        // DAT-01/DAT-17: reconstrucción de la tabla (si procede) y recreación de
+        // sus índices dentro de una única transacción IMMEDIATE para que la
+        // migración nunca quede confirmada sin UX_LibraryCollections_Parent_Name.
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable, deferred: false);
+
         if (!string.IsNullOrEmpty(createSql) &&
             (createSql.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase) ||
              !createSql.Contains("ParentCollectionId", StringComparison.OrdinalIgnoreCase)))
         {
             bool hasParent = createSql.Contains("ParentCollectionId", StringComparison.OrdinalIgnoreCase);
-            using var tx = conn.BeginTransaction();
-            using (var cmd = conn.CreateCommand())
-            {
-                cmd.Transaction = tx;
-                cmd.CommandText = $"""
-                    CREATE TABLE LibraryCollections_new (
-                        Id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-                        Name               TEXT NOT NULL COLLATE NOCASE,
-                        ParentCollectionId INTEGER NULL,
-                        CustomCoverBlob    BLOB NULL,
-                        CreatedUtc         TEXT NOT NULL,
-                        UpdatedUtc         TEXT NOT NULL
-                    );
-                    INSERT INTO LibraryCollections_new (Id, Name, ParentCollectionId, CustomCoverBlob, CreatedUtc, UpdatedUtc)
-                    SELECT Id, Name, {(hasParent ? "ParentCollectionId" : "NULL")}, CustomCoverBlob, CreatedUtc, UpdatedUtc
-                    FROM LibraryCollections;
-                    DROP TABLE LibraryCollections;
-                    ALTER TABLE LibraryCollections_new RENAME TO LibraryCollections;
-                    """;
-                cmd.ExecuteNonQuery();
-            }
-            tx.Commit();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"""
+                CREATE TABLE LibraryCollections_new (
+                    Id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                    Name               TEXT NOT NULL COLLATE NOCASE,
+                    ParentCollectionId INTEGER NULL,
+                    CustomCoverBlob    BLOB NULL,
+                    CreatedUtc         TEXT NOT NULL,
+                    UpdatedUtc         TEXT NOT NULL
+                );
+                INSERT INTO LibraryCollections_new (Id, Name, ParentCollectionId, CustomCoverBlob, CreatedUtc, UpdatedUtc)
+                SELECT Id, Name, {(hasParent ? "ParentCollectionId" : "NULL")}, CustomCoverBlob, CreatedUtc, UpdatedUtc
+                FROM LibraryCollections;
+                DROP TABLE LibraryCollections;
+                ALTER TABLE LibraryCollections_new RENAME TO LibraryCollections;
+                """;
+            cmd.ExecuteNonQuery();
         }
 
-        // DAT-01/DAT-17: los índices de LibraryCollections se crean (o RECREAN tras
-        // el DROP+RENAME de la migración, que los destruye) dentro de una
-        // transacción, sólo cuando la tabla ya tiene su esquema final.
-        using (var idxTx = conn.BeginTransaction())
         using (var idxCmd = conn.CreateCommand())
         {
-            idxCmd.Transaction = idxTx;
+            idxCmd.Transaction = tx;
             idxCmd.CommandText = """
                 CREATE INDEX IF NOT EXISTS IX_LibraryCollections_ParentCollectionId ON LibraryCollections (ParentCollectionId);
                 CREATE UNIQUE INDEX IF NOT EXISTS UX_LibraryCollections_Parent_Name
                 ON LibraryCollections (COALESCE(ParentCollectionId, 0), Name COLLATE NOCASE);
                 """;
             idxCmd.ExecuteNonQuery();
-            idxTx.Commit();
         }
+
+        tx.Commit();
     }
 
     private static void EnsureColumnExists(SqliteConnection conn, string table, string column, string definition)

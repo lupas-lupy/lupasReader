@@ -152,7 +152,7 @@ public sealed class ExplorerRepository
         if (string.IsNullOrEmpty(normalized)) return 0;
 
         string sep = Path.DirectorySeparatorChar.ToString();
-        string start = normalized + sep;
+        string start = normalized.EndsWith(Path.DirectorySeparatorChar) ? normalized : normalized + sep;
         // Acotación exclusiva del rango: último carácter incrementado
         // ('\'→']', '/'→'0'). Todo lo que empieza por start cae en [start, end).
         char last = start[^1];

@@ -169,7 +169,7 @@ public sealed class LibraryRepository
         using var conn = _db.CreateConnection();
         // DAT-07: resolución canónica + upsert en una sola transacción IMMEDIATE —
         // dos hilos con casing distinto ya no pueden crear filas duplicadas.
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable, deferred: false);
         string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, tx, filePath);
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
@@ -196,7 +196,7 @@ public sealed class LibraryRepository
         var state = ComputeReadingStateFromProgress(currentPage, totalPages);
         using var conn = _db.CreateConnection();
         // DAT-07: resolución canónica + upsert en la misma transacción IMMEDIATE.
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable, deferred: false);
         string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, tx, filePath);
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
@@ -485,7 +485,7 @@ public sealed class LibraryRepository
         using var conn = _db.CreateConnection();
         // DAT-10: check-existente + INSERT en una sola transacción IMMEDIATE
         // (antes: TOCTOU contra UX_LibraryCollections_Parent_Name entre ambas).
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable, deferred: false);
 
         // DAT-10: validar que el padre exista; si no, la colección nacería huérfana.
         if (parentCollectionId.HasValue)
@@ -559,7 +559,7 @@ public sealed class LibraryRepository
         using var conn = _db.CreateConnection();
         // DAT-05: mapa de padres + validación + UPDATE en una sola transacción
         // IMMEDIATE (antes: TOCTOU entre lectura y escritura).
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable, deferred: false);
 
         if (newParentCollectionId.HasValue)
         {
@@ -600,11 +600,11 @@ public sealed class LibraryRepository
             tx.Commit();
             return moved;
         }
-        catch (SqliteException ex) when (ex.SqliteErrorCode is 19 or 2067)
+        catch (SqliteException ex) when (ex.SqliteErrorCode == 19 || ex.SqliteExtendedErrorCode == 2067)
         {
-            // DAT-05: 19 = SQLITE_BUSY, 2067 = SQLITE_CONSTRAINT (colisión de
-            // nombre con un sibling bajo UX_LibraryCollections_Parent_Name):
-            // resultados de negocio → false.
+            // DAT-05: 19 = SQLITE_CONSTRAINT, 2067 = SQLITE_CONSTRAINT_UNIQUE
+            // (colisión de nombre con un sibling bajo UX_LibraryCollections_Parent_Name):
+            // resultado de negocio → false. SQLITE_BUSY (5) / IOERR / CORRUPT se relanzan.
             return false;
         }
         catch (SqliteException ex)
@@ -630,7 +630,7 @@ public sealed class LibraryRepository
             cmd.Parameters.AddWithValue("$id", collectionId);
             return cmd.ExecuteNonQuery() > 0;
         }
-        catch (SqliteException ex) when (ex.SqliteErrorCode is 19 or 2067)
+        catch (SqliteException ex) when (ex.SqliteErrorCode == 19 || ex.SqliteExtendedErrorCode == 2067)
         {
             return false;
         }
