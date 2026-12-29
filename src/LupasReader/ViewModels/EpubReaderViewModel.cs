@@ -43,6 +43,14 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     internal Task WaitForFontsLoadedAsync() => _fontsLoadTask;
     internal Task WaitForChapterLoadedAsync() => AwaitChapterLoadAsync();
 
+    // SHL-05: refrescar inventario de plugins (diccionarios y fuentes) en pestañas EPUB abiertas.
+    public void RefreshPlugins()
+    {
+        if (_disposed) return;
+        OnPropertyChanged(nameof(HasDictionaries));
+        _fontsLoadTask = LoadFontsInBackgroundAsync();
+    }
+
     private CancellationTokenSource? _hudCts;
     private CancellationTokenSource? _saveDebounceCts;
     private CancellationTokenSource? _searchCts;

@@ -1458,6 +1458,10 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
 
                 TranslationModelsCountText = _loc.Translate("plugins.translationCount", ("count", snap.installedTransIds.Count));
             });
+
+            // SHL-05: propagar el inventario actualizado a lectores de cómic y EPUB abiertos.
+            if (Volatile.Read(ref _disposed) == 0 && gen == Volatile.Read(ref _pluginsRefreshGen))
+                PluginsChanged?.Invoke();
         }
         catch (OperationCanceledException)
         {

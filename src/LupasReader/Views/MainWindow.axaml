@@ -132,7 +132,8 @@
     </Border>
 
     <!-- DIÁLOGO: IMPORTAR LIBRERÍA (MANTENER / REEMPLAZAR) -->
-    <Grid Background="#99000000" IsVisible="{Binding IsImportLibraryDialogOpen}">
+    <Grid Background="#99000000" IsVisible="{Binding IsImportLibraryDialogOpen}"
+          KeyboardNavigation.TabNavigation="Cycle">
       <Border Width="440" Background="{DynamicResource BgPanelBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
               CornerRadius="12" Padding="24"
@@ -155,13 +156,15 @@
         </StackPanel>
       </Border>
     </Grid>
-    <Panel IsVisible="{Binding SettingsVm.IsOpen}">
+    <Panel x:Name="SettingsModalOverlay" IsVisible="{Binding SettingsVm.IsOpen}"
+           KeyboardNavigation.TabNavigation="Cycle">
       <Border Background="#99000000" PointerPressed="SettingsBackdrop_PointerPressed" />
       <v:SettingsDrawerView DataContext="{Binding SettingsVm}" />
     </Panel>
 
     <!-- DIÁLOGO: CONTINUAR LECTURA -->
-    <Grid Background="#99000000" IsVisible="{Binding IsContinueDialogOpen}">
+    <Grid Background="#99000000" IsVisible="{Binding IsContinueDialogOpen}"
+          KeyboardNavigation.TabNavigation="Cycle">
       <Border Width="380" Background="{DynamicResource BgPanelBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
               CornerRadius="12" Padding="24"
@@ -183,7 +186,8 @@
     </Grid>
 
     <!-- DIÁLOGO: SIGUIENTE / ANTERIOR CÓMIC -->
-    <Grid Background="#99000000" IsVisible="{Binding IsAdjacentComicDialogOpen}">
+    <Grid Background="#99000000" IsVisible="{Binding IsAdjacentComicDialogOpen}"
+          KeyboardNavigation.TabNavigation="Cycle">
       <Border Width="420" Background="{DynamicResource BgPanelBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
               CornerRadius="12" Padding="24"
@@ -209,12 +213,14 @@
     </Grid>
 
     <!-- DIÁLOGO: EXPORTAR CBZ -->
-    <v:ExportDialog DataContext="{Binding ExportVm}"
-                    IsVisible="{Binding IsOpen}" />
+    <v:ExportDialog x:Name="ExportDialogOverlay" DataContext="{Binding ExportVm}"
+                    IsVisible="{Binding IsOpen}"
+                    KeyboardNavigation.TabNavigation="Cycle" />
 
     <!-- DIÁLOGO: CONVERSIÓN MÚLTIPLE A CBZ -->
-    <v:BatchExportDialog DataContext="{Binding BatchExportVm}"
-                         IsVisible="{Binding IsOpen}" />
+    <v:BatchExportDialog x:Name="BatchExportDialogOverlay" DataContext="{Binding BatchExportVm}"
+                         IsVisible="{Binding IsOpen}"
+                         KeyboardNavigation.TabNavigation="Cycle" />
 
     <!-- PROGRESO FLOTANTE NO MODAL, MOVIBLE Y REDIMENSIONABLE (CONVERSIÓN EN SEGUNDO PLANO) -->
     <Border x:Name="BatchProgressPanel"
@@ -331,11 +337,13 @@
     </Border>
 
     <!-- DIÁLOGO: AYUDA Y ATAJOS -->
-    <v:HelpDialog DataContext="{Binding HelpVm}"
-                  IsVisible="{Binding IsOpen}" />
+    <v:HelpDialog x:Name="HelpDialogOverlay" DataContext="{Binding HelpVm}"
+                  IsVisible="{Binding IsOpen}"
+                  KeyboardNavigation.TabNavigation="Cycle" />
 
     <!-- DIÁLOGO: ALERTA / MENSAJE -->
-    <Grid Background="#99000000" IsVisible="{Binding IsAlertOpen}">
+    <Grid Background="#99000000" IsVisible="{Binding IsAlertOpen}"
+          KeyboardNavigation.TabNavigation="Cycle">
       <Border Width="420" Background="{DynamicResource BgPanelBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
               CornerRadius="12" Padding="22"
@@ -351,7 +359,8 @@
     </Grid>
 
     <!-- DIÁLOGO: ARCHIVO NO ENCONTRADO EN LIBRERÍA -->
-    <Grid Background="#99000000" IsVisible="{Binding IsMissingFileDialogOpen}">
+    <Grid Background="#99000000" IsVisible="{Binding IsMissingFileDialogOpen}"
+          KeyboardNavigation.TabNavigation="Cycle">
       <Border Width="440" Background="{DynamicResource BgPanelBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
               CornerRadius="12" Padding="24"
@@ -373,7 +382,8 @@
     </Grid>
 
     <!-- DIÁLOGO: VACIAR LIBRERÍA -->
-    <Grid Background="#99000000" IsVisible="{Binding IsClearLibraryDialogOpen}">
+    <Grid Background="#99000000" IsVisible="{Binding IsClearLibraryDialogOpen}"
+          KeyboardNavigation.TabNavigation="Cycle">
       <Border Width="420" Background="{DynamicResource BgPanelBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
               CornerRadius="12" Padding="24"
@@ -395,7 +405,8 @@
     </Grid>
 
     <!-- DIÁLOGO: DESACTIVAR MÚLTIPLES EXPLORADORES -->
-    <Grid Background="#99000000" IsVisible="{Binding IsDisableMultiExplorerDialogOpen}">
+    <Grid Background="#99000000" IsVisible="{Binding IsDisableMultiExplorerDialogOpen}"
+          KeyboardNavigation.TabNavigation="Cycle">
       <Border Width="440" Background="{DynamicResource BgPanelBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
               CornerRadius="12" Padding="24"

@@ -315,6 +315,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
                 t.Reader?.RefreshOcrEngineOptions();
                 t.Reader?.RefreshOcrTtsVoices();
                 t.EpubReader?.RefreshTtsVoices();
+                t.EpubReader?.RefreshPlugins();
             }
         };
         ExportVm.ShowNotification = ShowAlert;
@@ -332,6 +333,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
     }
 
     private int _loadingCount;
+    private readonly Dictionary<string, TabViewModel> _openingTabsByPath =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     internal void FireAndForget(Task? task, string context, bool alertOnError = false)
     {
@@ -635,6 +638,14 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             _pendingContinueEpub = null;
             IsContinueDialogOpen = false;
         }
+        // SHL-20: limpiar estado de diálogo adyacente y registros de apertura en vuelo al cerrar la pestaña.
+        if (closingActive && IsAdjacentComicDialogOpen)
+        {
+            IsAdjacentComicDialogOpen = false;
+            _pendingAdjacentComicPath = null;
+        }
+        foreach (var kv in _openingTabsByPath.Where(kv => ReferenceEquals(kv.Value, tab)).ToList())
+            _openingTabsByPath.Remove(kv.Key);
 
         if (tab.Explorer is { } closingExp && !ReferenceEquals(closingExp, Explorer))
             DetachExplorer(closingExp);
@@ -840,14 +851,23 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         // cerrarla después cuando existan más pestañas de tipo Biblioteca.
         TabViewModel? sourceLibraryTab = ActiveTab is { } active && !active.IsAnyReaderMode ? active : null;
 
+        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var existing = Tabs.FirstOrDefault(t =>
-            (t.IsReaderMode && string.Equals(t.Reader?.ComicPath, filePath, StringComparison.OrdinalIgnoreCase)) ||
-            (t.IsEpubMode && string.Equals(t.EpubReader?.BookPath, filePath, StringComparison.OrdinalIgnoreCase)) ||
-            (t.IsPending && !t.IsPendingExplorer && string.Equals(t.PendingPath, filePath, StringComparison.OrdinalIgnoreCase)));
+            (t.IsReaderMode && string.Equals(t.Reader?.ComicPath, filePath, cmp)) ||
+            (t.IsEpubMode && string.Equals(t.EpubReader?.BookPath, filePath, cmp)) ||
+            (t.IsPending && !t.IsPendingExplorer && string.Equals(t.PendingPath, filePath, cmp)));
         if (existing is not null)
         {
             ActivateTab(existing);
             TryCloseRedundantLibraryTab(sourceLibraryTab, excludeTab: existing);
+            return true;
+        }
+
+        // SHL-20: evitar pestañas duplicadas en doble clic rápido mientras se abre el mismo archivo.
+        if (_openingTabsByPath.TryGetValue(filePath, out var inFlightTab) && Tabs.Contains(inFlightTab))
+        {
+            ActivateTab(inFlightTab);
+            TryCloseRedundantLibraryTab(sourceLibraryTab, excludeTab: inFlightTab);
             return true;
         }
 
@@ -859,7 +879,17 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
 
         var tab = ActiveTab ?? Tabs[0];
-        bool ok = await OpenComicInTabAsync(filePath, tab, addToLibrary: shouldAdd);
+        _openingTabsByPath[filePath] = tab;
+        bool ok;
+        try
+        {
+            ok = await OpenComicInTabAsync(filePath, tab, addToLibrary: shouldAdd);
+        }
+        finally
+        {
+            if (_openingTabsByPath.TryGetValue(filePath, out var mapped) && ReferenceEquals(mapped, tab))
+                _openingTabsByPath.Remove(filePath);
+        }
         if (ok)
         {
             TryCloseRedundantLibraryTab(sourceLibraryTab, excludeTab: tab);
@@ -1565,8 +1595,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         try
         {
-            LoadingMessage = _loc["library.exporting"];
-            IsLoading = true;
+            BeginLoading(_loc["library.exporting"]);
             int count = await Task.Run(() => _libraryBackup.Export(path));
             ShowAlert(_loc.Translate("library.exportDone", ("count", count)));
         }
@@ -1577,7 +1606,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            IsLoading = false;
+            EndLoading();
         }
     }
 
@@ -1646,8 +1675,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         if (string.IsNullOrWhiteSpace(path)) return;
         try
         {
-            LoadingMessage = _loc["library.importing"];
-            IsLoading = true;
+            BeginLoading(_loc["library.importing"]);
 
             var data = preloadedData
                 ?? await Task.Run(() => _libraryBackup.ReadBackup(path))
@@ -1670,7 +1698,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            IsLoading = false;
+            EndLoading();
             _pendingImportPath = null;
             _pendingImportData = null;
         }

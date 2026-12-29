@@ -17,6 +17,8 @@ namespace LupasReader;
 public partial class App : Application
 {
     public IServiceProvider? Services { get; private set; }
+    private UnhandledExceptionEventHandler? _unhandledExceptionHandler;
+    private EventHandler<UnobservedTaskExceptionEventArgs>? _unobservedTaskExceptionHandler;
 
     public override void Initialize()
     {
@@ -36,13 +38,16 @@ public partial class App : Application
 
         var settings = Services.GetRequiredService<AppSettings>();
         var logService = Services.GetRequiredService<LogService>();
-        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        // SHL-14: guardar referencias a los handlers estáticos para desuscribirlos al cerrar.
+        _unhandledExceptionHandler = (_, e) =>
         {
             logService.Error("AppDomain", "Unhandled exception", e.ExceptionObject as Exception);
             logService.Flush(1500);
         };
-        TaskScheduler.UnobservedTaskException += (_, e) =>
+        _unobservedTaskExceptionHandler = (_, e) =>
             logService.Error("TaskScheduler", "Unobserved task exception", e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += _unhandledExceptionHandler;
+        TaskScheduler.UnobservedTaskException += _unobservedTaskExceptionHandler;
         ApplyTheme(settings.Theme);
 
         var thumbCacheRepo = Services.GetRequiredService<ThumbnailCacheRepository>();
@@ -60,10 +65,22 @@ public partial class App : Application
             desktop.ShutdownRequested += (_, _) =>
             {
                 vm.ThemeApplyRequested -= ApplyTheme;
+                if (_unhandledExceptionHandler is not null)
+                {
+                    AppDomain.CurrentDomain.UnhandledException -= _unhandledExceptionHandler;
+                    _unhandledExceptionHandler = null;
+                }
+                if (_unobservedTaskExceptionHandler is not null)
+                {
+                    TaskScheduler.UnobservedTaskException -= _unobservedTaskExceptionHandler;
+                    _unobservedTaskExceptionHandler = null;
+                }
                 var sp = Services;
                 Services = null;
                 DisposeShutdownResources(sp, vm, Program.SingleInstance, logService);
             };
+
+            Task initSessionTask = ObserveInitializeSessionAsync(vm, initialFile, logService);
 
             Program.SingleInstance?.StartListening(
                 incomingPath =>
@@ -72,6 +89,9 @@ public partial class App : Application
                     {
                         try
                         {
+                            // SHL-14: esperar a que termine la inicialización de sesión antes de
+                            // abrir un archivo recibido por IPC para evitar carreras con Tabs.
+                            await initSessionTask;
                             PlatformService.BringWindowToFront(win);
 
                             if (!string.IsNullOrWhiteSpace(incomingPath) &&
@@ -89,8 +109,6 @@ public partial class App : Application
                     });
                 },
                 ex => logService.Warn("SingleInstance", "IPC listener error", ex));
-
-            _ = ObserveInitializeSessionAsync(vm, initialFile, logService);
         }
 
         base.OnFrameworkInitializationCompleted();

@@ -187,23 +187,38 @@ public partial class MainWindow : Window
 
         _vm.SettingsVm.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(SettingsViewModel.IsOpen) && !_vm.SettingsVm.IsOpen)
+            if (e.PropertyName != nameof(SettingsViewModel.IsOpen)) return;
+            if (_vm.SettingsVm.IsOpen)
+                Dispatcher.UIThread.Post(() => FocusFirstFocusableIn(SettingsModalOverlay), DispatcherPriority.Input);
+            else
                 Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
         };
         _vm.HelpVm.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(HelpDialogViewModel.IsOpen) && !_vm.HelpVm.IsOpen)
+            if (e.PropertyName != nameof(HelpDialogViewModel.IsOpen)) return;
+            if (_vm.HelpVm.IsOpen)
+                Dispatcher.UIThread.Post(() => FocusFirstFocusableIn(HelpDialogOverlay), DispatcherPriority.Input);
+            else
                 Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
         };
         _vm.ExportVm.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(ExportDialogViewModel.IsOpen) && !_vm.ExportVm.IsOpen)
+            if (e.PropertyName != nameof(ExportDialogViewModel.IsOpen)) return;
+            if (_vm.ExportVm.IsOpen)
+                Dispatcher.UIThread.Post(() => FocusFirstFocusableIn(ExportDialogOverlay), DispatcherPriority.Input);
+            else
                 Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
         };
         _vm.BatchExportVm.PropertyChanged += (_, e) =>
         {
-            if ((e.PropertyName == nameof(BatchExportViewModel.IsOpen) && !_vm.BatchExportVm.IsOpen) ||
-                (e.PropertyName == nameof(BatchExportViewModel.IsProgressModalOpen) && !_vm.BatchExportVm.IsProgressModalOpen))
+            if (e.PropertyName == nameof(BatchExportViewModel.IsOpen))
+            {
+                if (_vm.BatchExportVm.IsOpen)
+                    Dispatcher.UIThread.Post(() => FocusFirstFocusableIn(BatchExportDialogOverlay), DispatcherPriority.Input);
+                else
+                    Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
+            }
+            else if (e.PropertyName == nameof(BatchExportViewModel.IsProgressModalOpen) && !_vm.BatchExportVm.IsProgressModalOpen)
             {
                 Dispatcher.UIThread.Post(FocusActiveView, DispatcherPriority.Input);
             }
@@ -695,9 +710,19 @@ public partial class MainWindow : Window
         _vm.SettingsVm.Close();
     }
 
+    private static void FocusFirstFocusableIn(Control? root)
+    {
+        if (root is null || !root.IsVisible) return;
+        var target = root.GetVisualDescendants()
+            .OfType<InputElement>()
+            .FirstOrDefault(c => c.Focusable && c.IsEffectivelyVisible && c.IsEffectivelyEnabled);
+        target?.Focus();
+    }
+
     private void OnDragOver(object? sender, DragEventArgs e)
     {
-        if (_vm.BatchExportVm.IsOpen)
+        // SHL-17: impedir drag & drop mientras haya un modal bloqueante o carga activa.
+        if (_vm.BatchExportVm.IsOpen || HasBlockingModalOpen())
         {
             e.DragEffects = DragDropEffects.None;
             return;
@@ -712,7 +737,7 @@ public partial class MainWindow : Window
 
     private async void OnDrop(object? sender, DragEventArgs e)
     {
-        if (_vm.BatchExportVm.IsOpen) return;
+        if (_vm.BatchExportVm.IsOpen || HasBlockingModalOpen()) return;
         if (!e.Data.Contains(DataFormats.Files)) return;
 
         try
