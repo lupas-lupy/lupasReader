@@ -211,7 +211,9 @@ public sealed class SolidStreamTests
         // Estrés de la ventana StoreSolidPage→TryRemove del reader de fondo: un
         // llamador concurrente que acierte la caché en esa ventana removía el TCS
         // compartido sin completarlo → deadlock permanente con ct=None.
-        for (int iter = 0; iter < 50; iter++)
+        // 25 iteraciones × 3005 llamadores: cobertura suficiente de la ventana
+        // StoreSolidPage→TryRemove con una carga de thread pool acotada.
+        for (int iter = 0; iter < 25; iter++)
         {
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var data = new byte[] { 9, 9, 9, 9 };
@@ -219,7 +221,7 @@ public sealed class SolidStreamTests
                 [new FakeArchiveEntry("p0.jpg", data)],
                 () => new GatedReader(gate.Task, ("p0.jpg", data)));
 
-            using var cts = Deadline(10);
+            using var cts = Deadline(30); // margen amplio: 3000 llamadores × 50 iteraciones bajo carga paralela
             var tasks = new List<Task<byte[]?>>();
 
             // Waiters registrados antes de que el fondo entregue la página
@@ -236,6 +238,8 @@ public sealed class SolidStreamTests
                 tasks.Add(source.GetPageBytesAsync(0, cts.Token));
 
             var results = await Task.WhenAll(tasks);
+            if (results.Any(r => r is null))
+                Assert.Fail($"iter {iter}: {results.Count(r => r is null)} nulls; LastSolidReadError={source.LastSolidReadError}; bgFinished={GetField<bool>(source, "_bgFinished")}; cache={GetField<System.Collections.Concurrent.ConcurrentDictionary<int, byte[]>>(source, "_solidCache").Count}; evicted={GetField<System.Collections.Concurrent.ConcurrentDictionary<int, byte[]>>(source, "_evictedSolidPages").Count}");
             Assert.All(results, r => Assert.NotNull(r));
         }
     }

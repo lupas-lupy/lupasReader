@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.Data.Sqlite;
 
 namespace LupasReader.Data;
@@ -29,8 +30,12 @@ public sealed class ThumbnailCacheRepository
     {
         if (jpegBytes.Length == 0) return;
         using var conn = _db.CreateConnection();
-        string canonicalPath = ResolveCanonicalThumbnailPath(conn, filePath);
+        // DAT-07: resolución canónica + insert en la misma transacción IMMEDIATE,
+        // sin ventana TOCTOU entre ambas operaciones.
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        string canonicalPath = ResolveCanonicalThumbnailPath(conn, tx, filePath);
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
             INSERT INTO ThumbnailCache (FilePath, PageIndex, ThumbBlob)
             VALUES ($fp, $idx, $blob)
@@ -40,21 +45,31 @@ public sealed class ThumbnailCacheRepository
         cmd.Parameters.AddWithValue("$idx", pageIndex);
         cmd.Parameters.Add("$blob", SqliteType.Blob).Value = jpegBytes;
         cmd.ExecuteNonQuery();
+        tx.Commit();
     }
 
-    private static string ResolveCanonicalThumbnailPath(SqliteConnection conn, string filePath)
+    private static string ResolveCanonicalThumbnailPath(SqliteConnection conn, SqliteTransaction tx, string filePath)
     {
         if (!OperatingSystem.IsWindows())
             return filePath;
 
-        string fromLibrary = AppDatabase.ResolveCanonicalLibraryPath(conn, null, filePath);
-        if (!string.Equals(fromLibrary, filePath, StringComparison.Ordinal))
-            return fromLibrary;
+        // DAT-07: primero Library con detección de existencia REAL (ResolveCanonicalLibraryPath
+        // no distingue "no encontrado" de "coincidencia exacta"); sólo si la ruta no está en
+        // la biblioteca se consulta ThumbnailCache.
+        using (var libCmd = conn.CreateCommand())
+        {
+            libCmd.Transaction = tx;
+            libCmd.CommandText = "SELECT FilePath FROM Library WHERE FilePath = $fp COLLATE NOCASE LIMIT 1;";
+            libCmd.Parameters.AddWithValue("$fp", filePath);
+            if (libCmd.ExecuteScalar() is string libPath)
+                return libPath;
+        }
 
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = "SELECT FilePath FROM ThumbnailCache WHERE FilePath = $fp COLLATE NOCASE LIMIT 1;";
         cmd.Parameters.AddWithValue("$fp", filePath);
-        return cmd.ExecuteScalar() as string ?? fromLibrary;
+        return cmd.ExecuteScalar() as string ?? filePath;
     }
 
     public int PurgeOrphansNotInLibrary(bool vacuum = false)
@@ -76,7 +91,9 @@ public sealed class ThumbnailCacheRepository
         if (vacuum && deleted > 0)
         {
             using var vacuumCmd = conn.CreateCommand();
-            vacuumCmd.CommandText = "VACUUM;";
+            // DAT-02: el checkpoint TRUNCATE va después del VACUUM para que el WAL
+            // compactado no vuelva a ocupar el tamaño completo de la BD.
+            vacuumCmd.CommandText = "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);";
             vacuumCmd.ExecuteNonQuery();
         }
 
@@ -95,7 +112,8 @@ public sealed class ThumbnailCacheRepository
 
         using (var vacuum = conn.CreateCommand())
         {
-            vacuum.CommandText = "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;";
+            // DAT-02: orden corregido (VACUUM primero, checkpoint TRUNCATE después).
+            vacuum.CommandText = "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);";
             vacuum.ExecuteNonQuery();
         }
 

@@ -1,3 +1,4 @@
+using System.Data;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -29,25 +30,28 @@ public sealed class LibraryRepository
     public List<LibraryEntry> GetAll()
     {
         var list = new List<LibraryEntry>();
-        using var conn = _db.CreateConnection();
-        var tagMap = LoadAllItemTagsMap(conn);
-
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"""
-            SELECT {LibraryBaseSelectColumns}
-            FROM Library
-            ORDER BY LastOpenedUtc DESC;
-            """;
-        using var reader = cmd.ExecuteReader();
-        while (reader.Read())
+        using (var conn = _db.CreateConnection())
         {
-            var fp = reader.GetString(0);
-            var tags = tagMap.TryGetValue(fp, out var existingTags) ? existingTags : [];
-            list.Add(ReadLibraryEntry(reader, tags, includeCover: false));
+            var tagMap = LoadAllItemTagsMap(conn);
+
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"""
+                SELECT {LibraryBaseSelectColumns}
+                FROM Library
+                ORDER BY LastOpenedUtc DESC;
+                """;
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var fp = reader.GetString(0);
+                var tags = tagMap.TryGetValue(fp, out var existingTags) ? existingTags : [];
+                list.Add(ReadLibraryEntry(reader, tags, includeCover: false, computeTitle: false));
+            }
         }
 
-        // PERF-01: el título exige Directory.Exists por fila; se calcula fuera
-        // del lock global para no sostenerlo durante I/O de filesystem.
+        // DAT-06/PERF-01: el título exige Directory.Exists por fila; se calcula
+        // CON LA CONEXIÓN Y EL READER CERRADOS (antes: ~2.000 syscalls con el
+        // reader abierto, la mitad duplicados dentro de ReadLibraryEntry).
         foreach (var entry in list)
             entry.Title = ComputeTitle(entry.FilePath);
 
@@ -100,7 +104,7 @@ public sealed class LibraryRepository
         return ReadLibraryEntry(reader, tags, includeCover: true);
     }
 
-    private LibraryEntry ReadLibraryEntry(SqliteDataReader reader, List<string> tags, bool includeCover)
+    private LibraryEntry ReadLibraryEntry(SqliteDataReader reader, List<string> tags, bool includeCover, bool computeTitle = true)
     {
         var fp = reader.GetString(0);
         int currentPage = reader.GetInt32(1);
@@ -120,7 +124,7 @@ public sealed class LibraryRepository
         return new LibraryEntry
         {
             FilePath = fp,
-            Title = ComputeTitle(fp),
+            Title = computeTitle ? ComputeTitle(fp) : string.Empty,
             CurrentPage = currentPage,
             TotalPages = totalPages,
             CoverBytes = cover,
@@ -163,8 +167,12 @@ public sealed class LibraryRepository
     public void TouchOpened(string filePath, int totalPages, ComicImageSettings defaultImageSettings, ComicMetadata? metadata = null)
     {
         using var conn = _db.CreateConnection();
-        string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, null, filePath);
+        // DAT-07: resolución canónica + upsert en una sola transacción IMMEDIATE —
+        // dos hilos con casing distinto ya no pueden crear filas duplicadas.
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, tx, filePath);
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
             INSERT INTO Library (FilePath, CurrentPage, TotalPages, ImageSettingsJson, MetadataJson, LastOpenedUtc)
             VALUES ($fp, 0, $total, $json, $meta, $now)
@@ -180,14 +188,18 @@ public sealed class LibraryRepository
         cmd.Parameters.AddWithValue("$meta", metadata is null ? DBNull.Value : JsonSerializer.Serialize(metadata));
         cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
         cmd.ExecuteNonQuery();
+        tx.Commit();
     }
 
     public void UpdateProgress(string filePath, int currentPage, int totalPages)
     {
         var state = ComputeReadingStateFromProgress(currentPage, totalPages);
         using var conn = _db.CreateConnection();
-        string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, null, filePath);
+        // DAT-07: resolución canónica + upsert en la misma transacción IMMEDIATE.
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+        string canonicalPath = AppDatabase.ResolveCanonicalLibraryPath(conn, tx, filePath);
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
             INSERT INTO Library (FilePath, CurrentPage, TotalPages, ReadingState, LastOpenedUtc)
             VALUES ($fp, $page, $total, $state, $now)
@@ -203,6 +215,7 @@ public sealed class LibraryRepository
         cmd.Parameters.AddWithValue("$state", (int)state);
         cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
         cmd.ExecuteNonQuery();
+        tx.Commit();
     }
 
     public void UpdateCoverIfMissing(string filePath, byte[] coverJpegBytes)
@@ -250,30 +263,18 @@ public sealed class LibraryRepository
     public void SaveEbookSettings(string filePath, EbookReaderSettings? settings)
     {
         using var conn = _db.CreateConnection();
-        var jsonVal = settings is null ? (object)DBNull.Value : JsonSerializer.Serialize(settings);
-        using (var cmd = conn.CreateCommand())
-        {
-            cmd.CommandText = $"""
-                UPDATE Library
-                SET EbookSettingsJson = $json
-                {PathWhereClause};
-                """;
-            cmd.Parameters.AddWithValue("$fp", filePath);
-            cmd.Parameters.AddWithValue("$json", jsonVal);
-            int affected = cmd.ExecuteNonQuery();
-            if (affected > 0) return;
-        }
-
-        using var insertCmd = conn.CreateCommand();
-        insertCmd.CommandText = """
-            INSERT INTO Library (FilePath, CurrentPage, TotalPages, EbookSettingsJson, LastOpenedUtc)
-            VALUES ($fp, 0, 0, $json, $now)
-            ON CONFLICT(FilePath) DO UPDATE SET EbookSettingsJson = excluded.EbookSettingsJson;
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            UPDATE Library
+            SET EbookSettingsJson = $json
+            {PathWhereClause};
             """;
-        insertCmd.Parameters.AddWithValue("$fp", filePath);
-        insertCmd.Parameters.AddWithValue("$json", jsonVal);
-        insertCmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-        insertCmd.ExecuteNonQuery();
+        cmd.Parameters.AddWithValue("$fp", filePath);
+        cmd.Parameters.AddWithValue("$json", settings is null ? (object)DBNull.Value : JsonSerializer.Serialize(settings));
+        // DAT-07: si el UPDATE no afecta filas (el libro se borró durante el
+        // debounce de 300 ms) es un no-op. Antes se reinsertaba una fila zombi
+        // con TotalPages=0 que reaparecía en la biblioteca.
+        cmd.ExecuteNonQuery();
     }
 
     public void Remove(string filePath)
@@ -482,8 +483,24 @@ public sealed class LibraryRepository
         var nowStr = now.ToString("O", CultureInfo.InvariantCulture);
 
         using var conn = _db.CreateConnection();
+        // DAT-10: check-existente + INSERT en una sola transacción IMMEDIATE
+        // (antes: TOCTOU contra UX_LibraryCollections_Parent_Name entre ambas).
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+
+        // DAT-10: validar que el padre exista; si no, la colección nacería huérfana.
+        if (parentCollectionId.HasValue)
+        {
+            using var parentCmd = conn.CreateCommand();
+            parentCmd.Transaction = tx;
+            parentCmd.CommandText = "SELECT 1 FROM LibraryCollections WHERE Id = $pid;";
+            parentCmd.Parameters.AddWithValue("$pid", parentCollectionId.Value);
+            if (parentCmd.ExecuteScalar() is null)
+                throw new ArgumentException("Parent collection does not exist.", nameof(parentCollectionId));
+        }
+
         using (var existingCmd = conn.CreateCommand())
         {
+            existingCmd.Transaction = tx;
             existingCmd.CommandText = """
                 SELECT Id, Name, CustomCoverBlob, CreatedUtc, UpdatedUtc, ParentCollectionId
                 FROM LibraryCollections
@@ -502,6 +519,9 @@ public sealed class LibraryRepository
                     Id = r.GetInt64(0),
                     Name = r.GetString(1),
                     CustomCoverBytes = r.IsDBNull(2) ? null : (byte[])r.GetValue(2),
+                    // DAT-10: antes quedaba en false con portada presente y la UI
+                    // ocultaba la portada custom al re-invocar CreateCollection.
+                    HasCustomCover = !r.IsDBNull(2),
                     CreatedUtc = c,
                     UpdatedUtc = u,
                     ParentCollectionId = r.IsDBNull(5) ? null : r.GetInt64(5)
@@ -510,6 +530,7 @@ public sealed class LibraryRepository
         }
 
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
             INSERT INTO LibraryCollections (Name, ParentCollectionId, CreatedUtc, UpdatedUtc)
             VALUES ($name, $pid, $now, $now);
@@ -519,6 +540,7 @@ public sealed class LibraryRepository
         cmd.Parameters.AddWithValue("$pid", parentCollectionId.HasValue ? parentCollectionId.Value : DBNull.Value);
         cmd.Parameters.AddWithValue("$now", nowStr);
         long id = (long)(cmd.ExecuteScalar() ?? 0L);
+        tx.Commit();
 
         return new LibraryCollection
         {
@@ -535,17 +557,26 @@ public sealed class LibraryRepository
         if (newParentCollectionId == collectionId) return false;
 
         using var conn = _db.CreateConnection();
+        // DAT-05: mapa de padres + validación + UPDATE en una sola transacción
+        // IMMEDIATE (antes: TOCTOU entre lectura y escritura).
+        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
 
         if (newParentCollectionId.HasValue)
         {
             var parentMap = new Dictionary<long, long?>();
             using (var mapCmd = conn.CreateCommand())
             {
+                mapCmd.Transaction = tx;
                 mapCmd.CommandText = "SELECT Id, ParentCollectionId FROM LibraryCollections;";
                 using var r = mapCmd.ExecuteReader();
                 while (r.Read())
                     parentMap[r.GetInt64(0)] = r.IsDBNull(1) ? null : r.GetInt64(1);
             }
+
+            // DAT-05: el padre destino debe existir; si no, la colección (y su
+            // subárbol) desaparecía de la jerarquía visible.
+            if (!parentMap.ContainsKey(newParentCollectionId.Value))
+                return false;
 
             long? cursor = newParentCollectionId;
             var visited = new HashSet<long>();
@@ -560,15 +591,27 @@ public sealed class LibraryRepository
         try
         {
             using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
             cmd.CommandText = "UPDATE LibraryCollections SET ParentCollectionId = $pid, UpdatedUtc = $now WHERE Id = $id;";
             cmd.Parameters.AddWithValue("$pid", newParentCollectionId.HasValue ? newParentCollectionId.Value : DBNull.Value);
             cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
             cmd.Parameters.AddWithValue("$id", collectionId);
-            return cmd.ExecuteNonQuery() > 0;
+            bool moved = cmd.ExecuteNonQuery() > 0;
+            tx.Commit();
+            return moved;
         }
-        catch (SqliteException)
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 19 or 2067)
         {
+            // DAT-05: 19 = SQLITE_BUSY, 2067 = SQLITE_CONSTRAINT (colisión de
+            // nombre con un sibling bajo UX_LibraryCollections_Parent_Name):
+            // resultados de negocio → false.
             return false;
+        }
+        catch (SqliteException ex)
+        {
+            // DAT-05: BUSY/IOERR/CORRUPT ya no se tragan en silencio.
+            Trace.TraceWarning($"[LibraryRepository] MoveCollection({collectionId} → {newParentCollectionId}) falló: SQL code {ex.SqliteErrorCode}: {ex.Message}");
+            throw;
         }
     }
 
@@ -587,9 +630,14 @@ public sealed class LibraryRepository
             cmd.Parameters.AddWithValue("$id", collectionId);
             return cmd.ExecuteNonQuery() > 0;
         }
-        catch (SqliteException)
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 19 or 2067)
         {
             return false;
+        }
+        catch (SqliteException ex)
+        {
+            Trace.TraceWarning($"[LibraryRepository] RenameCollection({collectionId}) falló: SQL code {ex.SqliteErrorCode}: {ex.Message}");
+            throw;
         }
     }
 

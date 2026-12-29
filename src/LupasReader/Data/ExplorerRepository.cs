@@ -147,21 +147,30 @@ public sealed class ExplorerRepository
     public int DeleteCoversInFolder(string folderPath)
     {
         string normalized = NormalizeFolder(folderPath);
-        string escaped = EscapeLikePattern(normalized);
-        string escapedSep = Path.DirectorySeparatorChar == '\\' ? "\\\\" : Path.DirectorySeparatorChar.ToString();
-        string prefix = normalized.EndsWith(Path.DirectorySeparatorChar)
-            ? escaped + "%"
-            : escaped + escapedSep + "%";
+        // DAT-04: ruta vacía generaba el prefijo "%"/"\\%" y borraba TODA la tabla
+        // (incluidas rutas UNC en Windows y todas las absolutas en Linux).
+        if (string.IsNullOrEmpty(normalized)) return 0;
+
+        string sep = Path.DirectorySeparatorChar.ToString();
+        string start = normalized + sep;
+        // Acotación exclusiva del rango: último carácter incrementado
+        // ('\'→']', '/'→'0'). Todo lo que empieza por start cae en [start, end).
+        char last = start[^1];
+        string end = start[..^1] + (char)(last + 1);
 
         using var conn = _db.CreateConnection();
         using var cmd = conn.CreateCommand();
+        // DAT-04: rango en vez de LIKE — el LIKE de SQLite es ASCII-case-insensitive
+        // incluso en Linux, donde el filesystem es case-sensitive. El orden binario
+        // es case-sensitive por defecto; en Windows se conserva NOCASE explícito.
         cmd.CommandText = $"""
             DELETE FROM ExplorerCovers
             WHERE FolderPath = @folder {PathCollation}
-               OR FolderPath {PathCollation} LIKE @prefix ESCAPE '\';
+               OR (FolderPath >= @start {PathCollation} AND FolderPath < @end {PathCollation});
             """;
         cmd.Parameters.AddWithValue("@folder", normalized);
-        cmd.Parameters.AddWithValue("@prefix", prefix);
+        cmd.Parameters.AddWithValue("@start", start);
+        cmd.Parameters.AddWithValue("@end", end);
         return cmd.ExecuteNonQuery();
     }
 

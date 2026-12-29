@@ -109,7 +109,9 @@ public sealed class AppDatabase
     {
         using var conn = CreateConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;";
+        // DAT-02: en modo WAL el VACUUM vuelca la BD compactada al -wal; el
+        // checkpoint TRUNCATE debe ir DESPUÉS para que el WAL se compacte de verdad.
+        cmd.CommandText = "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);";
         cmd.ExecuteNonQuery();
     }
 
@@ -141,8 +143,6 @@ public sealed class AppDatabase
                     LastOpenedUtc     TEXT NOT NULL
                 );
 
-                CREATE INDEX IF NOT EXISTS IX_Library_CollectionId ON Library (CollectionId);
-
                 CREATE TABLE IF NOT EXISTS LibraryCollections (
                     Id                 INTEGER PRIMARY KEY AUTOINCREMENT,
                     Name               TEXT NOT NULL COLLATE NOCASE,
@@ -151,8 +151,6 @@ public sealed class AppDatabase
                     CreatedUtc         TEXT NOT NULL,
                     UpdatedUtc         TEXT NOT NULL
                 );
-
-                CREATE INDEX IF NOT EXISTS IX_LibraryCollections_ParentCollectionId ON LibraryCollections (ParentCollectionId);
 
                 CREATE TABLE IF NOT EXISTS LibraryTags (
                     Id   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -270,6 +268,19 @@ public sealed class AppDatabase
 
     private static void EnsurePathIndexes(SqliteConnection conn)
     {
+        // DAT-01: índices sobre columnas AÑADIDAS por migración (CollectionId,
+        // ParentCollectionId). Deben crearse sólo después de EnsureColumnExists y
+        // MigrateLibraryCollectionsIfNeeded; en BDs legacy el CREATE INDEX prematuro
+        // abortaba el lote DDL completo y dejaba la app sin arrancar.
+        using (var migrated = conn.CreateCommand())
+        {
+            migrated.CommandText = """
+                CREATE INDEX IF NOT EXISTS IX_Library_CollectionId ON Library (CollectionId);
+                CREATE INDEX IF NOT EXISTS IX_LibraryCollections_ParentCollectionId ON LibraryCollections (ParentCollectionId);
+                """;
+            migrated.ExecuteNonQuery();
+        }
+
         using var cmd = conn.CreateCommand();
         cmd.CommandText = OperatingSystem.IsWindows()
             ? """
@@ -327,12 +338,21 @@ public sealed class AppDatabase
             tx.Commit();
         }
 
-        using var idxCmd = conn.CreateCommand();
-        idxCmd.CommandText = """
-            CREATE UNIQUE INDEX IF NOT EXISTS UX_LibraryCollections_Parent_Name
-            ON LibraryCollections (COALESCE(ParentCollectionId, 0), Name COLLATE NOCASE);
-            """;
-        idxCmd.ExecuteNonQuery();
+        // DAT-01/DAT-17: los índices de LibraryCollections se crean (o RECREAN tras
+        // el DROP+RENAME de la migración, que los destruye) dentro de una
+        // transacción, sólo cuando la tabla ya tiene su esquema final.
+        using (var idxTx = conn.BeginTransaction())
+        using (var idxCmd = conn.CreateCommand())
+        {
+            idxCmd.Transaction = idxTx;
+            idxCmd.CommandText = """
+                CREATE INDEX IF NOT EXISTS IX_LibraryCollections_ParentCollectionId ON LibraryCollections (ParentCollectionId);
+                CREATE UNIQUE INDEX IF NOT EXISTS UX_LibraryCollections_Parent_Name
+                ON LibraryCollections (COALESCE(ParentCollectionId, 0), Name COLLATE NOCASE);
+                """;
+            idxCmd.ExecuteNonQuery();
+            idxTx.Commit();
+        }
     }
 
     private static void EnsureColumnExists(SqliteConnection conn, string table, string column, string definition)

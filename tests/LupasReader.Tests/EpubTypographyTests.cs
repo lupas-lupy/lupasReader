@@ -306,6 +306,12 @@ public sealed class EpubTypographyTests : IDisposable
         Assert.Equal(1.25, vm.FirstLineIndent);
         Assert.False(vm.Hyphenation);
         Assert.True(vm.RespectPublisherCss);
+        // La carga de capítulos es asíncrona (LoadChapterBlocksAsync → Task.Run):
+        // bajo carga paralela, ResetAllOptions puede ejecutarse antes de que
+        // ApplyChapterBlocks rellene VisibleBlocks. Esperar acotada a la carga.
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (vm.VisibleBlocks.Count == 0 && DateTime.UtcNow < deadline)
+            Thread.Sleep(20);
         Assert.NotEmpty(vm.VisibleBlocks);
     }
 }

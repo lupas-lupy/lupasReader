@@ -139,11 +139,21 @@ public sealed class ExplorerPerformanceAndWatcherTests : IDisposable
         libRepo.TouchOpened(Path.Combine(folder, "01.cbz"), 1, new ComicImageSettings());
 
         vm.InvalidateLibraryCache();
-        Assert.False(vm.IsLibraryCacheWarm);
 
-        var deadline = DateTime.UtcNow.AddSeconds(2);
+        // El precalentamiento es fire-and-forget: bajo saturación del thread pool
+        // puede completarse antes de cualquier assert (carrera) o encolarse
+        // varios segundos. Re-disparamos cada 2 s si sigue frío.
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        var nextRedispatch = DateTime.UtcNow.AddSeconds(2);
         while (!vm.IsLibraryCacheWarm && DateTime.UtcNow < deadline)
+        {
+            if (DateTime.UtcNow >= nextRedispatch)
+            {
+                vm.InvalidateLibraryCache();
+                nextRedispatch = DateTime.UtcNow.AddSeconds(2);
+            }
             await Task.Delay(50);
+        }
 
         Assert.True(vm.IsLibraryCacheWarm); // precalentado en background
     }

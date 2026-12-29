@@ -1004,6 +1004,11 @@ public sealed class ComicReaderTests : IDisposable
         }, progress, CancellationToken.None);
 
         Assert.True(File.Exists(outPath));
+        // Progress<T> poste la continuación de forma asíncrona: ExportAsync puede
+        // devolver antes de que la callback se haya aplicado. Esperar acotada.
+        var progressDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (lastReported < 2 && DateTime.UtcNow < progressDeadline)
+            await Task.Delay(20);
         Assert.True(lastReported >= 2);
 
         // Cabecera PDF
@@ -2248,17 +2253,23 @@ public sealed class ComicReaderTests : IDisposable
         using var book = EpubBook.OpenDocument(mdPath);
         using var vm = new EpubReaderViewModel(book, libRepo, settingsRepo, settings, loc, 0, () => { });
 
+        // El ctor del VM notifica desde hilos de fondo (fuentes/capítulo):
+        // List<string> sin proteger pierde entradas por Add concurrente.
         var changedProps = new List<string>();
+        var changedPropsLock = new object();
         vm.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is not null)
-                changedProps.Add(e.PropertyName);
+                lock (changedPropsLock) changedProps.Add(e.PropertyName);
         };
 
         vm.MaxReadingWidth = 920;
 
-        Assert.Contains(nameof(EpubReaderViewModel.EffectiveColumnWidth), changedProps);
-        Assert.Contains(nameof(EpubReaderViewModel.ActivePanelWidth), changedProps);
+        lock (changedPropsLock)
+        {
+            Assert.Contains(nameof(EpubReaderViewModel.EffectiveColumnWidth), changedProps);
+            Assert.Contains(nameof(EpubReaderViewModel.ActivePanelWidth), changedProps);
+        }
         Assert.Equal(920, vm.ActivePanelWidth);
     }
 

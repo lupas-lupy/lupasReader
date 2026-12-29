@@ -69,6 +69,8 @@ public sealed class LibraryBackupHighlight
 {
     public int ChapterIndex { get; set; }
     public int BlockIndex { get; set; }
+    /// <summary>DAT-03: bloque final de resaltados multi-bloque (-1 = mono-bloque).</summary>
+    public int EndBlockIndex { get; set; } = -1;
     public int StartChar { get; set; }
     public int EndChar { get; set; }
     public string ColorHex { get; set; } = "#FFFF00";
@@ -268,7 +270,7 @@ public sealed class LibraryBackupService
             {
                 cmd.Transaction = tx;
                 cmd.CommandText = """
-                    SELECT FilePath, ChapterIndex, BlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc
+                    SELECT FilePath, ChapterIndex, BlockIndex, EndBlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc
                     FROM EbookHighlights
                     ORDER BY FilePath, ChapterIndex ASC, BlockIndex ASC, Id ASC;
                     """;
@@ -280,12 +282,13 @@ public sealed class LibraryBackupService
                         {
                             ChapterIndex = r.GetInt32(1),
                             BlockIndex = r.GetInt32(2),
-                            StartChar = r.GetInt32(3),
-                            EndChar = r.GetInt32(4),
-                            ColorHex = r.GetString(5),
-                            SelectedText = r.GetString(6),
-                            Note = r.GetString(7),
-                            CreatedUtc = ParseDate(r.GetString(8))
+                            EndBlockIndex = r.GetInt32(3),
+                            StartChar = r.GetInt32(4),
+                            EndChar = r.GetInt32(5),
+                            ColorHex = r.GetString(6),
+                            SelectedText = r.GetString(7),
+                            Note = r.GetString(8),
+                            CreatedUtc = ParseDate(r.GetString(9))
                         });
                 }
             }
@@ -693,12 +696,13 @@ public sealed class LibraryBackupService
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
-                INSERT INTO EbookHighlights (FilePath, ChapterIndex, BlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc)
-                VALUES ($fp, $ch, $blk, $s, $e, $col, $txt, $note, $now);
+                INSERT INTO EbookHighlights (FilePath, ChapterIndex, BlockIndex, EndBlockIndex, StartChar, EndChar, ColorHex, SelectedText, Note, CreatedUtc)
+                VALUES ($fp, $ch, $blk, $endb, $s, $e, $col, $txt, $note, $now);
                 """;
             cmd.Parameters.AddWithValue("$fp", item.FilePath);
             cmd.Parameters.AddWithValue("$ch", h.ChapterIndex);
             cmd.Parameters.AddWithValue("$blk", h.BlockIndex);
+            cmd.Parameters.AddWithValue("$endb", h.EndBlockIndex);
             cmd.Parameters.AddWithValue("$s", h.StartChar);
             cmd.Parameters.AddWithValue("$e", h.EndChar);
             cmd.Parameters.AddWithValue("$col", string.IsNullOrWhiteSpace(h.ColorHex) ? "#FFFF00" : h.ColorHex);

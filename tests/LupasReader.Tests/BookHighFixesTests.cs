@@ -115,19 +115,22 @@ public sealed class BookHighFixesTests : IDisposable
         using (book)
         using (vm)
         {
+            // El ctor del VM notifica desde hilos de fondo (fuentes/capítulo):
+            // List<string> sin proteger pierde entradas por Add concurrente.
             var changes = new List<string?>();
-            vm.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+            var changesLock = new object();
+            vm.PropertyChanged += (_, e) => { lock (changesLock) changes.Add(e.PropertyName); };
 
             Assert.False(vm.IsTtsActivelySpeaking);
 
             vm.IsTtsPlaying = true;
             Assert.True(vm.IsTtsActivelySpeaking);
-            Assert.Contains(nameof(EpubReaderViewModel.IsTtsActivelySpeaking), changes);
+            lock (changesLock) Assert.Contains(nameof(EpubReaderViewModel.IsTtsActivelySpeaking), changes);
 
-            changes.Clear();
+            lock (changesLock) changes.Clear();
             vm.IsTtsPaused = true;
             Assert.False(vm.IsTtsActivelySpeaking);
-            Assert.Contains(nameof(EpubReaderViewModel.IsTtsActivelySpeaking), changes);
+            lock (changesLock) Assert.Contains(nameof(EpubReaderViewModel.IsTtsActivelySpeaking), changes);
 
             vm.IsTtsPaused = false;
             Assert.True(vm.IsTtsActivelySpeaking);

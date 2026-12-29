@@ -74,6 +74,9 @@ public sealed class EbookBoldTextTests : IDisposable
 
         var bookPath = Path.Combine(_tempDir, "sample.md");
         File.WriteAllText(bookPath, "# Title\n\nHello world.\n");
+        // El flujo real (MainWindowViewModel al abrir un EPUB) hace TouchOpened
+        // antes de persistir; DAT-07 eliminó el INSERT fallback de SaveEbookSettings.
+        libRepo.TouchOpened(bookPath, 1, new ComicImageSettings());
         var book = EpubBook.CreatePrebuilt(
             filePath: bookPath,
             title: "Sample",
