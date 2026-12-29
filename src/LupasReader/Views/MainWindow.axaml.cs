@@ -151,8 +151,24 @@ public partial class MainWindow : Window
         };
 
         HiddenControlFocusGuard.RegisterRestoreHandler(this, FocusActiveView);
-        AddHandler(KeyDownEvent, (_, _) =>
+        AddHandler(KeyDownEvent, (_, e) =>
         {
+            // SHL-02: capturar atajos en fase Tunnel para que Space/Enter/Tab/flechas/PgUp/PgDn/Home/End
+            // no sean consumidos antes por el control con foco.
+            if (_vm.HelpVm.IsOpen && _vm.HelpVm.IsCapturingShortcut)
+            {
+                _vm.HelpVm.HandleCapturedKey(e);
+                e.Handled = true;
+                return;
+            }
+            if (_vm.HelpVm.IsOpen && _vm.HelpVm.HasConflict)
+            {
+                if (e.Key == Key.Escape)
+                    _vm.HelpVm.CancelConflictCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+
             if (HiddenControlFocusGuard.IsFocusTrappedInHiddenControl(this))
             {
                 FocusManager?.ClearFocus();
@@ -980,13 +996,22 @@ public partial class MainWindow : Window
 
         if (_vm.HelpVm.IsOpen)
         {
-            if (e.Key == Key.Escape || sc.Matches(ShortcutAction.ToggleHelp, e))
+            if (e.Key == Key.Escape)
             {
                 _vm.HelpVm.Close();
                 e.Handled = true;
                 return;
             }
-            if (e.Key == Key.Tab || FocusManager?.GetFocusedElement() is TextBox)
+            // SHL-03: no cerrar el cajón al escribir el atajo (p. ej. 's') dentro de un TextBox.
+            if (FocusManager?.GetFocusedElement() is TextBox)
+                return;
+            if (sc.Matches(ShortcutAction.ToggleHelp, e))
+            {
+                _vm.HelpVm.Close();
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Tab)
                 return;
             e.Handled = true;
             return;
@@ -994,13 +1019,22 @@ public partial class MainWindow : Window
 
         if (_vm.SettingsVm.IsOpen)
         {
-            if (e.Key == Key.Escape || sc.Matches(ShortcutAction.ToggleSettings, e))
+            if (e.Key == Key.Escape)
             {
                 _vm.SettingsVm.Close();
                 e.Handled = true;
                 return;
             }
-            if (e.Key == Key.Tab || FocusManager?.GetFocusedElement() is TextBox)
+            // SHL-03: escribir 's' dentro de un TextBox de Ajustes no debe cerrar el cajón.
+            if (FocusManager?.GetFocusedElement() is TextBox)
+                return;
+            if (sc.Matches(ShortcutAction.ToggleSettings, e))
+            {
+                _vm.SettingsVm.Close();
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Tab)
                 return;
             e.Handled = true;
             return;

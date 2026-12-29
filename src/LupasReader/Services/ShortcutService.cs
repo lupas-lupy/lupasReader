@@ -145,7 +145,11 @@ public sealed class ShortcutService
                 _definitionsByAction.TryGetValue(action, out var def) &&
                 slot >= 0 && slot < def.Defaults.Length)
             {
-                _activeBindings[(action, slot)] = binding.Normalized();
+                var norm = binding.Normalized();
+                // SHL-11: ignorar overrides prohibidos heredados de SQLite (Escape, Alt+F4, solo modificador).
+                if (!norm.IsEmpty && IsDisallowedBinding(norm.Key, norm.Modifiers))
+                    continue;
+                _activeBindings[(action, slot)] = norm;
             }
         }
     }
@@ -200,7 +204,10 @@ public sealed class ShortcutService
             if (binding.IsEmpty) continue;
             if (binding.Key != key) continue;
             if (binding.Modifiers == normMods) return true;
-            if (allowExtraShift && (normMods & ~KeyModifiers.Shift) == (binding.Modifiers & ~KeyModifiers.Shift))
+            // SHL-10: allowExtraShift solo permite Shift ADICIONAL cuando el atajo NO lo requiere.
+            if (allowExtraShift &&
+                !binding.Modifiers.HasFlag(KeyModifiers.Shift) &&
+                (normMods & ~KeyModifiers.Shift) == binding.Modifiers)
                 return true;
         }
         return false;
@@ -247,11 +254,14 @@ public sealed class ShortcutService
 
     public bool CanSwapConflict(ShortcutAction targetAction, int targetSlot, ShortcutBinding newBinding, ShortcutConflict conflict)
     {
+        var normNew = newBinding.Normalized();
+        if (!normNew.IsEmpty && IsDisallowedBinding(normNew.Key, normNew.Modifiers))
+            return false;
+
         var oldTarget = GetBinding(targetAction, targetSlot).Normalized();
         if (HasOtherConflict(conflict.Action, conflict.Slot, oldTarget, targetAction, targetSlot))
             return false;
 
-        var normNew = newBinding.Normalized();
         if (HasOtherConflict(targetAction, targetSlot, normNew, conflict.Action, conflict.Slot))
             return false;
 
@@ -285,9 +295,16 @@ public sealed class ShortcutService
         return false;
     }
 
+    private static void ValidateAllowedBinding(ShortcutBinding norm)
+    {
+        if (!norm.IsEmpty && IsDisallowedBinding(norm.Key, norm.Modifiers))
+            throw new ArgumentException($"Disallowed shortcut binding: {norm}", nameof(norm));
+    }
+
     public void SetBinding(ShortcutAction action, int slot, ShortcutBinding binding)
     {
         var norm = binding.Normalized();
+        ValidateAllowedBinding(norm);
         SetBindingInternal(action, slot, norm);
         ShortcutsChanged?.Invoke();
     }
@@ -298,6 +315,7 @@ public sealed class ShortcutService
     public void ReplaceConflicts(ShortcutAction targetAction, int targetSlot, ShortcutBinding newBinding, IReadOnlyList<ShortcutConflict> conflicts)
     {
         var norm = newBinding.Normalized();
+        ValidateAllowedBinding(norm);
         var updates = new List<(ShortcutAction Action, int Slot, ShortcutBinding Binding)>(conflicts.Count + 1);
         foreach (var conflict in conflicts)
             updates.Add((conflict.Action, conflict.Slot, ShortcutBinding.Empty));
@@ -308,7 +326,8 @@ public sealed class ShortcutService
 
     public bool TrySwapConflict(ShortcutAction targetAction, int targetSlot, ShortcutBinding newBinding, ShortcutConflict conflict)
     {
-        if (!CanSwapConflict(targetAction, targetSlot, conflict))
+        // SHL-09: validar el newBinding real con la sobrecarga de 4 parámetros.
+        if (!CanSwapConflict(targetAction, targetSlot, newBinding, conflict))
             return false;
 
         var norm = newBinding.Normalized();
@@ -329,17 +348,22 @@ public sealed class ShortcutService
 
     private void ApplyBindingsTransaction(IReadOnlyList<(ShortcutAction Action, int Slot, ShortcutBinding Binding)> updates)
     {
+        var validUpdates = new List<(ShortcutAction Action, int Slot, ShortcutBinding Norm)>(updates.Count);
         var repoChanges = new List<(ShortcutAction Action, int Slot, ShortcutBinding? BindingOrDelete)>(updates.Count);
         foreach (var (action, slot, rawBinding) in updates)
         {
             var def = _definitionsByAction[action];
             if (slot < 0 || slot >= def.Defaults.Length) continue;
             var norm = rawBinding.Normalized();
-            _activeBindings[(action, slot)] = norm;
+            ValidateAllowedBinding(norm);
+            validUpdates.Add((action, slot, norm));
             var defaultBinding = def.Defaults[slot].Normalized();
             repoChanges.Add((action, slot, norm == defaultBinding ? null : norm));
         }
+        // SHL-11: persistir en SQLite ANTES de mutar memoria para mantenerlos sincronizados.
         _repo.ApplyChanges(repoChanges);
+        foreach (var (action, slot, norm) in validUpdates)
+            _activeBindings[(action, slot)] = norm;
     }
 
     private void SetBindingInternal(ShortcutAction action, int slot, ShortcutBinding norm)
@@ -347,31 +371,31 @@ public sealed class ShortcutService
         var def = _definitionsByAction[action];
         if (slot < 0 || slot >= def.Defaults.Length) return;
 
-        _activeBindings[(action, slot)] = norm;
         var defaultBinding = def.Defaults[slot].Normalized();
         if (norm == defaultBinding)
             _repo.DeleteOverride(action, slot);
         else
             _repo.SaveOverride(action, slot, norm);
+        _activeBindings[(action, slot)] = norm;
     }
 
     public void ResetAction(ShortcutAction action)
     {
         var def = _definitionsByAction[action];
+        _repo.DeleteOverridesForAction(action);
         for (int i = 0; i < def.Defaults.Length; i++)
             _activeBindings[(action, i)] = def.Defaults[i].Normalized();
-        _repo.DeleteOverridesForAction(action);
         ShortcutsChanged?.Invoke();
     }
 
     public void ResetAll()
     {
+        _repo.ResetAll();
         foreach (var def in Definitions)
         {
             for (int i = 0; i < def.Defaults.Length; i++)
                 _activeBindings[(def.Action, i)] = def.Defaults[i].Normalized();
         }
-        _repo.ResetAll();
         ShortcutsChanged?.Invoke();
     }
 

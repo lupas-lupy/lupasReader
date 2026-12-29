@@ -37,7 +37,10 @@ public partial class App : Application
         var settings = Services.GetRequiredService<AppSettings>();
         var logService = Services.GetRequiredService<LogService>();
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
             logService.Error("AppDomain", "Unhandled exception", e.ExceptionObject as Exception);
+            logService.Flush(1500);
+        };
         TaskScheduler.UnobservedTaskException += (_, e) =>
             logService.Error("TaskScheduler", "Unobserved task exception", e.Exception);
         ApplyTheme(settings.Theme);

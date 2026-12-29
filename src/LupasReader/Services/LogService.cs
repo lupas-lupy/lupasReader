@@ -10,13 +10,18 @@ public sealed class LogService : IDisposable
 {
     public const long DefaultMaxLogFileBytes = 5L * 1024 * 1024;
 
-    private readonly record struct LogWorkItem(string? Path, string? Entry, TaskCompletionSource? FlushSignal);
+    private readonly record struct LogWorkItem(string Path, string Entry, long Seq);
 
     private readonly AppSettings _settings;
     private readonly SettingsRepository _settingsRepo;
     private readonly object _fileLock = new();
+    private readonly object _flushLock = new();
+    private readonly List<(long TargetSeq, TaskCompletionSource Tcs)> _flushWaiters = [];
     private readonly Channel<LogWorkItem> _channel;
     private readonly Task _workerTask;
+    private long _enqueuedSeq;
+    private long _processedSeq;
+    private bool _workerCompleted;
     private volatile bool _disposed;
 
     internal long MaxLogFileBytes { get; set; } = DefaultMaxLogFileBytes;
@@ -75,10 +80,32 @@ public sealed class LogService : IDisposable
             return;
         }
 
+        // SHL-08: esperar por número de secuencia monótono en vez de encolar un token
+        // centinela que DropOldest podría descartar dejando Flush() colgado.
+        long targetSeq = Volatile.Read(ref _enqueuedSeq);
+        if (Volatile.Read(ref _processedSeq) >= targetSeq)
+            return;
+
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (_channel.Writer.TryWrite(new LogWorkItem(null, null, tcs)))
+        var entry = (targetSeq, tcs);
+        lock (_flushLock)
         {
-            try { tcs.Task.Wait(timeoutMs); } catch { }
+            if (_workerCompleted || Volatile.Read(ref _processedSeq) >= targetSeq)
+                return;
+            _flushWaiters.Add(entry);
+        }
+
+        bool signaled = false;
+        try { signaled = tcs.Task.Wait(timeoutMs); } catch { }
+        if (!signaled)
+        {
+            lock (_flushLock)
+                _flushWaiters.Remove(entry);
+        }
+
+        if (_disposed)
+        {
+            try { _workerTask.Wait(Math.Min(timeoutMs, 500)); } catch { }
         }
     }
 
@@ -138,7 +165,8 @@ public sealed class LogService : IDisposable
             if (ex is not null)
                 sb.AppendLine(ex.ToString());
 
-            _channel.Writer.TryWrite(new LogWorkItem(path, sb.ToString(), null));
+            long seq = Interlocked.Increment(ref _enqueuedSeq);
+            _channel.Writer.TryWrite(new LogWorkItem(path, sb.ToString(), seq));
         }
         catch
         {
@@ -149,21 +177,50 @@ public sealed class LogService : IDisposable
     private async Task ProcessQueueAsync()
     {
         var reader = _channel.Reader;
-        while (await reader.WaitToReadAsync().ConfigureAwait(false))
+        try
         {
-            while (reader.TryRead(out var item))
+            while (await reader.WaitToReadAsync().ConfigureAwait(false))
             {
-                if (item.FlushSignal is { } tcs)
+                while (reader.TryRead(out var item))
                 {
-                    tcs.TrySetResult();
-                    continue;
+                    if (!string.IsNullOrEmpty(item.Path) && !string.IsNullOrEmpty(item.Entry))
+                        WriteEntryToDisk(item.Path, item.Entry);
+
+                    if (item.Seq > Volatile.Read(ref _processedSeq))
+                        Volatile.Write(ref _processedSeq, item.Seq);
+                    NotifyFlushWaiters(item.Seq, workerCompleted: false);
                 }
-
-                if (string.IsNullOrEmpty(item.Path) || string.IsNullOrEmpty(item.Entry))
-                    continue;
-
-                WriteEntryToDisk(item.Path, item.Entry);
             }
+        }
+        finally
+        {
+            NotifyFlushWaiters(long.MaxValue, workerCompleted: true);
+        }
+    }
+
+    private void NotifyFlushWaiters(long processedSeq, bool workerCompleted)
+    {
+        List<TaskCompletionSource>? toSignal = null;
+        lock (_flushLock)
+        {
+            if (workerCompleted)
+                _workerCompleted = true;
+
+            for (int i = _flushWaiters.Count - 1; i >= 0; i--)
+            {
+                var w = _flushWaiters[i];
+                if (_workerCompleted || processedSeq >= w.TargetSeq)
+                {
+                    (toSignal ??= []).Add(w.Tcs);
+                    _flushWaiters.RemoveAt(i);
+                }
+            }
+        }
+
+        if (toSignal is not null)
+        {
+            foreach (var tcs in toSignal)
+                tcs.TrySetResult();
         }
     }
 
