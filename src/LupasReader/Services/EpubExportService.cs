@@ -242,7 +242,7 @@ public sealed class EpubExportService
         var items = new StringBuilder();
         for (int i = 0; i < pages.Count; i++)
         {
-            string label = WebUtility.HtmlEncode($"{pageWord} {i + 1}");
+            string label = WebUtility.HtmlEncode(SanitizeXml($"{pageWord} {i + 1}"));
             items.Append($"<li><a href=\"{pages[i].PageHref}\">{label}</a></li>");
         }
 
@@ -361,10 +361,22 @@ public sealed class EpubExportService
     {
         if (string.IsNullOrEmpty(s)) return s;
         var sb = new StringBuilder(s.Length);
-        foreach (char c in s)
+        for (int i = 0; i < s.Length; i++)
         {
-            if (XmlConvert.IsXmlChar(c))
+            char c = s[i];
+            if (i + 1 < s.Length &&
+                char.IsHighSurrogate(c) &&
+                char.IsLowSurrogate(s[i + 1]) &&
+                XmlConvert.IsXmlSurrogatePair(s[i + 1], c))
+            {
                 sb.Append(c);
+                sb.Append(s[i + 1]);
+                i++;
+            }
+            else if (XmlConvert.IsXmlChar(c))
+            {
+                sb.Append(c);
+            }
         }
         return sb.ToString();
     }

@@ -88,7 +88,7 @@ public abstract class SharpCompressComicSource : IComicSource
 
             var pages = new List<ComicPage>(rawEntries.Count);
             if (IsSolidStream)
-                _relToQueues = new Dictionary<string, Queue<int>>(rawEntries.Count, StringComparer.OrdinalIgnoreCase);
+                _relToQueues = new Dictionary<string, Queue<int>>(rawEntries.Count, StringComparer.Ordinal);
             else
                 _entriesByKey = new Dictionary<string, IArchiveEntry>(rawEntries.Count, StringComparer.Ordinal);
 
@@ -350,7 +350,7 @@ public abstract class SharpCompressComicSource : IComicSource
                         continue;
 
                     var rel = ComicSourceHelpers.NormalizeRelativePath(reader.Entry.Key);
-                    if (!string.Equals(rel, targetRel, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(rel, targetRel, StringComparison.Ordinal))
                         continue;
 
                     var bytes = ReadEntryBytes(reader, ct);

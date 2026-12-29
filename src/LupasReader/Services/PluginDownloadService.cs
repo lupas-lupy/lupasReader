@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -14,6 +15,7 @@ using LupasReader.Services.Ocr;
 using LupasReader.Services.Translation;
 using SharpCompress.Archives;
 using SharpCompress.Common;
+using SharpCompress.Readers;
 
 namespace LupasReader.Services;
 
@@ -49,13 +51,99 @@ public static class PluginDownloadService
 
     private static HttpClient CreateSharedHttpClient()
     {
-        var handler = new SocketsHttpHandler
+        var socketsHandler = new SocketsHttpHandler
         {
+            AllowAutoRedirect = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(10)
         };
+        var handler = new HttpsOnlyRedirectHandler(socketsHandler);
         var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(15) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("LupasReader/1.0");
         return http;
+    }
+
+    /// <summary>
+    /// SEC-05: sigue redirecciones manualmente validando que cada salto sea HTTPS
+    /// ANTES de enviar la petición (evita tráfico en claro y cadenas https→http→https).
+    /// </summary>
+    internal sealed class HttpsOnlyRedirectHandler : DelegatingHandler
+    {
+        internal const int MaxRedirects = 10;
+
+        public HttpsOnlyRedirectHandler(HttpMessageHandler innerHandler)
+            : base(innerHandler)
+        {
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequireHttps(request.RequestUri?.AbsoluteUri ?? "");
+            var currentRequest = request;
+            int redirects = 0;
+
+            while (true)
+            {
+                var response = await base.SendAsync(currentRequest, cancellationToken).ConfigureAwait(false);
+                if (!IsRedirectStatusCode(response.StatusCode) || response.Headers.Location is not { } location)
+                    return response;
+
+                var currentUri = currentRequest.RequestUri ?? throw new InvalidOperationException("La petición no tiene URI.");
+                var nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
+
+                try
+                {
+                    RequireHttps(nextUri.AbsoluteUri);
+                    redirects++;
+                    if (redirects > MaxRedirects)
+                        throw new HttpRequestException($"Se superó el límite de {MaxRedirects} redirecciones.");
+                }
+                catch
+                {
+                    response.Dispose();
+                    if (!ReferenceEquals(currentRequest, request))
+                        currentRequest.Dispose();
+                    throw;
+                }
+
+                var method = response.StatusCode == HttpStatusCode.SeeOther ||
+                             ((response.StatusCode == HttpStatusCode.MovedPermanently || response.StatusCode == HttpStatusCode.Found) &&
+                              currentRequest.Method == HttpMethod.Post)
+                    ? HttpMethod.Get
+                    : currentRequest.Method;
+
+                bool sameHost = string.Equals(currentUri.Host, nextUri.Host, StringComparison.OrdinalIgnoreCase) &&
+                                currentUri.Port == nextUri.Port;
+
+                var nextRequest = new HttpRequestMessage(method, nextUri)
+                {
+                    Version = request.Version,
+                    VersionPolicy = request.VersionPolicy
+                };
+
+                foreach (var header in request.Headers)
+                {
+                    if (!sameHost && string.Equals(header.Key, "Authorization", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    nextRequest.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                }
+
+                if (method != HttpMethod.Get && method != HttpMethod.Head && ReferenceEquals(currentRequest, request))
+                    nextRequest.Content = request.Content;
+
+                response.Dispose();
+                if (!ReferenceEquals(currentRequest, request))
+                    currentRequest.Dispose();
+
+                currentRequest = nextRequest;
+            }
+        }
+
+        private static bool IsRedirectStatusCode(HttpStatusCode statusCode) =>
+            statusCode is HttpStatusCode.MovedPermanently
+                or HttpStatusCode.Found
+                or HttpStatusCode.SeeOther
+                or HttpStatusCode.TemporaryRedirect
+                or HttpStatusCode.PermanentRedirect;
     }
 
     internal static bool IsSafePathSegment(string? value)
@@ -711,11 +799,13 @@ public static class PluginDownloadService
     {
         ct.ThrowIfCancellationRequested();
 
-        using var archive = ArchiveFactory.OpenArchive(archivePath);
+        await using var fs = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var reader = ReaderFactory.OpenReader(fs);
         long totalExtracted = 0;
-        foreach (var entry in archive.Entries)
+        while (reader.MoveToNextEntry())
         {
             ct.ThrowIfCancellationRequested();
+            var entry = reader.Entry;
             if (entry.IsDirectory) continue;
 
             // Symlinks y hardlinks se rechazan antes de escribir: nunca se materializan.
@@ -735,7 +825,7 @@ public static class PluginDownloadService
             if (!string.IsNullOrEmpty(parentDir))
                 Directory.CreateDirectory(parentDir);
 
-            await using var entryStream = entry.OpenEntryStream();
+            await using var entryStream = reader.OpenEntryStream();
             await using var outStream = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
             long written = await CopyWithLimitAsync(entryStream, outStream, Math.Min(maxEntryBytes, remaining), $"La entrada {entry.Key}", ct).ConfigureAwait(false);
             totalExtracted += written;
@@ -745,24 +835,6 @@ public static class PluginDownloadService
     internal static async Task ExtractWithSharpCompressAsync(string archivePath, string destDir, CancellationToken ct, long maxEntryBytes = MaxExtractEntryBytes)
     {
         Directory.CreateDirectory(destDir);
-
-        using var archive = ArchiveFactory.OpenArchive(archivePath);
-        foreach (var entry in archive.Entries)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (entry.IsDirectory) continue;
-
-            if (!string.IsNullOrEmpty(entry.LinkTarget))
-                throw new InvalidDataException($"Disallowed archive link entry: {entry.Key}");
-
-            string targetPath = ResolveSafeExtractPath(destDir, entry.Key ?? "");
-            string? parentDir = Path.GetDirectoryName(targetPath);
-            if (!string.IsNullOrEmpty(parentDir))
-                Directory.CreateDirectory(parentDir);
-
-            await using var entryStream = entry.OpenEntryStream();
-            await using var outStream = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            await CopyWithLimitAsync(entryStream, outStream, maxEntryBytes, $"La entrada {entry.Key}", ct).ConfigureAwait(false);
-        }
+        await ExtractTarManagedAsync(archivePath, destDir, ct, maxEntryBytes, MaxDownloadBytes).ConfigureAwait(false);
     }
 }

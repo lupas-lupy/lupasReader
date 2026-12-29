@@ -167,6 +167,42 @@ public sealed class SolidStreamTests
         Assert.Contains(bytesB, new[] { p0!, p1! });
     }
 
+    [Fact]
+    public async Task SolidSource_CaseDivergentPaths_ReversedOrderAndEvicted_PreserveExactMapping()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bytesUpper = new byte[] { 10, 20, 30, 40 };
+        var bytesLower = new byte[] { 50, 60, 70, 80 };
+
+        // El reader entrega primero "ch1/01.jpg" (orden inverso al natural/índice).
+        // Con comparación Ordinal, cada clave mapea exactamente a su propia página.
+        using var source = new FakeSolidSource(
+            [new FakeArchiveEntry("Ch1/01.jpg", bytesUpper), new FakeArchiveEntry("ch1/01.jpg", bytesLower)],
+            () => new GatedReader(gate.Task, ("ch1/01.jpg", bytesLower), ("Ch1/01.jpg", bytesUpper)));
+
+        gate.TrySetResult();
+        await WaitForBackgroundFinishedAsync(source);
+
+        int upperIdx = source.Pages[0].RelativePath == "Ch1/01.jpg" ? 0 : 1;
+        int lowerIdx = upperIdx == 0 ? 1 : 0;
+
+        using var cts = Deadline();
+        Assert.Equal(bytesUpper, await source.GetPageBytesAsync(upperIdx, cts.Token));
+        Assert.Equal(bytesLower, await source.GetPageBytesAsync(lowerIdx, cts.Token));
+
+        // Simular expulsión de caché para verificar que ExtractEvictedSolidPageAsync
+        // también discrimina por casing exacto (Ordinal).
+        var cache = GetField<ConcurrentDictionary<int, byte[]>>(source, "_solidCache");
+        var evicted = GetField<ConcurrentDictionary<int, byte>>(source, "_evictedSolidPages");
+        cache.TryRemove(upperIdx, out _);
+        cache.TryRemove(lowerIdx, out _);
+        evicted[upperIdx] = 1;
+        evicted[lowerIdx] = 1;
+
+        Assert.Equal(bytesUpper, await source.GetPageBytesAsync(upperIdx, cts.Token));
+        Assert.Equal(bytesLower, await source.GetPageBytesAsync(lowerIdx, cts.Token));
+    }
+
     // ── SRC-01: waiters compartidos nunca quedan colgados ──
 
     [Fact]

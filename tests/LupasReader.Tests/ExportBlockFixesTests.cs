@@ -115,10 +115,10 @@ public sealed class ExportBlockFixesTests : IDisposable
     {
         var meta = new ComicMetadata
         {
-            Title = "Cap\x1Fítulo\x0Bfinal",
-            Writer = "Autor\x00a",
-            Summary = "Resumen con \x0B salto vertical y \x1F",
-            Series = "Serie\x01",
+            Title = "Cap\u001Fítulo 🔥\u000Bfinal",
+            Writer = "Autor\u0000a",
+            Summary = "Resumen con \u000B salto vertical y \u001F",
+            Series = "Serie\u0001",
         };
         using var src = new MetaSource(2, meta);
         string epubOut = Path.Combine(_tempDir, "controls.epub");
@@ -132,11 +132,15 @@ public sealed class ExportBlockFixesTests : IDisposable
         string nav = new StreamReader(archive.GetEntry("OEBPS/nav.xhtml")!.Open(), Encoding.UTF8).ReadToEnd();
         string page = new StreamReader(archive.GetEntry("OEBPS/pages/page0001.xhtml")!.Open(), Encoding.UTF8).ReadToEnd();
 
-        XDocument.Parse(opf);
-        XDocument.Parse(nav);
+        var opfDoc = XDocument.Parse(opf);
+        var navDoc = XDocument.Parse(nav);
 
         foreach (char c in opf)
             Assert.True(c >= 0x20 || c is '\t' or '\n' or '\r', $"Carácter de control 0x{(int)c:X2} en el OPF.");
+
+        // Los pares sustitutos UTF-16 válidos (p. ej. emojis) deben conservarse.
+        Assert.Contains("Capítulo 🔥final", opfDoc.ToString());
+        Assert.Contains("Capítulo 🔥final", navDoc.Root!.Value);
 
         // CSS: el div debe Heredar height:100% para que el img no colapse.
         Assert.Contains("html,body,div{", page);

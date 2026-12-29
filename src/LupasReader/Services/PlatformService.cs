@@ -151,7 +151,7 @@ public static class PlatformService
                 {
                     var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
                     psi.ArgumentList.Add("/select,");
-                    psi.ArgumentList.Add(filePath);
+                    psi.ArgumentList.Add(Path.GetFullPath(filePath));
                     using var _ = Process.Start(psi);
                 }
             }
@@ -181,31 +181,23 @@ public static class PlatformService
 
     /// <summary>
     /// SEC-03: abre la carpeta padre y selecciona el archivo vía SHOpenFolderAndSelectItems.
-    /// Devuelve false si las PIDL no se pueden crear (llamante debe usar el fallback).
+    /// Devuelve false si no se puede crear el PIDL (llamante debe usar el fallback).
     /// </summary>
     private static bool TryOpenFolderAndSelectItemsWindows(string filePath)
     {
-        string? dir = Path.GetDirectoryName(filePath);
-        if (string.IsNullOrEmpty(dir)) return false;
-
-        IntPtr folderPidl = ILCreateFromPathW(dir);
-        if (folderPidl == IntPtr.Zero) return false;
-
-        IntPtr filePidl = ILCreateFromPathW(filePath);
-        if (filePidl == IntPtr.Zero)
-        {
-            ILFree(folderPidl);
-            return false;
-        }
+        string fullPath = Path.GetFullPath(filePath);
+        IntPtr filePidl = ILCreateFromPathW(fullPath);
+        if (filePidl == IntPtr.Zero) return false;
 
         try
         {
-            return SHOpenFolderAndSelectItems(folderPidl, 1, new[] { filePidl }, 0) == 0;
+            // Con cidl == 0, pidlFolder es el PIDL completo del elemento a seleccionar
+            // (evita pasar un PIDL absoluto en apidl, que espera PIDLs relativos al padre).
+            return SHOpenFolderAndSelectItems(filePidl, 0, null, 0) == 0;
         }
         finally
         {
             ILFree(filePidl);
-            ILFree(folderPidl);
         }
     }
 
@@ -241,7 +233,20 @@ public static class PlatformService
 
     private static unsafe bool CopyBitmapToWindowsClipboard(SKBitmap source)
     {
-        using var bgra = new SKBitmap(new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
+        int w = source.Width;
+        int h = source.Height;
+        // SEC-02: cálculo en long y guarda ANTES de asignar el SKBitmap BGRA32 para
+        // evitar OOM/GetPixels() == 0 y desbordamiento int con imágenes ≥2 GB.
+        long strideL = (long)w * 4;
+        long pixelBytesL = strideL * h;
+        const int headerSize = 40;
+        if (w <= 0 || h <= 0 || pixelBytesL <= 0 || (long)headerSize + pixelBytesL > int.MaxValue)
+            return false; // DIB de 32 bits demasiado grande
+        int stride = (int)strideL;
+        int pixelBytes = (int)pixelBytesL;
+        nuint totalBytes = (nuint)(headerSize + pixelBytes);
+
+        using var bgra = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
         using (var canvas = new SKCanvas(bgra))
         {
             canvas.Clear(SKColors.White);
@@ -250,19 +255,8 @@ public static class PlatformService
             canvas.DrawImage(img, 0, 0);
         }
 
-        int w = bgra.Width;
-        int h = bgra.Height;
-        // SEC-02: cálculo en long para evitar desbordamiento con imágenes ≥2 GB
-        // (BGRA32); un entero negativo hacía que GlobalAlloc reservara pocos bytes
-        // y Buffer.MemoryCopy corrompiera memoria nativa.
-        long strideL = (long)w * 4;
-        long pixelBytesL = strideL * h;
-        const int headerSize = 40;
-        if (pixelBytesL <= 0 || (long)headerSize + pixelBytesL > int.MaxValue)
-            return false; // DIB de 32 bits demasiado grande
-        int stride = (int)strideL;
-        int pixelBytes = (int)pixelBytesL;
-        nuint totalBytes = (nuint)(headerSize + pixelBytes);
+        IntPtr srcPtr = bgra.GetPixels();
+        if (srcPtr == IntPtr.Zero) return false;
 
         IntPtr hMem = GlobalAlloc(0x0002 /* GMEM_MOVEABLE */, totalBytes);
         if (hMem == IntPtr.Zero) return false;
@@ -286,7 +280,7 @@ public static class PlatformService
             BitConverter.TryWriteBytes(span[14..16], (short)32);// biBitCount
             BitConverter.TryWriteBytes(span[20..24], pixelBytes); // biSizeImage
 
-            byte* src = (byte*)bgra.GetPixels().ToPointer();
+            byte* src = (byte*)srcPtr.ToPointer();
             int srcStride = bgra.RowBytes;
             byte* dstPixels = dst + headerSize;
             for (int y = 0; y < h; y++)

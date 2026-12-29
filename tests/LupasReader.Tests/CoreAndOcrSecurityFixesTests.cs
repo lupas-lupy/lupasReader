@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
+using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -226,6 +228,106 @@ public sealed class CoreAndOcrSecurityFixesTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             PluginDownloadService.ExtractWithSharpCompressAsync(evilTar, evilDest, CancellationToken.None));
         Assert.False(File.Exists(escaped));
+    }
+
+    [Fact]
+    public async Task ExtractArchiveAsync_TarGz_ExtractsValid_AndBlocksZipSlip()
+    {
+        string goodTarGz = Path.Combine(_tempDir, "good.tar.gz");
+        string goodDest = Path.Combine(_tempDir, "targz_good_out");
+        WriteGZipFile(goodTarGz, BuildSingleEntryTar("dir/ok.txt", "targz-content"u8.ToArray()));
+
+        await PluginDownloadService.ExtractArchiveAsync(goodTarGz, goodDest, CancellationToken.None);
+        Assert.Equal("targz-content", File.ReadAllText(Path.Combine(goodDest, "dir", "ok.txt")));
+
+        string evilTarGz = Path.Combine(_tempDir, "evil.tar.gz");
+        string evilDest = Path.Combine(_tempDir, "targz_evil_out", "inner");
+        string escaped = Path.Combine(_tempDir, "targz_evil_out", "escape.txt");
+        WriteGZipFile(evilTarGz, BuildSingleEntryTar("../escape.txt", "pwned"u8.ToArray()));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PluginDownloadService.ExtractArchiveAsync(evilTarGz, evilDest, CancellationToken.None));
+        Assert.False(File.Exists(escaped));
+    }
+
+    [Fact]
+    public async Task HttpsOnlyRedirectHandler_BlocksHttpDowngrades_AndAllowsHttpsRedirects()
+    {
+        // 1) https → http debe bloquearse ANTES de enviar la petición HTTP.
+        bool httpCalled = false;
+        var downgradeHandler = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri!.Scheme == Uri.UriSchemeHttp)
+                httpCalled = true;
+            if (req.RequestUri.Host == "start.example")
+                return RedirectResponse(HttpStatusCode.Found, "http://plain.example/file");
+            return OkResponse("should-not-happen");
+        });
+        using (var client = new HttpClient(new PluginDownloadService.HttpsOnlyRedirectHandler(downgradeHandler)))
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                client.GetAsync("https://start.example/file"));
+        }
+        Assert.False(httpCalled);
+
+        // 2) https → http → https también debe bloquearse antes del salto HTTP.
+        bool intermediateHttpCalled = false;
+        var chainHandler = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri!.Scheme == Uri.UriSchemeHttp)
+            {
+                intermediateHttpCalled = true;
+                return RedirectResponse(HttpStatusCode.Found, "https://final.example/file");
+            }
+            if (req.RequestUri.Host == "start.example")
+                return RedirectResponse(HttpStatusCode.Found, "http://mid.example/file");
+            return OkResponse("should-not-happen");
+        });
+        using (var client = new HttpClient(new PluginDownloadService.HttpsOnlyRedirectHandler(chainHandler)))
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                client.GetAsync("https://start.example/file"));
+        }
+        Assert.False(intermediateHttpCalled);
+
+        // 3) https → https debe seguir la redirección y devolver 200 OK.
+        var httpsOnlyHandler = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri!.Host == "start.example")
+                return RedirectResponse(HttpStatusCode.MovedPermanently, "https://cdn.example/file");
+            return OkResponse("ok-https");
+        });
+        using (var client = new HttpClient(new PluginDownloadService.HttpsOnlyRedirectHandler(httpsOnlyHandler)))
+        {
+            using var resp = await client.GetAsync("https://start.example/file");
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            Assert.Equal("ok-https", await resp.Content.ReadAsStringAsync());
+        }
+    }
+
+    private static void WriteGZipFile(string path, byte[] raw)
+    {
+        using var fs = File.Create(path);
+        using var gz = new GZipStream(fs, CompressionLevel.Fastest);
+        gz.Write(raw, 0, raw.Length);
+    }
+
+    private static HttpResponseMessage RedirectResponse(HttpStatusCode code, string location)
+    {
+        var resp = new HttpResponseMessage(code);
+        resp.Headers.Location = new Uri(location);
+        return resp;
+    }
+
+    private static HttpResponseMessage OkResponse(string body) =>
+        new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "text/plain") };
+
+    private sealed class StubHttpHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;
+        public StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) => _responder = responder;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(_responder(request));
     }
 
     [Fact]
