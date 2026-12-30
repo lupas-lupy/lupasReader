@@ -130,7 +130,12 @@ public partial class MainWindow : Window
                     _vm.OnWindowFullscreenChanged(isFs);
             }
         };
-        SizeChanged += (_, _) => TrackNormalBounds();
+        SizeChanged += (_, _) =>
+        {
+            TrackNormalBounds();
+            if (BatchProgressPanel.IsVisible)
+                SetClampedBatchProgressPosition(_batchProgressTransform.X, _batchProgressTransform.Y);
+        };
 
         Closing += (_, _) =>
         {
@@ -1661,9 +1666,9 @@ public partial class MainWindow : Window
         base.OnKeyUp(e);
         if (_vm.ActiveTab?.Reader is { } reader)
         {
-            if (_vm.Shortcuts.MatchesKey(ShortcutAction.Magnifier, e.Key))
+            if (_vm.Shortcuts.Matches(ShortcutAction.Magnifier, e))
                 reader.MagnifierActive = false;
-            else if (_vm.Shortcuts.MatchesKey(ShortcutAction.PreviewOriginal, e.Key))
+            else if (_vm.Shortcuts.Matches(ShortcutAction.PreviewOriginal, e))
                 reader.SetPreviewOriginal(false);
         }
     }

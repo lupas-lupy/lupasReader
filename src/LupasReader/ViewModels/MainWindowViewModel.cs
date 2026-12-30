@@ -260,7 +260,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
                 t.Reader?.ApplyReaderBackground();
         };
         SettingsVm.LibraryCardScaleChanged += idx => Library.SetCardScaleIndex(idx, persist: false);
-        Library.CardScaleChanged += () => SettingsVm.LoadFromAppSettings();
+        Library.CardScaleChanged += () => SettingsVm.SyncFromAppSettings();
         SettingsVm.NightFilterChanged += () =>
         {
             UpdateNightOverlay();
@@ -916,7 +916,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         {
             _settingsRepo.Set(nameof(AppSettings.ThumbSize), _settings.ThumbSize);
             _settingsRepo.Set(nameof(AppSettings.ThumbPanelWidth), _settings.ThumbPanelWidth);
-            SettingsVm.LoadFromAppSettings();
+            SettingsVm.SyncFromAppSettings();
         };
         reader.BoundaryReached += delta => HandleComicBoundary(reader, delta);
         reader.CoverUpdated += () => _ = Library.RefreshAsync();
@@ -1273,7 +1273,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
         string next = _settings.Theme == "dark" ? "light" : "dark";
         _settings.Theme = next;
         _settingsRepo.Set(nameof(AppSettings.Theme), next);
-        SettingsVm.LoadFromAppSettings();
+        SettingsVm.SyncFromAppSettings();
         ThemeApplyRequested?.Invoke(next);
         foreach (var t in Tabs)
             t.Reader?.ApplyReaderBackground();
@@ -1289,7 +1289,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
             if (t.Reader is { } r)
                 r.NightFilter = _settings.NightFilter;
         }
-        SettingsVm.LoadFromAppSettings();
+        SettingsVm.SyncFromAppSettings();
         UpdateNightOverlay();
     }
 

@@ -212,16 +212,16 @@
 - [x] **SHL-20** 🟠 · Fugas y estados retenidos en ciclo de vida de pestañas; doble clic duplica pestañas — `MainWindowViewModel.cs`
 - [x] **SHL-21** 🟠 · Prioridad invertida del diálogo "Siguiente cómic" frente a overlays del lector — `MainWindow.axaml.cs:1004-1075`
 - [x] **SHL-22** 🟠 · Portapapeles de Windows bloqueado durante decodificación; pérdida de Maximizado — `PlatformService.cs:82-97,430-479`
-- [ ] **SHL-23** 🟡 · `HiddenControlFocusGuard` restaura foco con TopLevel oculto — `HiddenControlFocusGuard.cs:44-53`
-- [ ] **SHL-24** 🟡 · Estilos: `:focus` + cambio de BorderThickness → salto de layout y foco pegajoso — `AppStyles.axaml:40-114`
-- [ ] **SHL-25** 🟡 · `Program.cs`: archivo perdido si `SendToPrimary` falla en arranque lento — `Program.cs:13-20`
-- [ ] **SHL-26** 🟡 · `EpubMaxWidth` limitado a 2400 en UI; modales >MinHeight; panel batch fuera de viewport — varios AXAML
-- [ ] **SHL-27** 🟡 · I/O de Registro repetitivo con Ajustes cerrado al cambiar zoom/miniaturas — `SettingsViewModel.cs:368-435`
-- [ ] **SHL-28** 🟡 · `TabViewModel.OnLocalizationPropertyChanged` sin guards de null — `TabViewModel.cs:67` *(LOC COM-14)*
-- [ ] **SHL-29** 🟡 · Sliders de Ajustes escriben SQLite en cada tick (sin debounce) — `SettingsViewModel.cs:852-877` *(LOC BIB-06)*
-- [ ] **SHL-30** 🟡 · `LogService.Dispose` bloquea al llamante hasta 2 s en cierre — `LogService.cs:200` *(LOC BIB-09, complementa SHL-08)*
-- [ ] **SHL-31** 🟡 · `UnhandledException` solo registra; el proceso muere sin traza ni diálogo — `App.axaml.cs:39-40` *(LOC BIB-10, complementa SHL-07)*
-- [ ] **SHL-32** 🟡 · `OnKeyUp` de la lupa ignora modificadores → desactiva lupa de otra pestaña — `MainWindow.axaml.cs:1593-1603` *(LOC BIB-17, complementa SHL-10)*
+- [x] **SHL-23** 🟡 · `HiddenControlFocusGuard` restaura foco con TopLevel oculto — `HiddenControlFocusGuard.cs:44-53`
+- [x] **SHL-24** 🟡 · Estilos: `:focus` + cambio de BorderThickness → salto de layout y foco pegajoso — `AppStyles.axaml:40-114`
+- [x] **SHL-25** 🟡 · `Program.cs`: archivo perdido si `SendToPrimary` falla en arranque lento — `Program.cs:13-20`
+- [x] **SHL-26** 🟡 · `EpubMaxWidth` limitado a 2400 en UI; modales >MinHeight; panel batch fuera de viewport — varios AXAML
+- [x] **SHL-27** 🟡 · I/O de Registro repetitivo con Ajustes cerrado al cambiar zoom/miniaturas — `SettingsViewModel.cs:368-435`
+- [x] **SHL-28** 🟡 · `TabViewModel.OnLocalizationPropertyChanged` sin guards de null — `TabViewModel.cs:67` *(LOC COM-14)*
+- [x] **SHL-29** 🟡 · Sliders de Ajustes escriben SQLite en cada tick (sin debounce) — `SettingsViewModel.cs:852-877` *(LOC BIB-06)*
+- [x] **SHL-30** 🟡 · `LogService.Dispose` bloquea al llamante hasta 2 s en cierre — `LogService.cs:200` *(LOC BIB-09, complementa SHL-08)*
+- [x] **SHL-31** 🟡 · `UnhandledException` solo registra; el proceso muere sin traza ni diálogo — `App.axaml.cs:39-40` *(LOC BIB-10, complementa SHL-07)*
+- [x] **SHL-32** 🟡 · `OnKeyUp` de la lupa ignora modificadores → desactiva lupa de otra pestaña — `MainWindow.axaml.cs:1593-1603` *(LOC BIB-17, complementa SHL-10)*
 - [x] **SHL-33** 🟡 · `ExportScaleValue` se carga sin clamp (valor absurdo persistido) — `SettingsRepository.cs:68` *(LOC BIB-05, complementa COM-07)*
 
 ---

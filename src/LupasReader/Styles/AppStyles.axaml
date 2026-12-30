@@ -37,9 +37,8 @@
   <Style Selector="Button.icon-btn:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
   </Style>
-  <Style Selector="Button.icon-btn:focus">
+  <Style Selector="Button.icon-btn:focus-visible">
     <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
-    <Setter Property="BorderThickness" Value="2" />
   </Style>
 
   <Style Selector="Button.tb-icon">
@@ -48,7 +47,8 @@
     <Setter Property="Padding" Value="7,0" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
-    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="6" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -66,12 +66,11 @@
   <Style Selector="Button.tb-icon.active">
     <Setter Property="Foreground" Value="#ffffff" />
   </Style>
-  <Style Selector="Button.tb-icon:focus">
+  <Style Selector="Button.tb-icon:focus-visible">
     <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
-    <Setter Property="BorderThickness" Value="2" />
   </Style>
   <!-- Active tab buttons sit on an accent background: use white focus border for contrast. -->
-  <Style Selector="Button.tb-icon.active:focus">
+  <Style Selector="Button.tb-icon.active:focus-visible">
     <Setter Property="BorderBrush" Value="#ffffff" />
   </Style>
   <Style Selector="Button.tb-icon:disabled">
@@ -82,7 +81,8 @@
   <Style Selector="Button.primary-btn">
     <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
     <Setter Property="Foreground" Value="#ffffff" />
-    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="7" />
     <Setter Property="Padding" Value="14,7" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -91,9 +91,8 @@
   <Style Selector="Button.primary-btn:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource AccentLightBrush}" />
   </Style>
-  <Style Selector="Button.primary-btn:focus">
+  <Style Selector="Button.primary-btn:focus-visible">
     <Setter Property="BorderBrush" Value="{DynamicResource TextPrimaryBrush}" />
-    <Setter Property="BorderThickness" Value="2" />
   </Style>
 
   <Style Selector="Button.secondary-btn">
@@ -108,9 +107,8 @@
   <Style Selector="Button.secondary-btn:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
   </Style>
-  <Style Selector="Button.secondary-btn:focus">
+  <Style Selector="Button.secondary-btn:focus-visible">
     <Setter Property="BorderBrush" Value="{DynamicResource TextPrimaryBrush}" />
-    <Setter Property="BorderThickness" Value="2" />
   </Style>
 
   <Style Selector="Border.tab-pill">

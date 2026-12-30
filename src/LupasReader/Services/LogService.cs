@@ -249,11 +249,18 @@ public sealed class LogService : IDisposable
         }
     }
 
+    internal int DisposeWaitTimeoutMs { get; set; } = 300;
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         _channel.Writer.TryComplete();
-        try { _workerTask.Wait(2000); } catch { }
+        try
+        {
+            if (!_workerTask.Wait(Math.Max(0, DisposeWaitTimeoutMs)))
+                Trace.TraceWarning($"[LogService] Worker de log no finalizó en {DisposeWaitTimeoutMs} ms al cerrar.");
+        }
+        catch { }
     }
 }

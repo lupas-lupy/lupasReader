@@ -327,7 +327,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             EpubFonts.Add(f);
 
         RebuildLanguageChoices();
-        LoadFromAppSettings();
+        SyncFromAppSettings();
         _loc.PropertyChanged += OnLocalizationPropertyChanged;
     }
 
@@ -358,7 +358,64 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         _suppressSave = false;
     }
 
-    public void LoadFromAppSettings()
+    private readonly Dictionary<string, object?> _pendingDebouncedSaves = new(StringComparer.Ordinal);
+    private readonly object _debounceLock = new();
+    private CancellationTokenSource? _sliderDebounceCts;
+    internal int SliderDebounceMs { get; set; } = 300;
+
+    private void ScheduleDebouncedSettingSave(string key, object value)
+    {
+        if (SliderDebounceMs <= 0)
+        {
+            _settingsRepo.Set(key, value);
+            return;
+        }
+
+        CancellationToken ct;
+        lock (_debounceLock)
+        {
+            _pendingDebouncedSaves[key] = value;
+            try { _sliderDebounceCts?.Cancel(); } catch (ObjectDisposedException) { }
+            try { _sliderDebounceCts?.Dispose(); } catch (ObjectDisposedException) { }
+            var cts = new CancellationTokenSource();
+            _sliderDebounceCts = cts;
+            ct = cts.Token;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(SliderDebounceMs, ct).ConfigureAwait(false);
+                FlushPendingSliderSaves();
+            }
+            catch (OperationCanceledException) { }
+        }, CancellationToken.None);
+    }
+
+    public void FlushPendingSliderSaves()
+    {
+        List<KeyValuePair<string, object?>> snapshot;
+        lock (_debounceLock)
+        {
+            if (_pendingDebouncedSaves.Count == 0)
+                return;
+            snapshot = _pendingDebouncedSaves.ToList();
+            _pendingDebouncedSaves.Clear();
+            try { _sliderDebounceCts?.Cancel(); } catch (ObjectDisposedException) { }
+            try { _sliderDebounceCts?.Dispose(); } catch (ObjectDisposedException) { }
+            _sliderDebounceCts = null;
+        }
+
+        foreach (var (key, value) in snapshot)
+            _settingsRepo.Set(key, value);
+    }
+
+    /// <summary>
+    /// Sincroniza propiedades en memoria desde <see cref="AppSettings"/> sin ejecutar I/O
+    /// de disco ni lecturas del Registro de Windows (SHL-27).
+    /// </summary>
+    public void SyncFromAppSettings()
     {
         _suppressSave = true;
         ThemeIndex = _settings.Theme == "light" ? 1 : 0;
@@ -435,9 +492,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         ExportOutputFolder = _settings.ExportOutputFolder;
         ExportFileSuffix = string.IsNullOrEmpty(_settings.ExportFileSuffix) ? "_export" : _settings.ExportFileSuffix;
 
-        RefreshDatabaseSize();
-        RefreshLogInfo();
-        RefreshFileAssociations();
         _suppressSave = false;
         OnPropertyChanged(nameof(IsGlobalReaderBgCustom));
         OnPropertyChanged(nameof(ShowExportScaleValue));
@@ -446,6 +500,14 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(ExportScaleMin));
         OnPropertyChanged(nameof(ExportScaleMax));
         OnPropertyChanged(nameof(ExportScaleStep));
+    }
+
+    public void LoadFromAppSettings()
+    {
+        SyncFromAppSettings();
+        RefreshDatabaseSize();
+        RefreshLogInfo();
+        RefreshFileAssociations();
     }
 
     private void NotifyTabSelectionChanged()
@@ -683,13 +745,13 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     {
         if (_suppressSave) return;
         _settings.NightFilterIntensity = value;
-        _settingsRepo.Set(nameof(AppSettings.NightFilterIntensity), value);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.NightFilterIntensity), value);
         NightFilterChanged?.Invoke();
     }
 
-    partial void OnDefaultBrightnessChanged(int value) { if (!_suppressSave) { _settings.Brightness = value; _settingsRepo.Set(nameof(AppSettings.Brightness), value); } }
-    partial void OnDefaultContrastChanged(int value) { if (!_suppressSave) { _settings.Contrast = value; _settingsRepo.Set(nameof(AppSettings.Contrast), value); } }
-    partial void OnDefaultSharpChanged(int value) { if (!_suppressSave) { _settings.Sharp = value; _settingsRepo.Set(nameof(AppSettings.Sharp), value); } }
+    partial void OnDefaultBrightnessChanged(int value) { if (!_suppressSave) { _settings.Brightness = value; ScheduleDebouncedSettingSave(nameof(AppSettings.Brightness), value); } }
+    partial void OnDefaultContrastChanged(int value) { if (!_suppressSave) { _settings.Contrast = value; ScheduleDebouncedSettingSave(nameof(AppSettings.Contrast), value); } }
+    partial void OnDefaultSharpChanged(int value) { if (!_suppressSave) { _settings.Sharp = value; ScheduleDebouncedSettingSave(nameof(AppSettings.Sharp), value); } }
     partial void OnDefaultAutoLevelsChanged(bool value) { if (!_suppressSave) { _settings.AutoLevels = value; _settingsRepo.Set(nameof(AppSettings.AutoLevels), value); } }
     partial void OnDefaultAutoCropChanged(bool value) { if (!_suppressSave) { _settings.AutoCrop = value; _settingsRepo.Set(nameof(AppSettings.AutoCrop), value); } }
 
@@ -784,7 +846,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     {
         if (_suppressSave) return;
         _settings.MagnifierSize = Math.Clamp(value, 220, 660);
-        _settingsRepo.Set(nameof(AppSettings.MagnifierSize), _settings.MagnifierSize);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.MagnifierSize), _settings.MagnifierSize);
         MagnifierSettingsChanged?.Invoke();
     }
 
@@ -792,7 +854,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     {
         if (_suppressSave) return;
         _settings.MagnifierZoom = Math.Round(Math.Clamp(value, 1.5, 8.0), 1);
-        _settingsRepo.Set(nameof(AppSettings.MagnifierZoom), _settings.MagnifierZoom);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.MagnifierZoom), _settings.MagnifierZoom);
         MagnifierSettingsChanged?.Invoke();
     }
 
@@ -841,49 +903,49 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     {
         if (_suppressSave) return;
         _settings.EpubFontSize = Math.Round(Math.Clamp(value, 12, 36), 0);
-        _settingsRepo.Set(nameof(AppSettings.EpubFontSize), _settings.EpubFontSize);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.EpubFontSize), _settings.EpubFontSize);
     }
 
     partial void OnEpubLineHeightChanged(double value)
     {
         if (_suppressSave) return;
         _settings.EpubLineHeight = Math.Round(Math.Clamp(value, 1.2, 2.4), 2);
-        _settingsRepo.Set(nameof(AppSettings.EpubLineHeight), _settings.EpubLineHeight);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.EpubLineHeight), _settings.EpubLineHeight);
     }
 
     partial void OnEpubMaxWidthChanged(double value)
     {
         if (_suppressSave) return;
         _settings.EpubMaxWidth = Math.Round(Math.Clamp(value, 480, 4000), 0);
-        _settingsRepo.Set(nameof(AppSettings.EpubMaxWidth), _settings.EpubMaxWidth);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.EpubMaxWidth), _settings.EpubMaxWidth);
     }
 
     partial void OnEpubMarginTopChanged(double value)
     {
         if (_suppressSave) return;
         _settings.EpubMarginTop = Math.Round(Math.Clamp(value, 0, 140), 0);
-        _settingsRepo.Set(nameof(AppSettings.EpubMarginTop), _settings.EpubMarginTop);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.EpubMarginTop), _settings.EpubMarginTop);
     }
 
     partial void OnEpubMarginBottomChanged(double value)
     {
         if (_suppressSave) return;
         _settings.EpubMarginBottom = Math.Round(Math.Clamp(value, 0, 140), 0);
-        _settingsRepo.Set(nameof(AppSettings.EpubMarginBottom), _settings.EpubMarginBottom);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.EpubMarginBottom), _settings.EpubMarginBottom);
     }
 
     partial void OnEpubMarginLeftChanged(double value)
     {
         if (_suppressSave) return;
         _settings.EpubMarginLeft = Math.Round(Math.Clamp(value, 0, 180), 0);
-        _settingsRepo.Set(nameof(AppSettings.EpubMarginLeft), _settings.EpubMarginLeft);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.EpubMarginLeft), _settings.EpubMarginLeft);
     }
 
     partial void OnEpubMarginRightChanged(double value)
     {
         if (_suppressSave) return;
         _settings.EpubMarginRight = Math.Round(Math.Clamp(value, 0, 180), 0);
-        _settingsRepo.Set(nameof(AppSettings.EpubMarginRight), _settings.EpubMarginRight);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.EpubMarginRight), _settings.EpubMarginRight);
     }
 
     partial void OnEpubJustifyChanged(bool value)
@@ -904,14 +966,14 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     {
         if (_suppressSave) return;
         _settings.EpubParagraphSpacing = Math.Round(Math.Clamp(value, 0, 24), 1);
-        _settingsRepo.Set(nameof(AppSettings.EpubParagraphSpacing), _settings.EpubParagraphSpacing);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.EpubParagraphSpacing), _settings.EpubParagraphSpacing);
     }
 
     partial void OnEpubFirstLineIndentChanged(double value)
     {
         if (_suppressSave) return;
         _settings.EpubFirstLineIndent = Math.Round(Math.Clamp(value, 0, 3.0), 2);
-        _settingsRepo.Set(nameof(AppSettings.EpubFirstLineIndent), _settings.EpubFirstLineIndent);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.EpubFirstLineIndent), _settings.EpubFirstLineIndent);
     }
 
     partial void OnEpubHyphenationChanged(bool value)
@@ -955,7 +1017,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         if (_suppressSave) return;
         int clamped = Math.Clamp(value, 1, 100);
         _settings.ExportQuality = clamped;
-        _settingsRepo.Set(nameof(AppSettings.ExportQuality), clamped);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.ExportQuality), clamped);
     }
 
     partial void OnExportScaleModeIndexChanged(int value)
@@ -1009,7 +1071,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         if (_suppressSave) return;
         int clamped = ExportScaleModeIndex > 0 ? Math.Clamp(value, ExportScaleMin, ExportScaleMax) : value;
         _settings.ExportScaleValue = clamped;
-        _settingsRepo.Set(nameof(AppSettings.ExportScaleValue), clamped);
+        ScheduleDebouncedSettingSave(nameof(AppSettings.ExportScaleValue), clamped);
     }
 
     partial void OnExportThreadsChanged(int value)
@@ -1094,6 +1156,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _loc.PropertyChanged -= OnLocalizationPropertyChanged;
+        FlushPendingSliderSaves();
         try { _pluginsRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
         try { _ffmpegDownloadCts?.Cancel(); } catch (ObjectDisposedException) { }
         try { _dictionariesDownloadCts?.Cancel(); } catch (ObjectDisposedException) { }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia;
 using LupasReader.Services;
 
@@ -13,9 +14,13 @@ internal static class Program
         using var singleInstance = SingleInstanceService.Acquire();
         if (!singleInstance.IsPrimaryInstance)
         {
+            if (App.IsResetArg(args))
+                Trace.TraceWarning("[Program] '--reset' ignorado: ya existe una instancia principal en ejecución.");
+
             PlatformService.AllowPrimaryInstanceForeground();
             string? fileArg = App.ResolveInitialFileArg(args);
-            singleInstance.SendToPrimary(fileArg);
+            if (!singleInstance.SendToPrimary(fileArg) && !singleInstance.SendToPrimary(fileArg, timeoutMs: 2500))
+                Trace.TraceWarning($"[Program] No se pudo enviar la solicitud a la instancia principal (arg='{fileArg ?? "(activar)"}').");
             return;
         }
 

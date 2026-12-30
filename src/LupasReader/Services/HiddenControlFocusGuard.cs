@@ -43,6 +43,9 @@ public static class HiddenControlFocusGuard
 
         Dispatcher.UIThread.Post(() =>
         {
+            if (!topLevel.IsEffectivelyVisible)
+                return;
+
             if (focusManager.GetFocusedElement() is Visual cur && cur.IsEffectivelyVisible)
                 return;
 

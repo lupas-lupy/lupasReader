@@ -8,13 +8,14 @@
              x:DataType="vm:SettingsViewModel"
              Focusable="True">
 
-  <Border Width="720" MaxWidth="760" Height="635" MaxHeight="720"
+  <Border Width="720" MaxWidth="760" MaxHeight="635"
           Background="{DynamicResource BgPanelBrush}"
           BorderBrush="{DynamicResource BorderSubtleBrush}"
           BorderThickness="1"
           CornerRadius="12"
+          Margin="16"
           HorizontalAlignment="Center"
-          VerticalAlignment="Center"
+          VerticalAlignment="Stretch"
           ClipToBounds="True">
     <Grid RowDefinitions="Auto,Auto,*">
       <!-- Header -->
@@ -468,7 +469,7 @@
                   <TextBlock Grid.Column="1" Text="{Binding EpubMaxWidth, StringFormat={}{0:0} px}" FontSize="13" />
                 </Grid>
                 <Grid ColumnDefinitions="*,Auto">
-                  <Slider Classes="compact-slider" Minimum="480" Maximum="2400" TickFrequency="20" IsSnapToTickEnabled="True" Value="{Binding EpubMaxWidth}" />
+                  <Slider Classes="compact-slider" Minimum="480" Maximum="4000" TickFrequency="20" IsSnapToTickEnabled="True" Value="{Binding EpubMaxWidth}" />
                   <Button Grid.Column="1" Classes="tb-icon reset-mini-btn" Content="↺"
                           Command="{Binding ResetSliderCommand}" CommandParameter="EpubMaxWidth" ToolTip.Tip="740" />
                 </Grid>

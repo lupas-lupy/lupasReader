@@ -82,7 +82,7 @@ public sealed class SingleInstanceService : IDisposable
     public static bool SendMessage(string pipeName, string? filePath, int timeoutMs = 1500)
     {
         string payload = string.IsNullOrWhiteSpace(filePath) ? ActivateToken : filePath;
-        for (int attempt = 0; attempt < 3; attempt++)
+        for (int attempt = 0; attempt < 6; attempt++)
         {
             try
             {
@@ -94,8 +94,8 @@ public sealed class SingleInstanceService : IDisposable
             }
             catch
             {
-                if (attempt < 2)
-                    Thread.Sleep(150);
+                if (attempt < 5)
+                    Thread.Sleep(Math.Min(500, 150 * (attempt + 1)));
             }
         }
         return false;

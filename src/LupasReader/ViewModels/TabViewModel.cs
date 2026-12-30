@@ -7,6 +7,7 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
 {
     private readonly LocalizationService _loc;
     private bool _ownsExplorer;
+    private bool _disposed;
 
     public string Id { get; } = Guid.NewGuid().ToString("N")[..8];
 
@@ -66,13 +67,17 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
 
     private void OnLocalizationPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (_disposed) return;
+
         if (IsExplorerMode)
         {
-            UpdateExplorerTitle(Explorer?.CurrentPath);
+            var explorer = Explorer;
+            UpdateExplorerTitle(explorer?.CurrentPath);
         }
         else if (IsPendingExplorer)
         {
-            UpdateExplorerTitle(PendingPath?["explorer://".Length..]);
+            if (PendingPath is { Length: >= 11 } pending)
+                UpdateExplorerTitle(pending["explorer://".Length..]);
         }
         else if (!IsReaderMode && !IsEpubMode && !IsPending)
         {
@@ -198,6 +203,8 @@ public sealed partial class TabViewModel : ViewModelBase, IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _loc.PropertyChanged -= OnLocalizationPropertyChanged;
         Reader?.SaveProgressNow();
         Reader?.Dispose();

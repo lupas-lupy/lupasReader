@@ -38,11 +38,14 @@ public partial class App : Application
 
         var settings = Services.GetRequiredService<AppSettings>();
         var logService = Services.GetRequiredService<LogService>();
-        // SHL-14: guardar referencias a los handlers estáticos para desuscribirlos al cerrar.
+        // SHL-14 / SHL-31: guardar referencias a los handlers estáticos y volcar traza de crash.
         _unhandledExceptionHandler = (_, e) =>
         {
-            logService.Error("AppDomain", "Unhandled exception", e.ExceptionObject as Exception);
-            logService.Flush(1500);
+            var ex = e.ExceptionObject as Exception;
+            logService.Error("AppDomain", $"Unhandled exception (IsTerminating={e.IsTerminating})", ex);
+            logService.Flush(500);
+            string logDir = Path.GetDirectoryName(logService.GetCurrentLogPath()) ?? "";
+            TryWriteCrashReport(logDir, ex, e.IsTerminating);
         };
         _unobservedTaskExceptionHandler = (_, e) =>
             logService.Error("TaskScheduler", "Unobserved task exception", e.Exception);
@@ -171,7 +174,7 @@ public partial class App : Application
             : ThemeVariant.Dark;
     }
 
-    private static bool IsResetArg(string[]? args)
+    internal static bool IsResetArg(string[]? args)
         => args is not null && args.Any(a => string.Equals(a, "--reset", StringComparison.OrdinalIgnoreCase));
 
     internal static string? ResolveInitialFileArg(string[]? args, LogService? log = null)
@@ -232,5 +235,28 @@ public partial class App : Application
         services.AddSingleton<ExportDialogViewModel>();
         services.AddSingleton<BatchExportViewModel>();
         services.AddSingleton<MainWindowViewModel>();
+    }
+
+    internal static string? TryWriteCrashReport(string logDirectory, Exception? ex, bool isTerminating)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(logDirectory))
+                return null;
+            Directory.CreateDirectory(logDirectory);
+            string path = Path.Combine(logDirectory, $"crash-{DateTime.UtcNow:yyyyMMdd-HHmmss}.log");
+            string content =
+                $"TimestampUtc: {DateTime.UtcNow:O}{Environment.NewLine}" +
+                $"IsTerminating: {isTerminating}{Environment.NewLine}" +
+                $"Exception: {ex?.GetType().FullName ?? "(null)"}{Environment.NewLine}" +
+                $"Message: {ex?.Message ?? "(none)"}{Environment.NewLine}" +
+                $"StackTrace:{Environment.NewLine}{ex}{Environment.NewLine}";
+            File.WriteAllText(path, content);
+            return path;
+        }
+        catch
+        {
+            return null;
+        }
     }
 }
