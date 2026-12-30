@@ -15,6 +15,7 @@ public sealed class PageCacheManager : IDisposable
 
     private readonly IComicSource _source;
     private readonly ImageProcessingService _imgProc;
+    private readonly LogService? _log;
     private readonly ConcurrentDictionary<int, SharedBitmap> _rawBitmaps = new();
     private readonly ConcurrentDictionary<int, ProcessedCacheEntry> _processedBitmaps = new();
     private readonly ConcurrentDictionary<int, (int W, int H)> _sizeCache = new();
@@ -30,10 +31,11 @@ public sealed class PageCacheManager : IDisposable
 
     private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
-    public PageCacheManager(IComicSource source, ImageProcessingService imgProc)
+    public PageCacheManager(IComicSource source, ImageProcessingService imgProc, LogService? log = null)
     {
         _source = source;
         _imgProc = imgProc;
+        _log = log;
     }
 
     public bool TryGetSize(int index, out (int W, int H) size)
@@ -326,8 +328,12 @@ public sealed class PageCacheManager : IDisposable
             catch (OperationCanceledException)
             {
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                if (_log is not null)
+                    _log.Warn("PageCache", $"Error en precarga de página: {ex.Message}", ex);
+                else
+                    System.Diagnostics.Trace.TraceWarning($"[PageCacheManager] Error en precarga de página: {ex.Message}");
             }
         }, ct);
     }

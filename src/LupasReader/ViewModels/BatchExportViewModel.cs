@@ -116,11 +116,13 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
         Effects.CloseRequested += () => IsEffectsOpen = false;
 
         Items.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasItems));
-        _loc.PropertyChanged += (_, _) =>
-        {
-            OnPropertyChanged(nameof(ScaleLabel));
-            UpdateFiltersSummary();
-        };
+        _loc.PropertyChanged += OnLocalizationPropertyChanged;
+    }
+
+    private void OnLocalizationPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        OnPropertyChanged(nameof(ScaleLabel));
+        UpdateFiltersSummary();
     }
 
     public void Open()
@@ -459,6 +461,7 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _loc.PropertyChanged -= OnLocalizationPropertyChanged;
         if (!IsConverting)
         {
             var cts = Interlocked.Exchange(ref _cts, null);

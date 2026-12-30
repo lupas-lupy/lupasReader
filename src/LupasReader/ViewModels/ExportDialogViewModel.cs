@@ -71,8 +71,11 @@ public sealed partial class ExportDialogViewModel : ViewModelBase, IDisposable
         _loc = loc;
         _settings = settings;
         _logService = logService;
-        _loc.PropertyChanged += (_, _) => OnPropertyChanged(nameof(ScaleLabel));
+        _loc.PropertyChanged += OnLocalizationPropertyChanged;
     }
+
+    private void OnLocalizationPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        => OnPropertyChanged(nameof(ScaleLabel));
 
     public void OpenForComic(IComicSource source, string comicTitle, ComicImageSettings filters)
     {
@@ -360,6 +363,7 @@ public sealed partial class ExportDialogViewModel : ViewModelBase, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _loc.PropertyChanged -= OnLocalizationPropertyChanged;
         try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
         _source = null;
     }

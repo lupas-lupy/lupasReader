@@ -1175,7 +1175,54 @@ public sealed class ComicCanvasControl : Control
             Interlocked.Exchange(ref _rightRef, null)?.Release();
         }
         public bool HitTest(Point p) => Bounds.Contains(p);
-        public bool Equals(ICustomDrawOperation? other) => false;
+
+        public bool Equals(ICustomDrawOperation? other)
+        {
+            if (ReferenceEquals(this, other)) return true;
+            if (other is not ComicDrawOperation o) return false;
+
+            return Bounds == o.Bounds
+                && ReferenceEquals(_leftRef, o._leftRef)
+                && ReferenceEquals(_rightRef, o._rightRef)
+                && _scale.Equals(o._scale)
+                && _rotation == o._rotation
+                && _brightness == o._brightness
+                && _contrast == o._contrast
+                && _sharp == o._sharp
+                && _gamma == o._gamma
+                && _blackLevel == o._blackLevel
+                && _exposure == o._exposure
+                && _tempOriginal == o._tempOriginal
+                && _tempIntended == o._tempIntended
+                && _saturation == o._saturation
+                && _warmPaper == o._warmPaper
+                && _grayscaleClean == o._grayscaleClean
+                && _invertColors == o._invertColors
+                && _previewOriginal == o._previewOriginal
+                && _bgColor == o._bgColor
+                && _panX.Equals(o._panX)
+                && _panY.Equals(o._panY)
+                && _magnifierActive == o._magnifierActive
+                && _pointerPos == o._pointerPos
+                && _magSize == o._magSize
+                && _magZoom.Equals(o._magZoom)
+                && _guidedStrokeColor == o._guidedStrokeColor
+                && _guidedStrokeThickness.Equals(o._guidedStrokeThickness)
+                && _guidedFillEnabled == o._guidedFillEnabled
+                && _guidedFillColor == o._guidedFillColor
+                && GuidedRectsEqual(_guidedTextRects, o._guidedTextRects);
+        }
+
+        private static bool GuidedRectsEqual(IReadOnlyList<SKRect>? a, IReadOnlyList<SKRect>? b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a is null || b is null || a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (a[i] != b[i]) return false;
+            }
+            return true;
+        }
 
         public void Render(ImmediateDrawingContext context)
         {

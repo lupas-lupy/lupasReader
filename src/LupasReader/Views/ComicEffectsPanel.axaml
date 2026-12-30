@@ -240,7 +240,7 @@
             <Button Classes="secondary-btn" Command="{Binding CancelSavePresetCommand}"
                     Content="{Binding Loc[common.cancel]}" />
             <Button Classes="primary-btn" Command="{Binding ConfirmSavePresetCommand}"
-                    Content="{Binding Loc[epub.saveNote]}" />
+                    Content="{Binding Loc[effects.savePreset]}" />
           </StackPanel>
         </StackPanel>
       </Border>

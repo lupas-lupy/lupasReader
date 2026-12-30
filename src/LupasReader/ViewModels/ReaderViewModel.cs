@@ -4213,8 +4213,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public Task<SharedBitmap?> GetWebtoonPageBitmapAsync(int pageIndex)
-        => _cache.GetPageBitmapAsync(pageIndex, AutoLevels && !IsPreviewOriginal, AutoCrop && !IsPreviewOriginal);
+    public Task<SharedBitmap?> GetWebtoonPageBitmapAsync(int pageIndex, CancellationToken ct = default)
+        => _cache.GetPageBitmapAsync(pageIndex, AutoLevels && !IsPreviewOriginal, AutoCrop && !IsPreviewOriginal, ct);
 
     public async Task<SKBitmap?> GetCurrentPageBitmapForActionAsync(bool withFilters)
     {

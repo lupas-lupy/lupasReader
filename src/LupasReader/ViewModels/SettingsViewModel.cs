@@ -328,11 +328,13 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
 
         RebuildLanguageChoices();
         LoadFromAppSettings();
-        _loc.PropertyChanged += (_, _) =>
-        {
-            RebuildLanguageChoices();
-            OnPropertyChanged(nameof(ExportScaleLabel));
-        };
+        _loc.PropertyChanged += OnLocalizationPropertyChanged;
+    }
+
+    private void OnLocalizationPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        RebuildLanguageChoices();
+        OnPropertyChanged(nameof(ExportScaleLabel));
     }
 
     private void RebuildLanguageChoices()
@@ -1091,6 +1093,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _loc.PropertyChanged -= OnLocalizationPropertyChanged;
         try { _pluginsRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
         try { _ffmpegDownloadCts?.Cancel(); } catch (ObjectDisposedException) { }
         try { _dictionariesDownloadCts?.Cancel(); } catch (ObjectDisposedException) { }

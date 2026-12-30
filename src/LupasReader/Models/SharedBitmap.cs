@@ -26,7 +26,26 @@ public sealed class SharedBitmap
         Height = bitmap.Height;
     }
 
+    /// <summary>
+    /// Devuelve el <see cref="SKBitmap"/> subyacente mientras el contador de referencias sea mayor que 0.
+    /// Solo debe accederse manteniendo una referencia retenida (propiedad del constructor o
+    /// <see cref="TryAddRef"/> / <see cref="TryAcquireLease"/>).
+    /// </summary>
     public SKBitmap? Bitmap => Volatile.Read(ref _refCount) > 0 ? Volatile.Read(ref _bitmap) : null;
+
+    /// <summary>
+    /// Reserva con ámbito que garantiza que el bitmap no se libere mientras esté viva.
+    /// </summary>
+    public readonly struct Lease : IDisposable
+    {
+        private readonly SharedBitmap? _owner;
+        internal Lease(SharedBitmap owner) => _owner = owner;
+        public SKBitmap? Bitmap => _owner?.Bitmap;
+        public void Dispose() => _owner?.Release();
+    }
+
+    public Lease? TryAcquireLease()
+        => TryAddRef() ? new Lease(this) : null;
 
     public bool TryAddRef()
     {

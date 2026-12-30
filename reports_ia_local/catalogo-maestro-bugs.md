@@ -153,15 +153,15 @@
 - [x] **COM-12** 🟠 · AudioExport: ruta `.m4b` residual crea un directorio al exportar MP3 — `AudioExportDialogViewModel.cs:190-347`
 - [x] **COM-13** 🟠 · Batch: títulos `.tmp_<guid>` en PDF/EPUB; borrado tras cancelación; carrera en Items — `BatchExportViewModel.cs:326-570`
 - [x] **COM-14** 🟠 · Rueda invertida en Manga; ZoomAtPoint anulado en OCR; lupa congelada; animación pausada — `ComicCanvasControl.cs:462-783`
-- [ ] **COM-15** 🟡 · Paneles flotantes sin clamping; settle timer webtoon; cursor oculto sobre modales — `ReaderView.axaml.cs`
-- [ ] **COM-16** 🟡 · Fuga de suscripciones a `LocalizationService.PropertyChanged` en VMs IDisposable — varios ViewModels
+- [x] **COM-15** 🟡 · Paneles flotantes sin clamping; settle timer webtoon; cursor oculto sobre modales — `ReaderView.axaml.cs`
+- [x] **COM-16** 🟡 · Fuga de suscripciones a `LocalizationService.PropertyChanged` en VMs IDisposable — varios ViewModels
 - [x] **COM-17** 🟠 · La rueda no hace pan horizontal cuando el contenido es más ancho — `ComicCanvasControl.cs:735-748` *(LOC COM-03)*
 - [x] **COM-18** 🟠 · `async void` en `Dispatcher.UIThread.Post` de `OnOcrTtsSpeakCompleted` — `ReaderViewModel.cs:~3996` *(LOC COM-04)*
-- [ ] **COM-19** 🟡 · Excepción de precache tragada sin log — `PageCacheManager.cs:280-282` *(LOC COM-08)*
-- [ ] **COM-20** 🟡 · `ComicDrawOperation.Equals` siempre false → re-render completo por frame — `ComicCanvasControl.cs:1104` *(LOC COM-09)*
-- [ ] **COM-21** 🟡 · `GetWebtoonPageBitmapAsync` no propaga CancellationToken — `ReaderViewModel.cs:4073` *(LOC COM-12)*
-- [ ] **COM-22** 🟡 · Ventana de race en `SharedBitmap.Bitmap` (doble lectura no atómica) — `SharedBitmap.cs:29` *(LOC COM-13)*
-- [ ] **COM-23** 🟡 · Clave de localización incorrecta en botón de preset de efectos — `ComicEffectsPanel.axaml:243` *(LOC IA-17)*
+- [x] **COM-19** 🟡 · Excepción de precache tragada sin log — `PageCacheManager.cs:280-282` *(LOC COM-08)*
+- [x] **COM-20** 🟡 · `ComicDrawOperation.Equals` siempre false → re-render completo por frame — `ComicCanvasControl.cs:1104` *(LOC COM-09)*
+- [x] **COM-21** 🟡 · `GetWebtoonPageBitmapAsync` no propaga CancellationToken — `ReaderViewModel.cs:4073` *(LOC COM-12)*
+- [x] **COM-22** 🟡 · Ventana de race en `SharedBitmap.Bitmap` (doble lectura no atómica) — `SharedBitmap.cs:29` *(LOC COM-13)*
+- [x] **COM-23** 🟡 · Clave de localización incorrecta en botón de preset de efectos — `ComicEffectsPanel.axaml:243` *(LOC IA-17)*
 - [x] **COM-24** 🟠 · Heurística panorámica con caché fría en primera visita modo Doble → pares incorrectos — `ReaderViewModel.cs:1084-1217` *(LOC COM-05, complementa COM-03)*
 - [x] **COM-25** 🟠 · Fire-and-forget sin garantía de orden en renders (`_ = Task.Run` por todas partes) — `ReaderViewModel.cs:1071-4198` *(LOC COM-06, complementa COM-10)*
 - [x] **COM-26** 🟡 · Cancelación deja TCS registrados en `_solidWaiters` (acumulación) — `SharpCompressComicSource.cs:345,365` *(LOC COM-07, complementa SRC-01)*

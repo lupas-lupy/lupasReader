@@ -108,7 +108,18 @@ public partial class ReaderView : UserControl
         _cursorHideTimer.Tick += (_, _) =>
         {
             _cursorHideTimer.Stop();
-            if (_vm is { IsFullscreen: true, IsEffectsOpen: false, IsMetadataOpen: false, ThumbsVisible: false })
+            if (_vm is
+                {
+                    IsFullscreen: true,
+                    IsEffectsOpen: false,
+                    IsMetadataOpen: false,
+                    ThumbsVisible: false,
+                    IsBookmarkDialogOpen: false,
+                    IsGuidedViewOptionsOpen: false,
+                    IsGuidedPanelTextOpen: false,
+                    IsOcrSelectionActive: false,
+                    IsOcrResultOpen: false
+                })
                 Cursor = NoneCursor;
         };
 
@@ -440,7 +451,8 @@ public partial class ReaderView : UserControl
                 if (seq != _webtoonSyncSeq) return;
                 if (_vm is not null && _vm.IsWebtoonMode)
                     _vm.NotifyWebtoonCurrentPage(targetIndex);
-                _isSyncingWebtoonPage = false;
+                if (_webtoonSettleTimer is null || !_webtoonSettleTimer.IsEnabled)
+                    _isSyncingWebtoonPage = false;
             }, DispatcherPriority.Background);
         }, DispatcherPriority.Loaded);
     }
@@ -461,9 +473,32 @@ public partial class ReaderView : UserControl
 
     private void StopWebtoonSettle()
     {
-        if (_webtoonSettleTimer is null) return;
-        _webtoonSettleTimer.Stop();
-        _webtoonSettleTimer.Tick -= OnWebtoonSettleTick;
+        if (_webtoonSettleTimer is not null)
+        {
+            _webtoonSettleTimer.Stop();
+            _webtoonSettleTimer.Tick -= OnWebtoonSettleTick;
+        }
+        _isSyncingWebtoonPage = false;
+    }
+
+    internal static (double X, double Y) ClampPanelTransform(
+        Rect hostBounds,
+        Rect panelLayoutBounds,
+        double proposedX,
+        double proposedY)
+    {
+        if (hostBounds.Width <= 0 || hostBounds.Height <= 0 ||
+            panelLayoutBounds.Width <= 0 || panelLayoutBounds.Height <= 0)
+            return (proposedX, proposedY);
+
+        double minX = 60 - (panelLayoutBounds.X + panelLayoutBounds.Width);
+        double maxX = hostBounds.Width - 60 - panelLayoutBounds.X;
+        double minY = -panelLayoutBounds.Y;
+        double maxY = hostBounds.Height - 40 - panelLayoutBounds.Y;
+
+        double clampedX = Math.Clamp(proposedX, Math.Min(minX, maxX), Math.Max(minX, maxX));
+        double clampedY = Math.Clamp(proposedY, Math.Min(minY, maxY), Math.Max(minY, maxY));
+        return (clampedX, clampedY);
     }
 
     private void OnWebtoonSettleTick(object? sender, EventArgs e)
@@ -1389,8 +1424,13 @@ public partial class ReaderView : UserControl
     {
         if (!_isDraggingGuidedOptions) return;
         var pos = e.GetPosition(this);
-        _guidedOptionsTransform.X = _guidedDragStartOffset.X + (pos.X - _guidedDragStartPointer.X);
-        _guidedOptionsTransform.Y = _guidedDragStartOffset.Y + (pos.Y - _guidedDragStartPointer.Y);
+        var (cx, cy) = ClampPanelTransform(
+            Bounds,
+            GuidedOptionsPanel.Bounds,
+            _guidedDragStartOffset.X + (pos.X - _guidedDragStartPointer.X),
+            _guidedDragStartOffset.Y + (pos.Y - _guidedDragStartPointer.Y));
+        _guidedOptionsTransform.X = cx;
+        _guidedOptionsTransform.Y = cy;
     }
 
     private void GuidedOptionsHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
@@ -1515,8 +1555,13 @@ public partial class ReaderView : UserControl
     {
         if (!_isDraggingOcrDialog) return;
         var pos = e.GetPosition(this);
-        _ocrDialogTransform.X = _ocrDialogDragStartOffset.X + (pos.X - _ocrDialogDragStartPointer.X);
-        _ocrDialogTransform.Y = _ocrDialogDragStartOffset.Y + (pos.Y - _ocrDialogDragStartPointer.Y);
+        var (cx, cy) = ClampPanelTransform(
+            Bounds,
+            OcrDialogPanel.Bounds,
+            _ocrDialogDragStartOffset.X + (pos.X - _ocrDialogDragStartPointer.X),
+            _ocrDialogDragStartOffset.Y + (pos.Y - _ocrDialogDragStartPointer.Y));
+        _ocrDialogTransform.X = cx;
+        _ocrDialogTransform.Y = cy;
     }
 
     private void OcrDialogHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
@@ -1643,8 +1688,13 @@ public partial class ReaderView : UserControl
     {
         if (!_isDraggingGuidedPanelText) return;
         var pos = e.GetPosition(this);
-        _guidedPanelTextTransform.X = _guidedPanelTextDragStartOffset.X + (pos.X - _guidedPanelTextDragStartPointer.X);
-        _guidedPanelTextTransform.Y = _guidedPanelTextDragStartOffset.Y + (pos.Y - _guidedPanelTextDragStartPointer.Y);
+        var (cx, cy) = ClampPanelTransform(
+            Bounds,
+            GuidedPanelTextPanel.Bounds,
+            _guidedPanelTextDragStartOffset.X + (pos.X - _guidedPanelTextDragStartPointer.X),
+            _guidedPanelTextDragStartOffset.Y + (pos.Y - _guidedPanelTextDragStartPointer.Y));
+        _guidedPanelTextTransform.X = cx;
+        _guidedPanelTextTransform.Y = cy;
     }
 
     private void GuidedPanelTextHeader_PointerReleased(object? sender, PointerReleasedEventArgs e)
