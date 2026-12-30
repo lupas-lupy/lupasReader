@@ -9,8 +9,16 @@ namespace LupasReader.Services.Epub;
 
 public static partial class Fb2Parser
 {
-    // SEC-10: tope por binario decodificado (el base64 infla ~33%); los que excedan se omiten.
+    // SEC-10 / EPUB-32: tope por binario decodificado y presupuesto agregado en RAM (decodificación lazy).
     internal const long MaxBinaryBytes = 64L * 1024 * 1024;
+    internal const long MaxTotalBinaryBytes = 256L * 1024 * 1024;
+
+    internal static string ExtractBinaryId(string? rawId)
+    {
+        if (string.IsNullOrWhiteSpace(rawId)) return "";
+        int hash = rawId.LastIndexOf('#');
+        return (hash >= 0 ? rawId[(hash + 1)..] : rawId).Trim();
+    }
 
     public static EpubBook Open(string filePath) => Open(filePath, MaxBinaryBytes);
 
@@ -23,35 +31,51 @@ public static partial class Fb2Parser
         var root = doc.Root
             ?? throw new InvalidDataException("El archivo FB2 está vacío.");
 
-        // 1. Recursos binarios (portada e ilustraciones en Base64)
-        var binaries = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        // 1. Recursos binarios indexados en Base64 (decodificación lazy bajo demanda)
+        var rawBinaries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var decodedCache = new System.Collections.Concurrent.ConcurrentDictionary<string, byte[]?>(StringComparer.OrdinalIgnoreCase);
+        long totalDecodedBytes = 0;
+
         foreach (var bin in root.Elements().Where(e => e.Name.LocalName == "binary"))
         {
-            var id = ((string?)bin.Attribute("id") ?? "").TrimStart('#').Trim();
+            var id = ExtractBinaryId((string?)bin.Attribute("id"));
             if (string.IsNullOrEmpty(id)) continue;
-            try
+            var cleanB64 = WhitespaceRegex().Replace(bin.Value, "");
+            if (!string.IsNullOrEmpty(cleanB64) && (long)cleanB64.Length * 3 / 4 <= maxBinaryBytes)
+                rawBinaries[id] = cleanB64;
+        }
+
+        byte[]? DecodeBinaryLazy(string id)
+        {
+            var key = ExtractBinaryId(id);
+            if (string.IsNullOrEmpty(key)) return null;
+            return decodedCache.GetOrAdd(key, k =>
             {
-                var cleanB64 = WhitespaceRegex().Replace(bin.Value, "");
-                if (!string.IsNullOrEmpty(cleanB64))
+                if (!rawBinaries.TryGetValue(k, out var b64)) return null;
+                long estBytes = (long)b64.Length * 3 / 4;
+                if (estBytes > maxBinaryBytes) return null;
+                if (Interlocked.Read(ref totalDecodedBytes) + estBytes > MaxTotalBinaryBytes) return null;
+                try
                 {
-                    // SEC-10: omitir binarios que excedan el tope (estimación 3/4 del base64).
-                    if ((long)cleanB64.Length * 3 / 4 > maxBinaryBytes)
-                        continue;
-                    binaries[id] = Convert.FromBase64String(cleanB64);
+                    var bytes = Convert.FromBase64String(b64);
+                    if (Interlocked.Add(ref totalDecodedBytes, bytes.Length) > MaxTotalBinaryBytes)
+                    {
+                        Interlocked.Add(ref totalDecodedBytes, -bytes.Length);
+                        return null;
+                    }
+                    return bytes;
                 }
-            }
-            catch
-            {
-                // Ignorar binarios malformados
-            }
+                catch
+                {
+                    return null;
+                }
+            });
         }
 
         // 2. Metadatos
         var fallbackTitle = GetBaseFileName(filePath);
         var (metadata, coverId, language) = ParseMetadata(root, fallbackTitle);
-        byte[]? coverBytes = null;
-        if (!string.IsNullOrEmpty(coverId))
-            binaries.TryGetValue(coverId.TrimStart('#'), out coverBytes);
+        byte[]? coverBytes = !string.IsNullOrEmpty(coverId) ? DecodeBinaryLazy(coverId) : null;
 
         // 3. Cuerpo y capítulos
         var bodies = root.Elements().Where(e => e.Name.LocalName == "body").ToList();
@@ -151,11 +175,7 @@ public static partial class Fb2Parser
             chapters,
             toc,
             chapterBlocks,
-            resourceResolver: id =>
-            {
-                var key = id.Trim().TrimStart('#');
-                return binaries.TryGetValue(key, out var bytes) ? bytes : null;
-            },
+            resourceResolver: DecodeBinaryLazy,
             language: language);
     }
 
@@ -391,7 +411,7 @@ public static partial class Fb2Parser
                 if (inlines.Count > 0)
                     blocks.Add(new EpubContentBlock(EpubBlockKind.Paragraph, inlines, AnchorIds: ConsumeAnchors(pendingAnchors)));
                 foreach (var img in el.Descendants().Where(d => d.Name.LocalName == "image"))
-                    TryAddImage(img, blocks);
+                    TryAddImage(img, blocks, pendingAnchors);
                 break;
             }
 

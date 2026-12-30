@@ -169,7 +169,7 @@ public static partial class EpubHtmlParser
             double curHeight = currentPage.Count > 0 ? MeasurePage(currentPage) : 0;
             double remaining = targetHeight - curHeight;
             double minSplitRemaining = fontSize * lineHeight * (avoidWidowsOrphans ? 2.1 : 1.4);
-            if (block.Kind == EpubBlockKind.Paragraph &&
+            if (block.Kind is EpubBlockKind.Paragraph or EpubBlockKind.Quote or EpubBlockKind.ListItem &&
                 remaining >= minSplitRemaining &&
                 TrySplitParagraphToFit(currentPage, block, targetHeight, MeasurePage, out var head, out var tail))
             {
@@ -220,7 +220,7 @@ public static partial class EpubHtmlParser
                         currentPage.Add(dh);
                 }
 
-                if (block.Kind == EpubBlockKind.Paragraph &&
+                if (block.Kind is EpubBlockKind.Paragraph or EpubBlockKind.Quote or EpubBlockKind.ListItem &&
                     MeasurePage([.. currentPage, block]) > targetHeight &&
                     TrySplitParagraphToFit(currentPage, block, targetHeight, MeasurePage, out var pageHead, out var pageTail))
                 {
@@ -305,7 +305,12 @@ public static partial class EpubHtmlParser
         while (lo <= hi)
         {
             int mid = (lo + hi) / 2;
-            var candidateBlock = BuildBlockFromTokens(tokens, 0, mid);
+            var candidateBlock = BuildBlockFromTokens(tokens, 0, mid, block.Kind) with
+            {
+                ContinuesOnNextPage = true,
+                ContinuesFromPreviousPage = block.ContinuesFromPreviousPage,
+                Style = block.Style
+            };
             double candidateHeight = measurePage([candidateBlock]);
 
             if (baseHeight + gap + candidateHeight <= maxPageHeight)
@@ -326,8 +331,8 @@ public static partial class EpubHtmlParser
         while (best > 1 && string.IsNullOrWhiteSpace(tokens[best - 1].Text))
             best--;
 
-        var hBlock = BuildBlockFromTokens(tokens, 0, best);
-        var tBlock = BuildBlockFromTokens(tokens, best, tokens.Count);
+        var hBlock = BuildBlockFromTokens(tokens, 0, best, block.Kind);
+        var tBlock = BuildBlockFromTokens(tokens, best, tokens.Count, block.Kind);
         if (hBlock.Inlines.Count == 0 || tBlock.Inlines.Count == 0)
             return false;
 
@@ -428,7 +433,8 @@ public static partial class EpubHtmlParser
     private static EpubContentBlock BuildBlockFromTokens(
         List<(string Text, EpubInlineSpan Style)> tokens,
         int start,
-        int end)
+        int end,
+        EpubBlockKind kind = EpubBlockKind.Paragraph)
     {
         var list = new List<EpubInlineSpan>();
         for (int i = start; i < end; i++)
@@ -436,7 +442,7 @@ public static partial class EpubHtmlParser
             var (text, style) = tokens[i];
             list.Add(style with { Text = text });
         }
-        return new EpubContentBlock(EpubBlockKind.Paragraph, TrimInlines(list));
+        return new EpubContentBlock(kind, TrimInlines(list));
     }
 
     internal static double EstimateBlocksHeight(
@@ -499,7 +505,12 @@ public static partial class EpubHtmlParser
     {
         try
         {
-            var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore };
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Ignore,
+                XmlResolver = null,
+                MaxCharactersFromEntities = 1024
+            };
             using var sr = new StringReader(html);
             using var xr = XmlReader.Create(sr, settings);
             return XDocument.Load(xr, LoadOptions.None);
@@ -509,7 +520,12 @@ public static partial class EpubHtmlParser
             try
             {
                 string sanitized = SanitizeHtmlToXml(html);
-                var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore };
+                var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Ignore,
+                XmlResolver = null,
+                MaxCharactersFromEntities = 1024
+            };
                 using var sr = new StringReader(sanitized);
                 using var xr = XmlReader.Create(sr, settings);
                 return XDocument.Load(xr, LoadOptions.None);
@@ -664,9 +680,14 @@ public static partial class EpubHtmlParser
                     case "li":
                         FlushPending();
                         CollectSubtreeAnchors(el, pendingAnchors);
+                        var liImgs = el.Descendants().Where(d =>
+                            d.Name.LocalName.Equals("img", StringComparison.OrdinalIgnoreCase) ||
+                            d.Name.LocalName.Equals("image", StringComparison.OrdinalIgnoreCase)).ToList();
                         var liInlines = CollectInlines(el, stylesheet, ancestors, chapterHref);
                         if (liInlines.Count > 0)
                             AddBlock(new EpubContentBlock(EpubBlockKind.ListItem, liInlines), el);
+                        foreach (var imgEl in liImgs)
+                            TryAddImageBlock(imgEl, chapterHref, blocks, pendingAnchors);
                         break;
 
                     case "hr":
@@ -728,9 +749,18 @@ public static partial class EpubHtmlParser
                     default:
                         // Inline element at block level
                         CollectSubtreeAnchors(el, pendingAnchors);
+                        var inlineImgs = el.Descendants().Where(d =>
+                            d.Name.LocalName.Equals("img", StringComparison.OrdinalIgnoreCase) ||
+                            d.Name.LocalName.Equals("image", StringComparison.OrdinalIgnoreCase)).ToList();
                         var inl = CollectInlines(el, stylesheet, ancestors, chapterHref);
                         if (inl.Count > 0)
                             pendingInlines.AddRange(inl);
+                        if (inlineImgs.Count > 0)
+                        {
+                            FlushPending();
+                            foreach (var imgEl in inlineImgs)
+                                TryAddImageBlock(imgEl, chapterHref, blocks, pendingAnchors);
+                        }
                         break;
                 }
             }

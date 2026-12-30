@@ -419,7 +419,8 @@ internal sealed class EpubBlockRenderer
 
             case EpubBlockKind.ListItem:
             {
-                var tb = CreateTextBlock(block, vm, vm.FontSize, vm.BaseTextWeight, new Thickness(18, 2, 0, 2), prefix: "• ", chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
+                string bullet = block.ContinuesFromPreviousPage ? "  " : "• ";
+                var tb = CreateTextBlock(block, vm, vm.FontSize, vm.BaseTextWeight, new Thickness(18, 2, 0, 2), prefix: bullet, chapterBlockIndex: chapterBlockIndex, prevBlockKind: prevBlockKind);
                 return tb;
             }
 

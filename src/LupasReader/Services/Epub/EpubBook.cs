@@ -208,15 +208,19 @@ public sealed partial class EpubBook : IDisposable
                 .ToList() ?? [];
 
             var chapters = new List<EpubChapterInfo>();
-            var hrefToChapter = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var hrefToChapters = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
 
             int chIdx = 0;
             foreach (var idref in spineIds)
             {
                 if (!manifest.TryGetValue(idref, out var item)) continue;
                 var href = StripFragment(item.Href);
-                if (!hrefToChapter.ContainsKey(href))
-                    hrefToChapter[href] = chIdx;
+                if (!hrefToChapters.TryGetValue(href, out var list))
+                {
+                    list = [];
+                    hrefToChapters[href] = list;
+                }
+                list.Add(chIdx);
                 chapters.Add(new EpubChapterInfo(chIdx, idref, href, Path.GetFileNameWithoutExtension(href)));
                 chIdx++;
             }
@@ -224,9 +228,9 @@ public sealed partial class EpubBook : IDisposable
             // TOC (EPUB 3 nav -> EPUB 2 ncx -> fallback spine)
             var toc = new List<EpubTocItem>();
             if (navHref is not null)
-                toc = ParseNavToc(entryMap, navHref, hrefToChapter);
+                toc = ParseNavToc(entryMap, navHref, hrefToChapters);
             if (toc.Count == 0 && ncxHref is not null)
-                toc = ParseNcxToc(entryMap, ncxHref, hrefToChapter);
+                toc = ParseNcxToc(entryMap, ncxHref, hrefToChapters);
 
             // Enrich chapter titles from TOC if available
             var titleByChapter = new Dictionary<int, string>();
@@ -589,13 +593,63 @@ public sealed partial class EpubBook : IDisposable
         return string.Join('/', stack);
     }
 
+    internal static string ResolveRelativePathWithFragment(string baseFileOrDir, string relativeHref)
+    {
+        int hashIdx = relativeHref.IndexOf('#');
+        string basePart = hashIdx >= 0 ? relativeHref[..hashIdx] : relativeHref;
+        string fragment = hashIdx >= 0 ? relativeHref[hashIdx..] : "";
+        string resolvedBase = ResolveRelativePath(baseFileOrDir, basePart);
+        return string.IsNullOrEmpty(fragment) ? resolvedBase : resolvedBase + fragment;
+    }
+
+    internal static int ResolveTocChapterIndex(
+        Dictionary<string, List<int>> hrefToChapters,
+        string strippedHref,
+        ref int lastAssignedChapter,
+        bool advanceIfDuplicate = false)
+    {
+        if (!hrefToChapters.TryGetValue(strippedHref, out var indices) || indices.Count == 0)
+            return -1;
+
+        if (indices.Count == 1)
+        {
+            if (indices[0] > lastAssignedChapter)
+                lastAssignedChapter = indices[0];
+            return indices[0];
+        }
+
+        // EPUB-22: para hrefs reutilizados en varios spine items, elegir en orden de contexto.
+        int chosen = indices[^1];
+        for (int i = 0; i < indices.Count; i++)
+        {
+            bool match = advanceIfDuplicate
+                ? indices[i] > lastAssignedChapter
+                : indices[i] >= lastAssignedChapter;
+            if (match)
+            {
+                chosen = indices[i];
+                break;
+            }
+        }
+        lastAssignedChapter = chosen;
+        return chosen;
+    }
+
     private static string FindOpfPath(Dictionary<string, ZipArchiveEntry> entryMap)
     {
         var containerDoc = ReadXml(entryMap, "META-INF/container.xml");
         var rootfile = containerDoc?.Descendants().FirstOrDefault(e => e.Name.LocalName == "rootfile");
         var fullPath = (string?)rootfile?.Attribute("full-path");
         if (!string.IsNullOrWhiteSpace(fullPath))
-            return NormalizePath(fullPath);
+        {
+            string unescaped = NormalizePath(SafeUnescapeDataString(fullPath));
+            if (entryMap.ContainsKey(unescaped))
+                return unescaped;
+            string rawNorm = NormalizePath(fullPath);
+            if (entryMap.ContainsKey(rawNorm))
+                return rawNorm;
+            return unescaped;
+        }
 
         var opfEntry = entryMap.Keys.FirstOrDefault(k => k.EndsWith(".opf", StringComparison.OrdinalIgnoreCase));
         return opfEntry ?? throw new InvalidDataException("No se encontró el archivo OPF dentro del EPUB.");
@@ -628,7 +682,7 @@ public sealed partial class EpubBook : IDisposable
     private static List<EpubTocItem> ParseNavToc(
         Dictionary<string, ZipArchiveEntry> entryMap,
         string navPath,
-        Dictionary<string, int> hrefToChapter)
+        Dictionary<string, List<int>> hrefToChapters)
     {
         var doc = ReadXml(entryMap, navPath);
         if (doc?.Root is null) return [];
@@ -643,22 +697,23 @@ public sealed partial class EpubBook : IDisposable
         if (rootOl is null) return [];
 
         var result = new List<EpubTocItem>();
+        int lastChapter = 0;
         foreach (var li in rootOl.Elements().Where(e => e.Name.LocalName == "li"))
         {
-            var item = ParseNavLi(li, navPath, hrefToChapter);
+            var item = ParseNavLi(li, navPath, hrefToChapters, ref lastChapter);
             if (item is not null) result.Add(item);
         }
         return result;
     }
 
-    private static EpubTocItem? ParseNavLi(XElement li, string navPath, Dictionary<string, int> hrefToChapter)
+    private static EpubTocItem? ParseNavLi(XElement li, string navPath, Dictionary<string, List<int>> hrefToChapters, ref int lastChapter)
     {
         var a = li.Elements().FirstOrDefault(e => e.Name.LocalName == "a")
              ?? li.Elements().FirstOrDefault(e => e.Name.LocalName == "span");
         string title = a is not null ? NormalizeWhitespace(a.Value) : "";
         string rawHref = (string?)a?.Attribute("href") ?? "";
-        string resolved = string.IsNullOrEmpty(rawHref) ? "" : ResolveRelativePath(navPath, rawHref);
-        int chIdx = hrefToChapter.TryGetValue(StripFragment(resolved), out int idx) ? idx : -1;
+        string resolved = string.IsNullOrEmpty(rawHref) ? "" : ResolveRelativePathWithFragment(navPath, rawHref);
+        int chIdx = ResolveTocChapterIndex(hrefToChapters, StripFragment(resolved), ref lastChapter);
 
         var item = string.IsNullOrWhiteSpace(title) ? null : new EpubTocItem(title, resolved, chIdx);
         var childOl = li.Elements().FirstOrDefault(e => e.Name.LocalName == "ol");
@@ -666,7 +721,7 @@ public sealed partial class EpubBook : IDisposable
         {
             foreach (var childLi in childOl.Elements().Where(e => e.Name.LocalName == "li"))
             {
-                var child = ParseNavLi(childLi, navPath, hrefToChapter);
+                var child = ParseNavLi(childLi, navPath, hrefToChapters, ref lastChapter);
                 if (child is not null) item.Children.Add(child);
             }
         }
@@ -676,28 +731,29 @@ public sealed partial class EpubBook : IDisposable
     private static List<EpubTocItem> ParseNcxToc(
         Dictionary<string, ZipArchiveEntry> entryMap,
         string ncxPath,
-        Dictionary<string, int> hrefToChapter)
+        Dictionary<string, List<int>> hrefToChapters)
     {
         var doc = ReadXml(entryMap, ncxPath);
         var navMap = doc?.Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "navMap");
         if (navMap is null) return [];
 
         var result = new List<EpubTocItem>();
+        int lastChapter = 0;
         foreach (var np in navMap.Elements().Where(e => e.Name.LocalName == "navPoint"))
         {
-            var item = ParseNavPoint(np, ncxPath, hrefToChapter);
+            var item = ParseNavPoint(np, ncxPath, hrefToChapters, ref lastChapter);
             if (item is not null) result.Add(item);
         }
         return result;
     }
 
-    private static EpubTocItem? ParseNavPoint(XElement np, string ncxPath, Dictionary<string, int> hrefToChapter)
+    private static EpubTocItem? ParseNavPoint(XElement np, string ncxPath, Dictionary<string, List<int>> hrefToChapters, ref int lastChapter)
     {
         var label = np.Elements().FirstOrDefault(e => e.Name.LocalName == "navLabel")?
             .Elements().FirstOrDefault(e => e.Name.LocalName == "text")?.Value;
         var src = (string?)np.Elements().FirstOrDefault(e => e.Name.LocalName == "content")?.Attribute("src") ?? "";
-        string resolved = string.IsNullOrEmpty(src) ? "" : ResolveRelativePath(ncxPath, src);
-        int chIdx = hrefToChapter.TryGetValue(StripFragment(resolved), out int idx) ? idx : -1;
+        string resolved = string.IsNullOrEmpty(src) ? "" : ResolveRelativePathWithFragment(ncxPath, src);
+        int chIdx = ResolveTocChapterIndex(hrefToChapters, StripFragment(resolved), ref lastChapter);
 
         var title = NormalizeWhitespace(label ?? "");
         if (string.IsNullOrWhiteSpace(title)) return null;
@@ -705,7 +761,7 @@ public sealed partial class EpubBook : IDisposable
         var item = new EpubTocItem(title, resolved, chIdx);
         foreach (var childNp in np.Elements().Where(e => e.Name.LocalName == "navPoint"))
         {
-            var child = ParseNavPoint(childNp, ncxPath, hrefToChapter);
+            var child = ParseNavPoint(childNp, ncxPath, hrefToChapters, ref lastChapter);
             if (child is not null) item.Children.Add(child);
         }
         return item;

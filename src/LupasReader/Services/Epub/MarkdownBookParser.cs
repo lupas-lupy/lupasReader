@@ -9,9 +9,11 @@ public static partial class MarkdownBookParser
 {
     public static EpubBook Open(string filePath)
     {
-        string raw;
-        using (var sr = new StreamReader(filePath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
-            raw = sr.ReadToEnd();
+        var fi = new FileInfo(filePath);
+        if (fi.Length > TextBookParser.MaxTextFileBytes)
+            throw new InvalidDataException($"El archivo Markdown excede el tamaño máximo permitido ({TextBookParser.MaxTextFileBytes / (1024 * 1024)} MB).");
+
+        string raw = TextBookParser.DecodeTextBytes(File.ReadAllBytes(filePath));
 
         raw = raw.Replace("\r\n", "\n").Replace('\r', '\n');
         var lines = raw.Split('\n');
@@ -190,7 +192,8 @@ public static partial class MarkdownBookParser
             {
                 FlushParagraph();
                 int level = atx.Groups[1].Value.Length;
-                string hText = StripInlineMarkers(atx.Groups[2].Value.Trim().TrimEnd('#').Trim());
+                string rawHeading = Regex.Replace(atx.Groups[2].Value.Trim(), @"\s+#+\s*$", "").Trim();
+                string hText = StripInlineMarkers(rawHeading);
                 docTitle ??= level == 1 ? hText : null;
                 var kind = level == 1 ? EpubBlockKind.Heading1 : level == 2 ? EpubBlockKind.Heading2 : EpubBlockKind.Heading3;
                 output.Add((new EpubContentBlock(kind, ParseInlines(atx.Groups[2].Value.Trim())), level, hText));
@@ -648,7 +651,7 @@ public static partial class MarkdownBookParser
 
     private static readonly HashSet<string> AllowedLocalImageExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"
     };
 
     internal static byte[]? ResolveLocalImage(string baseDir, string relPath)
@@ -657,7 +660,7 @@ public static partial class MarkdownBookParser
             return null;
         try
         {
-            string decoded = Uri.UnescapeDataString(relPath).Trim().Trim('<', '>');
+            string decoded = EpubBook.SafeUnescapeDataString(relPath).Trim().Trim('<', '>');
             if (string.IsNullOrWhiteSpace(decoded))
                 return null;
 

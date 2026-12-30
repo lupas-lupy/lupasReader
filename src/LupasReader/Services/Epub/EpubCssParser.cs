@@ -102,7 +102,7 @@ public sealed partial class EpubStylesheet
         SimpleSelector? Ancestor,
         SimpleSelector Target,
         int Order,
-        Dictionary<string, string> Declarations)
+        List<(string Prop, string Value, bool Important)> Declarations)
     {
         public int Specificity => (Ancestor?.Specificity ?? 0) + Target.Specificity;
 
@@ -194,7 +194,7 @@ public sealed partial class EpubStylesheet
             if (string.IsNullOrWhiteSpace(selectorGroup) || string.IsNullOrWhiteSpace(body))
                 continue;
 
-            var declarations = ParseDeclarations(body);
+            var declarations = ParseDeclarationList(body);
             if (declarations.Count == 0) continue;
 
             foreach (var rawSel in selectorGroup.Split(',', StringSplitOptions.RemoveEmptyEntries))
@@ -368,9 +368,9 @@ public sealed partial class EpubStylesheet
         return new SimpleSelector(tag, id, classes.ToArray());
     }
 
-    public static Dictionary<string, string> ParseDeclarations(string body)
+    internal static List<(string Prop, string Value, bool Important)> ParseDeclarationList(string body)
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<(string Prop, string Value, bool Important)>();
         foreach (var raw in SplitDeclarations(body))
         {
             int colon = raw.IndexOf(':');
@@ -378,12 +378,30 @@ public sealed partial class EpubStylesheet
             string prop = raw[..colon].Trim().ToLowerInvariant();
             string val = raw[(colon + 1)..].Trim();
             if (string.IsNullOrEmpty(prop) || string.IsNullOrEmpty(val)) continue;
-            // Strip !important suffix
+            bool important = false;
             if (val.EndsWith("!important", StringComparison.OrdinalIgnoreCase))
+            {
+                important = true;
                 val = val[..^"!important".Length].Trim();
-            map[prop] = val;
+            }
+            if (string.IsNullOrEmpty(val)) continue;
+            list.Add((prop, val, important));
         }
-        return map;
+        return list;
+    }
+
+    public static Dictionary<string, string> ParseDeclarations(string body)
+    {
+        var map = new Dictionary<string, (string Value, bool Important)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (prop, val, important) in ParseDeclarationList(body))
+        {
+            if (!map.TryGetValue(prop, out var existing) || important || !existing.Important)
+                map[prop] = (val, important);
+        }
+        var result = new Dictionary<string, string>(map.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in map)
+            result[kv.Key] = kv.Value.Value;
+        return result;
     }
 
     private static List<string> SplitDeclarations(string body)
@@ -442,9 +460,76 @@ public sealed partial class EpubStylesheet
         return result;
     }
 
+    private static void ApplyDeclarationExpanded(
+        Dictionary<string, (string Value, bool Important)> target,
+        string prop,
+        string val,
+        bool important)
+    {
+        void SetProp(string key, string value)
+        {
+            if (!target.TryGetValue(key, out var existing) || important || !existing.Important)
+                target[key] = (value, important);
+        }
+
+        switch (prop)
+        {
+            case "margin":
+                if (TryParseBoxLengths(val, out var mt, out var mr, out var mb, out var ml))
+                {
+                    SetProp("margin-top", $"{mt.ToString(CultureInfo.InvariantCulture)}px");
+                    SetProp("margin-right", $"{mr.ToString(CultureInfo.InvariantCulture)}px");
+                    SetProp("margin-bottom", $"{mb.ToString(CultureInfo.InvariantCulture)}px");
+                    SetProp("margin-left", $"{ml.ToString(CultureInfo.InvariantCulture)}px");
+                }
+                break;
+
+            case "padding":
+                if (TryParseBoxLengths(val, out var pt, out var pr, out var pb, out var pl))
+                {
+                    SetProp("padding-top", $"{pt.ToString(CultureInfo.InvariantCulture)}px");
+                    SetProp("padding-right", $"{pr.ToString(CultureInfo.InvariantCulture)}px");
+                    SetProp("padding-bottom", $"{pb.ToString(CultureInfo.InvariantCulture)}px");
+                    SetProp("padding-left", $"{pl.ToString(CultureInfo.InvariantCulture)}px");
+                }
+                break;
+
+            case "border":
+                if (TryParseBorderShorthand(val, out _, out var bc))
+                {
+                    SetProp("border-top", val);
+                    SetProp("border-right", val);
+                    SetProp("border-bottom", val);
+                    SetProp("border-left", val);
+                    if (bc is not null)
+                        SetProp("border-color", bc);
+                }
+                break;
+
+            case "background":
+            {
+                if (TryNormalizeColor(val, out var bg))
+                {
+                    SetProp("background-color", bg);
+                }
+                else
+                {
+                    var tokens = SplitCssTokensRespectingParens(val);
+                    if (tokens.Count > 0 && TryNormalizeColor(tokens[0], out bg))
+                        SetProp("background-color", bg);
+                }
+                break;
+            }
+
+            default:
+                SetProp(prop, val);
+                break;
+        }
+    }
+
     public Dictionary<string, string> ResolveElementDeclarations(XElement el, IReadOnlyList<XElement> ancestors)
     {
-        var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var merged = new Dictionary<string, (string Value, bool Important)>(StringComparer.OrdinalIgnoreCase);
 
         if (_rules.Count > 0)
         {
@@ -463,19 +548,22 @@ public sealed partial class EpubStylesheet
 
             foreach (var rule in matched)
             {
-                foreach (var kv in rule.Declarations)
-                    merged[kv.Key] = kv.Value;
+                foreach (var (prop, val, important) in rule.Declarations)
+                    ApplyDeclarationExpanded(merged, prop, val, important);
             }
         }
 
         var inlineStyle = el.Attribute("style")?.Value;
         if (!string.IsNullOrWhiteSpace(inlineStyle))
         {
-            foreach (var kv in ParseDeclarations(inlineStyle))
-                merged[kv.Key] = kv.Value;
+            foreach (var (prop, val, important) in ParseDeclarationList(inlineStyle))
+                ApplyDeclarationExpanded(merged, prop, val, important);
         }
 
-        return merged;
+        var result = new Dictionary<string, string>(merged.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in merged)
+            result[kv.Key] = kv.Value.Value;
+        return result;
     }
 
     public static EpubBlockStyle? BuildBlockStyle(Dictionary<string, string> decls, EpubBlockStyle? inheritedBox = null)
@@ -544,22 +632,25 @@ public sealed partial class EpubStylesheet
                         any = true;
                     }
                     break;
-                case "margin-top": if (TryParsePx(val, out double vmt)) { mTop = vmt; any = true; } break;
-                case "margin-right": if (TryParsePx(val, out double vmr)) { mRight = vmr; any = true; } break;
-                case "margin-bottom": if (TryParsePx(val, out double vmb)) { mBottom = vmb; any = true; } break;
-                case "margin-left": if (TryParsePx(val, out double vml)) { mLeft = vml; any = true; } break;
+                case "margin-top": if (TryParsePx(val, out double vmt)) { mTop = Math.Clamp(vmt, 0, 120); any = true; } break;
+                case "margin-right": if (TryParsePx(val, out double vmr)) { mRight = Math.Clamp(vmr, 0, 120); any = true; } break;
+                case "margin-bottom": if (TryParsePx(val, out double vmb)) { mBottom = Math.Clamp(vmb, 0, 120); any = true; } break;
+                case "margin-left": if (TryParsePx(val, out double vml)) { mLeft = Math.Clamp(vml, 0, 120); any = true; } break;
 
                 case "padding":
                     if (TryParseBoxLengths(val, out var pt, out var pr, out var pb, out var pl))
                     {
-                        pTop = pt; pRight = pr; pBottom = pb; pLeft = pl;
+                        pTop = Math.Clamp(pt, 0, 120);
+                        pRight = Math.Clamp(pr, 0, 120);
+                        pBottom = Math.Clamp(pb, 0, 120);
+                        pLeft = Math.Clamp(pl, 0, 120);
                         any = true;
                     }
                     break;
-                case "padding-top": if (TryParsePx(val, out double vpt)) { pTop = vpt; any = true; } break;
-                case "padding-right": if (TryParsePx(val, out double vpr)) { pRight = vpr; any = true; } break;
-                case "padding-bottom": if (TryParsePx(val, out double vpb)) { pBottom = vpb; any = true; } break;
-                case "padding-left": if (TryParsePx(val, out double vpl)) { pLeft = vpl; any = true; } break;
+                case "padding-top": if (TryParsePx(val, out double vpt)) { pTop = Math.Clamp(vpt, 0, 120); any = true; } break;
+                case "padding-right": if (TryParsePx(val, out double vpr)) { pRight = Math.Clamp(vpr, 0, 120); any = true; } break;
+                case "padding-bottom": if (TryParsePx(val, out double vpb)) { pBottom = Math.Clamp(vpb, 0, 120); any = true; } break;
+                case "padding-left": if (TryParsePx(val, out double vpl)) { pLeft = Math.Clamp(vpl, 0, 120); any = true; } break;
 
                 case "border":
                     if (TryParseBorderShorthand(val, out double bw, out var bc))
@@ -640,8 +731,19 @@ public sealed partial class EpubStylesheet
                     if (TryNormalizeColor(val, out var bg)) bgHex = bg;
                     break;
                 case "background":
-                    if (TryNormalizeColor(val, out var bg2) || TryNormalizeColor(val.Split(' ')[0], out bg2)) bgHex = bg2;
+                {
+                    if (TryNormalizeColor(val, out var bg2))
+                    {
+                        bgHex = bg2;
+                    }
+                    else
+                    {
+                        var bgTokens = SplitCssTokensRespectingParens(val);
+                        if (bgTokens.Count > 0 && TryNormalizeColor(bgTokens[0], out bg2))
+                            bgHex = bg2;
+                    }
                     break;
+                }
                 case "font-weight":
                     if (val.Equals("bold", StringComparison.OrdinalIgnoreCase) ||
                         val.Equals("bolder", StringComparison.OrdinalIgnoreCase) ||

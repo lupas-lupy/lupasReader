@@ -674,16 +674,34 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             : "";
 
         bool isSubItem = IsSubTocItem(TocItems, item);
-        if (item.ChapterIndex != CurrentChapterIndex || (string.IsNullOrEmpty(fragment) && !isSubItem))
-            GoToChapter(item.ChapterIndex);
+        if (item.ChapterIndex != CurrentChapterIndex)
+        {
+            if (string.IsNullOrEmpty(fragment) && !isSubItem)
+            {
+                GoToChapter(item.ChapterIndex);
+                return;
+            }
+
+            LoadChapter(item.ChapterIndex, goToLastPage: false, postLoad: () =>
+            {
+                int targetBlock = FindTocTargetBlockIndex(fragment, item.Title);
+                if (targetBlock >= 0)
+                    _ = NavigateToChapterBlockAsync(item.ChapterIndex, targetBlock, item.Title);
+            });
+            ScheduleSaveProgress();
+            return;
+        }
 
         if (string.IsNullOrEmpty(fragment) && !isSubItem)
+        {
+            GoToChapter(item.ChapterIndex);
             return;
+        }
 
-        int targetBlock = FindTocTargetBlockIndex(fragment, item.Title);
-        if (targetBlock >= 0)
-            _ = NavigateToChapterBlockAsync(item.ChapterIndex, targetBlock, item.Title);
-        else if (item.ChapterIndex == CurrentChapterIndex)
+        int currentTargetBlock = FindTocTargetBlockIndex(fragment, item.Title);
+        if (currentTargetBlock >= 0)
+            _ = NavigateToChapterBlockAsync(item.ChapterIndex, currentTargetBlock, item.Title);
+        else
             GoToChapter(item.ChapterIndex);
     }
 
