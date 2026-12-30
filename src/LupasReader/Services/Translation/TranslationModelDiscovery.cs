@@ -26,7 +26,10 @@ public sealed record TranslationModelInventory(
 {
     public bool HasAnyModel => Models.Count > 0;
     public DiscoveredTranslationModel? NllbModel =>
-        Models.LastOrDefault(m => m.Descriptor.Kind == TranslationModelKind.Nllb200);
+        Models.FirstOrDefault(m => m.Descriptor.Kind == TranslationModelKind.Nllb200 && m.Descriptor.IsDefault)
+        ?? Models.FirstOrDefault(m => m.Descriptor.Kind == TranslationModelKind.Nllb200 &&
+            m.EncoderPath.Contains("quantized", StringComparison.OrdinalIgnoreCase))
+        ?? Models.FirstOrDefault(m => m.Descriptor.Kind == TranslationModelKind.Nllb200);
     public bool HasNllb => NllbModel is not null;
 }
 

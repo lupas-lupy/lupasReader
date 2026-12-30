@@ -129,7 +129,7 @@ internal sealed class SentencePieceUnigramTokenizer
         sb.Append('\u2581');
         bool prevSpace = true;
 
-        foreach (char c in text.Trim())
+        foreach (char c in text.Trim().Normalize(NormalizationForm.FormKC))
         {
             if (char.IsWhiteSpace(c))
             {
@@ -189,8 +189,8 @@ internal sealed class SentencePieceUnigramTokenizer
             }
         }
 
-        // Keep NORMAL (1) and USER_DEFINED (4) pieces
-        if (!string.IsNullOrEmpty(piece) && (type == 1 || type == 4))
+        // Keep NORMAL (1) and USER_DEFINED (4) pieces with finite scores
+        if (!string.IsNullOrEmpty(piece) && (type == 1 || type == 4) && float.IsFinite(score))
         {
             scores.TryAdd(piece, score);
             if (piece.Length > maxLen)

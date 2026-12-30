@@ -24,13 +24,20 @@ public sealed class OnnxTranslationService : ITranslationService
     private const int MaxGeneratedTokens = 512;
 
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly Dictionary<string, string> _cache = new(StringComparer.Ordinal);
-    private readonly Queue<string> _cacheOrder = new();
+    private readonly int _maxCacheEntries;
+    private readonly Dictionary<string, LinkedListNode<(string Key, string Value)>> _cache = new(StringComparer.Ordinal);
+    private readonly LinkedList<(string Key, string Value)> _cacheOrder = new();
     private readonly LogService? _log;
 
     public OnnxTranslationService(LogService? log = null)
+        : this(log, MaxCacheEntries)
+    {
+    }
+
+    internal OnnxTranslationService(LogService? log, int maxCacheEntries)
     {
         _log = log;
+        _maxCacheEntries = Math.Max(1, maxCacheEntries);
     }
 
     private LoadedTranslationModel? _loaded;
@@ -103,6 +110,10 @@ public sealed class OnnxTranslationService : ITranslationService
             ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Descarga el modelo cargado. Puede bloquear hasta ~3 s si hay una traducción en curso;
+    /// preferir <see cref="UnloadCurrentModelAsync"/> fuera de hilos en segundo plano.
+    /// </summary>
     public void UnloadCurrentModel()
     {
         if (!TryEnterGateUser())
@@ -124,6 +135,41 @@ public sealed class OnnxTranslationService : ITranslationService
             {
                 Interlocked.Exchange(ref _unloadRequested, 1);
                 _log?.Warn("Translation", "UnloadCurrentModel pospuesto: el modelo está en uso por una traducción.");
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            if (gateAcquired)
+            {
+                try { _gate.Release(); } catch (ObjectDisposedException) { }
+            }
+            ExitGateUser();
+        }
+    }
+
+    public async Task UnloadCurrentModelAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!TryEnterGateUser())
+            return;
+
+        bool gateAcquired = false;
+        try
+        {
+            if (await _gate.WaitAsync(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false))
+            {
+                gateAcquired = true;
+                _loaded?.Dispose();
+                _loaded = null;
+                Interlocked.Exchange(ref _unloadRequested, 0);
+            }
+            else
+            {
+                Interlocked.Exchange(ref _unloadRequested, 1);
+                _log?.Warn("Translation", "UnloadCurrentModelAsync pospuesto: el modelo está en uso por una traducción.");
             }
         }
         catch (ObjectDisposedException)
@@ -333,28 +379,42 @@ public sealed class OnnxTranslationService : ITranslationService
         return _loaded;
     }
 
-    private bool TryGetFromCache(string key, out string value)
-    {
-        lock (_cache)
-            return _cache.TryGetValue(key, out value!);
-    }
-
-    private void AddToCache(string key, string value)
+    internal bool TryGetFromCache(string key, out string value)
     {
         lock (_cache)
         {
-            if (_cache.ContainsKey(key))
+            if (_cache.TryGetValue(key, out var node))
             {
-                _cache[key] = value;
+                _cacheOrder.Remove(node);
+                _cacheOrder.AddLast(node);
+                value = node.Value.Value;
+                return true;
+            }
+            value = string.Empty;
+            return false;
+        }
+    }
+
+    internal void AddToCache(string key, string value)
+    {
+        lock (_cache)
+        {
+            if (_cache.TryGetValue(key, out var existing))
+            {
+                existing.Value = (key, value);
+                _cacheOrder.Remove(existing);
+                _cacheOrder.AddLast(existing);
                 return;
             }
-            if (_cache.Count >= MaxCacheEntries && _cacheOrder.Count > 0)
+
+            while (_cache.Count >= _maxCacheEntries && _cacheOrder.First is { } oldest)
             {
-                string oldest = _cacheOrder.Dequeue();
-                _cache.Remove(oldest);
+                _cacheOrder.RemoveFirst();
+                _cache.Remove(oldest.Value.Key);
             }
-            _cache[key] = value;
-            _cacheOrder.Enqueue(key);
+
+            var node = _cacheOrder.AddLast((key, value));
+            _cache[key] = node;
         }
     }
 

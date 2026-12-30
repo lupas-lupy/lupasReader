@@ -176,6 +176,8 @@ public static class TranslationModelCatalog
                 ["config.json"] = "6c2851f154d7b88c7767e4fdcf8a5694a36a456bfa6cbcde1b13fdbade3b56f6",
                 ["generation_config.json"] = "f9a4824ec78c61b4a95afc43bbb6a9545a44ccf1c01d0963a286e799b9e7b256"
             }),
+        // AI-25: Xenova publica vocab.json y generation_config.json distintos para it-en y en-it
+        // (SHA-256 verificados directamente contra HuggingFace en los commits fijados).
         Opus("it-en", "IT → EN", "~90 MB", "it", "en", isDefault: false,
             commitSha: "fd0b89b9c052adc1f2f64152f555aa17353728be",
             fileSha256s: new Dictionary<string, string>(StringComparer.Ordinal)

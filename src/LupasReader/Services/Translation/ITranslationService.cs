@@ -23,5 +23,20 @@ public interface ITranslationService : IDisposable
         IProgress<TranslationProgress>? progress = null,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// Descarga el modelo de traducción cargado. Puede bloquear al llamante hasta ~3 s
+    /// si hay una traducción en curso; no debe invocarse directamente desde el hilo de UI
+    /// (preferir <see cref="UnloadCurrentModelAsync"/>).
+    /// </summary>
     void UnloadCurrentModel();
+
+    /// <summary>
+    /// Descarga el modelo de traducción cargado de forma asíncrona sin bloquear el hilo llamante.
+    /// Si hay una traducción en curso, espera brevemente y si no obtiene el candado pospone la descarga.
+    /// </summary>
+    Task UnloadCurrentModelAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Task.Run(UnloadCurrentModel, ct);
+    }
 }

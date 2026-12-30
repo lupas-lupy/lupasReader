@@ -84,21 +84,21 @@
 - [x] **AI-13** 🟠 · ffmpeg potencialmente huérfano; falta `-nostdin`; bitrate ≤ 0 sin validar — `AudioExportService.cs:859-936`
 - [x] **AI-14** 🟠 · Caché `.prepared` de Piper no atómica (corrupción permanente); cast `ulong→int` — `PiperVoiceDiscovery.cs:164-496`
 - [ ] **AI-15** 🟡 · StarDict fallback sin diacríticos ignora puntuación y flexionadas — `StarDictService.cs:123-149`
-- [ ] **AI-16** 🟡 · Tokenizer sentencepiece sin NFKC; acepta NaN/Infinity — `SentencePieceUnigramTokenizer.cs:125-189`
+- [x] **AI-16** 🟡 · Tokenizer sentencepiece sin NFKC; acepta NaN/Infinity — `SentencePieceUnigramTokenizer.cs:125-189`
 - [ ] **AI-17** 🟡 · Fuga de `_wakeEvent` en `TtsService.Dispose` — `TtsService.cs:792-797` *(LOC EKB-15)*
 - [ ] **AI-18** 🟡 · StarDict: primera búsqueda paga índice folded O(n) — `StarDictService.cs:276-300` *(LOC EKB-21)*
 - [x] **AI-19** 🟠 · Agotamiento del thread pool por OCR (2 threads por Run + wait bloqueante) — `OnnxOcrService.cs:398-434` *(LOC IA-05)*
 - [x] **AI-20** 🟠 · Interop WinRT con vtables manuales hardcodeadas sin verificación; AV enmascarado — `WindowsOcrService.cs` *(LOC IA-07)*
 - [x] **AI-21** 🟠 · `GetInventory()` de OCR síncrono bajo lock en hilo UI → congela al abrir — `OnnxOcrService.cs:339-349` *(LOC IA-09)*
-- [ ] **AI-22** 🟡 · Un fallo en un box tumba toda la página de OCR (sin try/catch por box) — `OnnxOcrService.cs:468-483` *(LOC IA-10)*
-- [ ] **AI-23** 🟡 · Selección implícita del NLLB más pesado instalado — `TranslationModelDiscovery.cs:28-29` *(LOC IA-15)*
-- [ ] **AI-24** 🟡 · Caché de traducción con LRU impreciso (no reordena al acertar clave) — `OnnxTranslationService.cs:331-348` *(LOC IA-16)*
-- [ ] **AI-25** 🟡 · Shas de vocab `en-it`/`it-en` rompen el patrón por par — `TranslationModelCatalog.cs:186-194` *(LOC IA-18)*
+- [x] **AI-22** 🟡 · Un fallo en un box tumba toda la página de OCR (sin try/catch por box) — `OnnxOcrService.cs:468-483` *(LOC IA-10)*
+- [x] **AI-23** 🟡 · Selección implícita del NLLB más pesado instalado — `TranslationModelDiscovery.cs:28-29` *(LOC IA-15)*
+- [x] **AI-24** 🟡 · Caché de traducción con LRU impreciso (no reordena al acertar clave) — `OnnxTranslationService.cs:331-348` *(LOC IA-16)*
+- [x] **AI-25** 🟡 · Shas de vocab `en-it`/`it-en` rompen el patrón por par — `TranslationModelCatalog.cs:186-194` *(LOC IA-18)*
 - [x] **AI-26** 🟠 · UI congelada hasta 3 s al abrir lector y en cada `Speak` (`GetAudioOutputs` síncrono vía worker STA) — `TtsService.cs:191-465` *(LOC EKB-04, complementa AI-11)*
 - [ ] **AI-27** 🟡 · Sherpa: `Stop` fuera del candado; pipeline bloqueado en pausa indefinida — `SherpaTtsService.cs:365,538` *(LOC EKB-16, complementa AI-04/07)*
 - [ ] **AI-28** 🟡 · MP3 con álbum como título; cancelación tardía borra el `.part` completo — `AudioExportService.cs:548,918-935` *(LOC EKB-18, complementa AI-13)*
 - [x] **AI-29** 🟠 · Modelo de traducción colgado sostiene el gate indefinidamente (sin timeout) — `OnnxTranslationService.cs:373,449` *(LOC IA-04, complementa AI-12)*
-- [ ] **AI-30** 🟡 · `UnloadCurrentModel` bloquea 3 s al llamante sin documentarlo — `OnnxTranslationService.cs:116` *(LOC IA-14)*
+- [x] **AI-30** 🟡 · `UnloadCurrentModel` bloquea 3 s al llamante sin documentarlo — `OnnxTranslationService.cs:116` *(LOC IA-14)*
 
 ## 5. Motor EPUB / eBooks (21 + 13)
 

@@ -545,34 +545,52 @@ public sealed class OnnxOcrService : IOcrService, IDisposable
             if (boxes.Count == 0)
                 return new OcrRecognitionResult(false, "");
 
-            var lines = new List<(string Text, OcrTextRegion? Rect)>();
-            var regions = new List<OcrTextRegion>();
-            var textLines = new List<OcrTextLine>();
+            return RecognizeBoxesCore(boxes, box => RecognizeBox(recLease, charset, sourceImage, box), ct);
+        }
+    }
 
-            foreach (var box in boxes)
+    internal static OcrRecognitionResult RecognizeBoxesCore(
+        IReadOnlyList<SKRectI> boxes,
+        Func<SKRectI, string> recognizeBox,
+        CancellationToken ct)
+    {
+        var lines = new List<(string Text, OcrTextRegion? Rect)>();
+        var regions = new List<OcrTextRegion>();
+        var textLines = new List<OcrTextLine>();
+
+        foreach (var box in boxes)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (box.Width < 3 || box.Height < 3)
+                continue;
+
+            string text;
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                if (box.Width < 3 || box.Height < 3)
-                    continue;
-
-                string text = RecognizeBox(recLease, charset, sourceImage, box);
-                text = OcrTextPostProcessor.CleanLine(text);
-                if (string.IsNullOrWhiteSpace(text))
-                    continue;
-
-                var region = new OcrTextRegion(box.Left, box.Top, box.Width, box.Height);
-                lines.Add((text, region));
-                regions.Add(region);
-                textLines.Add(new OcrTextLine(text, region));
+                text = recognizeBox(box);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                System.Diagnostics.Trace.TraceWarning($"[OnnxOcrService] Error al reconocer box ({box.Left},{box.Top},{box.Width}x{box.Height}): {ex.Message}");
+                continue;
             }
 
-            string joined = OcrTextPostProcessor.JoinLinesWithParagraphBreaks(lines);
-            return new OcrRecognitionResult(
-                !string.IsNullOrWhiteSpace(joined),
-                joined,
-                Regions: regions,
-                Lines: textLines);
+            text = OcrTextPostProcessor.CleanLine(text);
+            if (string.IsNullOrWhiteSpace(text))
+                continue;
+
+            var region = new OcrTextRegion(box.Left, box.Top, box.Width, box.Height);
+            lines.Add((text, region));
+            regions.Add(region);
+            textLines.Add(new OcrTextLine(text, region));
         }
+
+        string joined = OcrTextPostProcessor.JoinLinesWithParagraphBreaks(lines);
+        return new OcrRecognitionResult(
+            !string.IsNullOrWhiteSpace(joined),
+            joined,
+            Regions: regions,
+            Lines: textLines);
     }
 
     private static (InferenceSession Session, IReadOnlyList<string> Charset) LoadRecSession(string modelPath, string? dictPath)
