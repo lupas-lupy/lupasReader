@@ -379,6 +379,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
     private readonly CancellationTokenSource _lifetimeCts = new();
     private CancellationTokenSource? _renderCts;
+    private long _renderGeneration;
     private CancellationTokenSource? _saveDebounceCts;
     private CancellationTokenSource? _effectsSaveDebounceCts;
     private CancellationTokenSource? _ocrSettingsSaveDebounceCts;
@@ -554,6 +555,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private bool _pendingGuidedLastPanel;
     private CancellationTokenSource? _guidedAutoTtsCts;
     private bool _guidedTtsActive;
+    private bool _guidedQueueIsTranslated;
+    internal bool GuidedQueueIsTranslatedForTest => _guidedQueueIsTranslated;
     private IReadOnlyList<(string Text, SKRect PageRect)> _guidedSpeechQueue = [];
     private int _guidedSpeechQueueIndex;
 
@@ -1060,6 +1063,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     {
         if (_disposed || TotalPages == 0) return;
 
+        long gen = Interlocked.Increment(ref _renderGeneration);
+
         UpdateProgressBindings();
         UpdateHighlights();
         UpdateBookmarkState();
@@ -1069,6 +1074,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
         if (ViewMode == ViewMode.Webtoon)
         {
+            CancelAndDispose(ref _renderCts);
+            LeftBitmap = null;
+            RightBitmap = null;
             BuildWebtoonList();
             EnsureWebtoonRangeLoaded(CurrentIndex);
             _ = UpdateImageInfoAsync(CurrentIndex, -1);
@@ -1077,8 +1085,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }
 
         CancelAndDispose(ref _renderCts);
-        _renderCts = new CancellationTokenSource();
-        var ct = _renderCts.Token;
+        var localRenderCts = new CancellationTokenSource();
+        _renderCts = localRenderCts;
+        var ct = localRenderCts.Token;
 
         int idx = CurrentIndex;
         int leftIdx = idx;
@@ -1086,6 +1095,25 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
         if (ViewMode == ViewMode.Double)
         {
+            // COM-24: calentar metadatos de tamaño en caché fría antes de decidir el spread.
+            int coverShift = _settings.DoubleCoverOffset ? 1 : 0;
+            int pairIdx = idx - coverShift;
+            int companionIdx = pairIdx >= 0 ? (pairIdx % 2 == 0 ? idx + 1 : idx - 1) : -1;
+            int[] toProbe = companionIdx >= 0 && companionIdx < TotalPages ? [idx, companionIdx] : [idx];
+            foreach (int p in toProbe)
+            {
+                if (_cache.TryGetSize(p, out _)) continue;
+                try
+                {
+                    await _cache.GetPageInfoAsync(p, ct);
+                }
+                catch (OperationCanceledException) { return; }
+                catch { }
+            }
+
+            if (ct.IsCancellationRequested || _disposed || Volatile.Read(ref _renderGeneration) != gen || ViewMode == ViewMode.Webtoon)
+                return;
+
             (leftIdx, rightIdx) = ComputeDoublePageIndices(idx, TotalPages, MangaMode, _settings.DoubleCoverOffset, IsPanoramic);
         }
 
@@ -1135,7 +1163,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                 }
             }
 
-            if (ct.IsCancellationRequested || _disposed)
+            if (ct.IsCancellationRequested || _disposed || Volatile.Read(ref _renderGeneration) != gen || ViewMode == ViewMode.Webtoon)
             {
                 bmpL?.Release();
                 bmpR?.Release();
@@ -1423,6 +1451,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     public void GoToPage(int index)
     {
         if (TotalPages == 0) return;
+        CancelGuidedAutoTts();
+        CancelAndDispose(ref _guidedPanelTextCts);
+        IsGuidedPanelTextLoading = false;
         CurrentIndex = Math.Clamp(index, 0, TotalPages - 1);
         _ = RenderCurrentPageAsync();
         ScheduleSaveProgress();
@@ -1436,11 +1467,34 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void LastPage() => GoToPage(TotalPages - 1);
 
-    private bool IsLeftHalfOfDoublePair(int idx)
+    internal static int ComputeDoubleNextPageIndex(
+        int currentIndex,
+        int totalPages,
+        bool mangaMode,
+        bool doubleCoverOffset,
+        Func<int, bool> isPanoramic)
     {
-        int coverShift = _settings.DoubleCoverOffset ? 1 : 0;
-        int pairIdx = idx - coverShift;
-        return pairIdx >= 0 && pairIdx % 2 == 0;
+        if (totalPages <= 0) return -1;
+        var (leftIdx, rightIdx) = ComputeDoublePageIndices(currentIndex, totalPages, mangaMode, doubleCoverOffset, isPanoramic);
+        int highestShown = rightIdx >= 0 ? Math.Max(leftIdx, rightIdx) : leftIdx;
+        if (highestShown >= totalPages - 1) return -1;
+        return highestShown + 1;
+    }
+
+    internal static int ComputeDoublePrevPageIndex(
+        int currentIndex,
+        int totalPages,
+        bool mangaMode,
+        bool doubleCoverOffset,
+        Func<int, bool> isPanoramic)
+    {
+        if (totalPages <= 0) return -1;
+        var (leftIdx, rightIdx) = ComputeDoublePageIndices(currentIndex, totalPages, mangaMode, doubleCoverOffset, isPanoramic);
+        int lowestShown = rightIdx >= 0 ? Math.Min(leftIdx, rightIdx) : leftIdx;
+        int prevEnd = lowestShown - 1;
+        if (prevEnd < 0) return -1;
+        var (prevLeft, prevRight) = ComputeDoublePageIndices(prevEnd, totalPages, mangaMode, doubleCoverOffset, isPanoramic);
+        return prevRight >= 0 ? Math.Min(prevLeft, prevRight) : prevLeft;
     }
 
     [RelayCommand]
@@ -1453,16 +1507,13 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }
         if (ViewMode == ViewMode.Double)
         {
-            bool showsTwo = RightBitmap is not null;
-            bool anchoredLeft = showsTwo && IsLeftHalfOfDoublePair(CurrentIndex);
-            int highestShown = anchoredLeft ? CurrentIndex + 1 : CurrentIndex;
-            if (TotalPages == 0 || highestShown >= TotalPages - 1)
+            int next = ComputeDoubleNextPageIndex(CurrentIndex, TotalPages, MangaMode, _settings.DoubleCoverOffset, IsPanoramic);
+            if (next < 0)
             {
                 BoundaryReached?.Invoke(1);
                 return;
             }
-            int step = anchoredLeft ? 2 : 1;
-            GoToPage(CurrentIndex + step);
+            GoToPage(next);
             return;
         }
         if (TotalPages == 0 || CurrentIndex >= TotalPages - 1)
@@ -1483,24 +1534,13 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }
         if (ViewMode == ViewMode.Double)
         {
-            bool showsTwo = RightBitmap is not null;
-            int currentStart = (showsTwo && !IsLeftHalfOfDoublePair(CurrentIndex)) ? CurrentIndex - 1 : CurrentIndex;
-            int prevEnd = currentStart - 1;
-            if (prevEnd < 0)
+            int prev = ComputeDoublePrevPageIndex(CurrentIndex, TotalPages, MangaMode, _settings.DoubleCoverOffset, IsPanoramic);
+            if (prev < 0)
             {
                 BoundaryReached?.Invoke(-1);
                 return;
             }
-
-            int coverShift = _settings.DoubleCoverOffset ? 1 : 0;
-            int target = prevEnd;
-            if (prevEnd >= coverShift && !IsPanoramic(prevEnd))
-            {
-                int prevPairIdx = prevEnd - coverShift;
-                if (prevPairIdx % 2 == 1 && prevEnd - 1 >= coverShift && !IsPanoramic(prevEnd - 1))
-                    target = prevEnd - 1;
-            }
-            GoToPage(target);
+            GoToPage(prev);
             return;
         }
         if (CurrentIndex <= 0)
@@ -1534,7 +1574,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void SetFitMode(string modeName)
     {
-        if (IsWebtoonMode) return;
+        if (IsWebtoonMode || IsGuidedViewActive) return;
         if (Enum.TryParse<FitMode>(modeName, true, out var mode))
         {
             ZoomFactor = 1.0;
@@ -1549,6 +1589,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void SetViewMode(string modeName)
     {
+        if (IsGuidedViewActive) return;
         if (Enum.TryParse<ViewMode>(modeName, true, out var mode))
         {
             var prevMode = ViewMode;
@@ -1959,6 +2000,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void ZoomIn()
     {
+        if (IsGuidedViewActive) return;
         ZoomFactor = Math.Clamp(ZoomFactor * 1.15, 0.25, 4.0);
         ShowHud(_loc.Translate("hud.zoom", ("pct", Math.Round(ZoomFactor * 100))));
     }
@@ -1966,12 +2008,14 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void ZoomOut()
     {
+        if (IsGuidedViewActive) return;
         ZoomFactor = Math.Clamp(ZoomFactor / 1.15, 0.25, 4.0);
         ShowHud(_loc.Translate("hud.zoom", ("pct", Math.Round(ZoomFactor * 100))));
     }
 
     public void ResetZoom()
     {
+        if (IsGuidedViewActive) return;
         ZoomFactor = 1.0;
         ShowHud(_loc.Translate("hud.zoom", ("pct", 100)));
     }
@@ -2026,6 +2070,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
     public void CycleViewMode()
     {
+        if (IsGuidedViewActive) return;
         var next = ViewMode switch
         {
             ViewMode.Single => ViewMode.Double,
@@ -2044,7 +2089,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
     public void CycleFitMode()
     {
-        if (IsWebtoonMode) return;
+        if (IsWebtoonMode || IsGuidedViewActive) return;
         var next = FitMode switch
         {
             FitMode.FitWidth => FitMode.FitHeight,
@@ -2544,10 +2589,21 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
             if (ViewMode != ViewMode.Single)
             {
-                ViewMode = ViewMode.Single;
-                OnPropertyChanged(nameof(IsSingleMode));
-                OnPropertyChanged(nameof(IsDoubleMode));
-                OnPropertyChanged(nameof(IsWebtoonMode));
+                bool wasWebtoon = ViewMode == ViewMode.Webtoon;
+                _isSwitchingViewMode = true;
+                try
+                {
+                    if (wasWebtoon)
+                        UnloadAllWebtoonPages();
+                    ViewMode = ViewMode.Single;
+                    OnPropertyChanged(nameof(IsSingleMode));
+                    OnPropertyChanged(nameof(IsDoubleMode));
+                    OnPropertyChanged(nameof(IsWebtoonMode));
+                }
+                finally
+                {
+                    _isSwitchingViewMode = false;
+                }
                 _ = RenderCurrentPageAsync();
             }
             else if (LeftBitmap is not null)
@@ -2565,6 +2621,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         {
             CancelGuidedAutoTts();
             CancelAndDispose(ref _guidedPanelTextCts);
+            IsGuidedPanelTextLoading = false;
             IsGuidedPanelTextOpen = false;
             IsGuidedViewActive = false;
             IsGuidedViewOptionsOpen = false;
@@ -2573,23 +2630,31 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             CurrentPanelIndex = 0;
             TotalPanelsInPage = 0;
 
-            if (_savedPreGuidedViewMode.HasValue)
+            _isSwitchingViewMode = true;
+            try
             {
-                ViewMode = _savedPreGuidedViewMode.Value;
-                OnPropertyChanged(nameof(IsSingleMode));
-                OnPropertyChanged(nameof(IsDoubleMode));
-                OnPropertyChanged(nameof(IsWebtoonMode));
-                OnPropertyChanged(nameof(CanChangeFitOrZoom));
+                if (_savedPreGuidedViewMode.HasValue)
+                {
+                    ViewMode = _savedPreGuidedViewMode.Value;
+                    OnPropertyChanged(nameof(IsSingleMode));
+                    OnPropertyChanged(nameof(IsDoubleMode));
+                    OnPropertyChanged(nameof(IsWebtoonMode));
+                    OnPropertyChanged(nameof(CanChangeFitOrZoom));
+                }
+                if (_savedPreGuidedFitMode.HasValue)
+                {
+                    FitMode = _savedPreGuidedFitMode.Value;
+                    OnPropertyChanged(nameof(IsFitWidth));
+                    OnPropertyChanged(nameof(IsFitHeight));
+                    OnPropertyChanged(nameof(IsFitOriginal));
+                }
+                if (_savedPreGuidedZoom.HasValue)
+                    ZoomFactor = _savedPreGuidedZoom.Value;
             }
-            if (_savedPreGuidedFitMode.HasValue)
+            finally
             {
-                FitMode = _savedPreGuidedFitMode.Value;
-                OnPropertyChanged(nameof(IsFitWidth));
-                OnPropertyChanged(nameof(IsFitHeight));
-                OnPropertyChanged(nameof(IsFitOriginal));
+                _isSwitchingViewMode = false;
             }
-            if (_savedPreGuidedZoom.HasValue)
-                ZoomFactor = _savedPreGuidedZoom.Value;
 
             _savedPreGuidedViewMode = null;
             _savedPreGuidedFitMode = null;
@@ -2711,6 +2776,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         TotalPanelsInPage = panels.Count;
         if (panels.Count == 0)
         {
+            CancelGuidedAutoTts();
             CurrentPanelIndex = 0;
             ActiveGuidedPanelRect = null;
             return;
@@ -2837,9 +2903,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         if (LeftBitmap?.Bitmap is null || !_ocr.IsSupported) return;
 
         CancelAndDispose(ref _guidedPanelTextCts);
-        var cts = new CancellationTokenSource();
-        _guidedPanelTextCts = cts;
-        var ct = cts.Token;
+        var localCts = new CancellationTokenSource();
+        _guidedPanelTextCts = localCts;
+        var ct = localCts.Token;
 
         using var crop = CropPanelBitmapWithEffects(LeftBitmap.Bitmap, panel);
         if (crop is null) return;
@@ -2924,7 +2990,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            if (!ct.IsCancellationRequested)
+            if (ReferenceEquals(_guidedPanelTextCts, localCts))
                 IsGuidedPanelTextLoading = false;
         }
     }
@@ -3003,6 +3069,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     private void CancelGuidedAutoTts()
     {
         CancelAndDispose(ref _guidedAutoTtsCts);
+        _guidedQueueIsTranslated = false;
         _guidedSpeechQueue = [];
         _guidedSpeechQueueIndex = 0;
         if (_guidedTtsActive)
@@ -3110,6 +3177,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
                         if (GuidedViewAutoTtsTranslate)
                         {
                             _guidedSpeechQueue = translatedQueue;
+                            _guidedQueueIsTranslated = true;
                         }
                     }
                 }
@@ -3134,7 +3202,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            if (!ct.IsCancellationRequested && IsGuidedPanelTextOpen)
+            if (ReferenceEquals(_guidedAutoTtsCts, cts) && IsGuidedPanelTextOpen)
                 IsGuidedPanelTextLoading = false;
         }
     }
@@ -3263,7 +3331,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     {
         if (blockIndex < 0 || blockIndex >= _guidedSpeechQueue.Count) return;
 
-        var (voiceId, audioId, rate, volume, pitch) = GetOriginalOcrTtsParams();
+        var (voiceId, audioId, rate, volume, pitch) = _guidedQueueIsTranslated
+            ? GetTranslatedOcrTtsParams()
+            : GetOriginalOcrTtsParams();
 
         _guidedSpeechQueueIndex = blockIndex;
         _guidedTtsActive = true;
@@ -3705,8 +3775,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         CancelAndDispose(ref _ocrCts);
         CancelAndDispose(ref _ocrTranslateCts);
         CancelAndDispose(ref _guidedPanelTextCts);
-        _ocrCts = new CancellationTokenSource();
-        var ct = _ocrCts.Token;
+        var localOcrCts = new CancellationTokenSource();
+        _ocrCts = localOcrCts;
+        var ct = localOcrCts.Token;
 
         string? langTag = SelectedOcrLanguageIndex >= 0 && SelectedOcrLanguageIndex < OcrLanguages.Count
             ? OcrLanguages[SelectedOcrLanguageIndex].Tag
@@ -3747,7 +3818,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            if (!ct.IsCancellationRequested)
+            if (ReferenceEquals(_ocrCts, localOcrCts))
                 IsOcrScanning = false;
         }
     }
@@ -3764,9 +3835,8 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
         if (value)
         {
-            _ = RestartAndTranslateOcrAsync();
-            if (IsGuidedViewActive && IsGuidedPanelTextOpen && ActiveGuidedPanelRect is SKRectI p)
-                _ = RefreshGuidedPanelTextAsync(p);
+            SKRectI? guidedPanel = IsGuidedViewActive && IsGuidedPanelTextOpen ? ActiveGuidedPanelRect : null;
+            _ = RestartAndTranslateOcrAsync(guidedPanel);
         }
         else
         {
@@ -3787,9 +3857,10 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         SaveOcrSettings();
         if (_suppressOcrSave) return;
 
-        _ = RestartAndTranslateOcrAsync();
-        if (IsGuidedViewActive && IsGuidedPanelTextOpen && ShowGuidedPanelTranslation && ActiveGuidedPanelRect is SKRectI p)
-            _ = RefreshGuidedPanelTextAsync(p);
+        SKRectI? guidedPanel = IsGuidedViewActive && IsGuidedPanelTextOpen && ShowGuidedPanelTranslation
+            ? ActiveGuidedPanelRect
+            : null;
+        _ = RestartAndTranslateOcrAsync(guidedPanel);
     }
 
     [RelayCommand]
@@ -3798,9 +3869,13 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         await RunOcrLocalTranslationAsync();
     }
 
-    private async Task RestartAndTranslateOcrAsync()
+    private async Task RestartAndTranslateOcrAsync(SKRectI? guidedPanelToRefresh = null)
     {
         CancelAndDispose(ref _ocrTranslateCts);
+        var localCts = new CancellationTokenSource();
+        _ocrTranslateCts = localCts;
+        var ct = localCts.Token;
+
         if (_translationService is not null)
         {
             IsOcrTranslating = true;
@@ -3812,29 +3887,47 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             }
             catch (OperationCanceledException)
             {
+                if (ReferenceEquals(_ocrTranslateCts, localCts))
+                {
+                    IsOcrTranslating = false;
+                    OnPropertyChanged(nameof(CanManualTranslateOcr));
+                }
                 return;
             }
             catch (Exception ex)
             {
                 _logService?.Warn("Translation", $"Error reiniciando el modelo de traducción en '{ComicPath}'", ex);
-                OcrTranslationStatus = _loc.Translate("translation.error", ("msg", ex.Message));
-                IsOcrTranslating = false;
-                OnPropertyChanged(nameof(CanManualTranslateOcr));
-                return;
-            }
-            finally
-            {
-                if (!ShowOcrLocalTranslation || !HasOcrText)
+                if (ReferenceEquals(_ocrTranslateCts, localCts))
                 {
+                    OcrTranslationStatus = _loc.Translate("translation.error", ("msg", ex.Message));
                     IsOcrTranslating = false;
                     OnPropertyChanged(nameof(CanManualTranslateOcr));
-                    OcrTranslationStatus = "";
                 }
+                return;
             }
+        }
+
+        if (ct.IsCancellationRequested || _disposed || !ReferenceEquals(_ocrTranslateCts, localCts))
+        {
+            if (ReferenceEquals(_ocrTranslateCts, localCts))
+            {
+                IsOcrTranslating = false;
+                OnPropertyChanged(nameof(CanManualTranslateOcr));
+            }
+            return;
         }
 
         if (ShowOcrLocalTranslation && HasOcrText)
             await RunOcrLocalTranslationAsync();
+        else
+        {
+            IsOcrTranslating = false;
+            OnPropertyChanged(nameof(CanManualTranslateOcr));
+            OcrTranslationStatus = "";
+        }
+
+        if (guidedPanelToRefresh is SKRectI gp && IsGuidedViewActive && IsGuidedPanelTextOpen && ShowGuidedPanelTranslation && !_disposed)
+            await RefreshGuidedPanelTextAsync(gp);
     }
 
     partial void OnSelectedOcrNllbSourceChanged(NllbLanguageOption? value)
@@ -3870,8 +3963,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
             return;
 
         CancelAndDispose(ref _ocrTranslateCts);
-        _ocrTranslateCts = new CancellationTokenSource();
-        var ct = _ocrTranslateCts.Token;
+        var localCts = new CancellationTokenSource();
+        _ocrTranslateCts = localCts;
+        var ct = localCts.Token;
 
         IsOcrTranslating = true;
         OnPropertyChanged(nameof(CanManualTranslateOcr));
@@ -3888,8 +3982,12 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
             var progress = new Progress<TranslationProgress>(p =>
             {
-                if (!ct.IsCancellationRequested && !string.IsNullOrEmpty(p.PartialText))
-                    Dispatcher.UIThread.Post(() => OcrTranslatedText = p.PartialText);
+                if (!ct.IsCancellationRequested && !_disposed && !string.IsNullOrEmpty(p.PartialText))
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!ct.IsCancellationRequested && !_disposed && ReferenceEquals(_ocrTranslateCts, localCts))
+                            OcrTranslatedText = p.PartialText;
+                    });
             });
 
             string translated = await _translationService.TranslateAsync(req, progress, ct);
@@ -3908,7 +4006,7 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            if (!ct.IsCancellationRequested)
+            if (ReferenceEquals(_ocrTranslateCts, localCts))
             {
                 IsOcrTranslating = false;
                 OnPropertyChanged(nameof(CanManualTranslateOcr));
@@ -3921,6 +4019,9 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
     {
         CancelAndDispose(ref _ocrCts);
         CancelAndDispose(ref _ocrTranslateCts);
+        IsOcrScanning = false;
+        IsOcrTranslating = false;
+        OnPropertyChanged(nameof(CanManualTranslateOcr));
         StopOcrTts();
         IsOcrTtsConfigOpen = false;
         IsOcrResultOpen = false;
@@ -4035,65 +4136,67 @@ public sealed partial class ReaderViewModel : ViewModelBase, IDisposable
 
     private void OnOcrTtsSpeakCompleted(object? sender, EventArgs e)
     {
-        Dispatcher.UIThread.Post(async () =>
-        {
-            if (_disposed) return;
-            try
-            {
-                IsOcrTtsPlaying = false;
-                IsOcrTranslatedTtsPlaying = false;
-                if (_guidedTtsActive)
-                {
-                    if (IsGuidedViewActive && GuidedViewAutoTts &&
-                        _guidedSpeechQueueIndex + 1 < _guidedSpeechQueue.Count && !_disposed)
-                    {
-                        var blockCt = _guidedAutoTtsCts?.Token ?? CancellationToken.None;
-                        int nextIndex = _guidedSpeechQueueIndex + 1;
-                        try
-                        {
-                            await Task.Delay(GuidedViewTtsBlockDelayMs, blockCt);
-                        }
-                        catch (OperationCanceledException) { return; }
-                        if (!blockCt.IsCancellationRequested && _guidedTtsActive && IsGuidedViewActive &&
-                            GuidedViewAutoTts && nextIndex < _guidedSpeechQueue.Count && !_disposed)
-                            StartGuidedSpeechBlock(nextIndex);
-                        return;
-                    }
+        Dispatcher.UIThread.Post(() => _ = HandleOcrTtsSpeakCompletedAsync());
+    }
 
-                    _guidedTtsActive = false;
-                    _guidedSpeechQueue = [];
-                    _guidedSpeechQueueIndex = 0;
-                    ActiveGuidedTextRects = null;
-                    if (IsGuidedViewActive && GuidedViewAutoTts && GuidedViewAutoAdvance && !_disposed)
+    private async Task HandleOcrTtsSpeakCompletedAsync()
+    {
+        if (_disposed) return;
+        try
+        {
+            IsOcrTtsPlaying = false;
+            IsOcrTranslatedTtsPlaying = false;
+            if (_guidedTtsActive)
+            {
+                if (IsGuidedViewActive && GuidedViewAutoTts &&
+                    _guidedSpeechQueueIndex + 1 < _guidedSpeechQueue.Count && !_disposed)
+                {
+                    var blockCt = _guidedAutoTtsCts?.Token ?? CancellationToken.None;
+                    int nextIndex = _guidedSpeechQueueIndex + 1;
+                    try
                     {
-                        var ct = _guidedAutoTtsCts?.Token ?? CancellationToken.None;
-                        try
-                        {
-                            await Task.Delay(GuidedViewAdvanceDelayMs, ct);
-                            if (!ct.IsCancellationRequested && IsGuidedViewActive && GuidedViewAutoTts && GuidedViewAutoAdvance)
-                                NextPanel();
-                        }
-                        catch (OperationCanceledException) { }
+                        await Task.Delay(GuidedViewTtsBlockDelayMs, blockCt);
                     }
+                    catch (OperationCanceledException) { return; }
+                    if (!blockCt.IsCancellationRequested && _guidedTtsActive && IsGuidedViewActive &&
+                        GuidedViewAutoTts && nextIndex < _guidedSpeechQueue.Count && !_disposed)
+                        StartGuidedSpeechBlock(nextIndex);
+                    return;
                 }
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (ObjectDisposedException) when (_disposed)
-            {
-            }
-            catch (Exception ex)
-            {
-                _logService?.Warn("OcrTts", "Error in OnOcrTtsSpeakCompleted", ex);
+
                 _guidedTtsActive = false;
                 _guidedSpeechQueue = [];
                 _guidedSpeechQueueIndex = 0;
                 ActiveGuidedTextRects = null;
-                IsOcrTtsPlaying = false;
-                IsOcrTranslatedTtsPlaying = false;
+                if (IsGuidedViewActive && GuidedViewAutoTts && GuidedViewAutoAdvance && !_disposed)
+                {
+                    var ct = _guidedAutoTtsCts?.Token ?? CancellationToken.None;
+                    try
+                    {
+                        await Task.Delay(GuidedViewAdvanceDelayMs, ct);
+                        if (!ct.IsCancellationRequested && IsGuidedViewActive && GuidedViewAutoTts && GuidedViewAutoAdvance)
+                            NextPanel();
+                    }
+                    catch (OperationCanceledException) { }
+                }
             }
-        });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException) when (_disposed)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logService?.Warn("OcrTts", "Error in OnOcrTtsSpeakCompleted", ex);
+            _guidedTtsActive = false;
+            _guidedSpeechQueue = [];
+            _guidedSpeechQueueIndex = 0;
+            ActiveGuidedTextRects = null;
+            IsOcrTtsPlaying = false;
+            IsOcrTranslatedTtsPlaying = false;
+        }
     }
 
     public void OpenOcrTranslation(string provider)
