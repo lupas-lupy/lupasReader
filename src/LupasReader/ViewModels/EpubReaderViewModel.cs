@@ -169,6 +169,18 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     private int _ttsReadingPageIndex;
     private int _ttsReadingBlockIndex = -1;
     private bool _ttsAdvancePending;
+    private bool _ttsAdvanceOnResume;
+    private int _currentScrollBlockIndex;
+    internal int CurrentScrollBlockIndex
+    {
+        get => _currentScrollBlockIndex;
+        set
+        {
+            if (_currentScrollBlockIndex == value) return;
+            _currentScrollBlockIndex = Math.Max(0, value);
+            UpdateBookmarkState();
+        }
+    }
     private CancellationTokenSource? _ttsPauseDelayCts;
     private DispatcherTimer? _ttsSleepTimer;
 
@@ -260,7 +272,6 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private bool _isHudVisible;
     [ObservableProperty] private bool _isChapterLoading;
     private int _chapterLoadGeneration;
-    private Action? _pendingPostChapterLoad;
     [ObservableProperty] private bool _isFullscreen;
     [ObservableProperty] private bool _barsHidden;
     [ObservableProperty] private bool _isNotInLibrary;
@@ -785,8 +796,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         CurrentChapterTitle = ch.Title;
         UpdateTocHighlights(TocItems, CurrentChapterIndex);
 
-        if (postLoad is not null) _pendingPostChapterLoad = postLoad;
-        _chapterLoadTask = LoadChapterBlocksAsync(CurrentChapterIndex, goToLastPage);
+        _chapterLoadTask = LoadChapterBlocksAsync(CurrentChapterIndex, goToLastPage, postLoad);
     }
 
     private Task? _chapterLoadTask;
@@ -850,7 +860,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         try { await task; } catch { }
     }
 
-    private async Task LoadChapterBlocksAsync(int chapterIndex, bool goToLastPage)
+    private async Task LoadChapterBlocksAsync(int chapterIndex, bool goToLastPage, Action? postLoad = null)
     {
         int generation = ++_chapterLoadGeneration;
         IsChapterLoading = true;
@@ -878,11 +888,7 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         IsChapterLoading = false;
 
         ApplyChapterBlocks(blocks, goToLastPage);
-        if (_pendingPostChapterLoad is { } post)
-        {
-            _pendingPostChapterLoad = null;
-            post();
-        }
+        postLoad?.Invoke();
     }
 
     private void ApplyChapterBlocks(IReadOnlyList<EpubContentBlock> blocks, bool goToLastPage)
@@ -966,7 +972,8 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
 
     private void OnRepaginateTimerTick(object? sender, EventArgs e)
     {
-        _repaginateTimer!.Stop();
+        _repaginateTimer?.Stop();
+        if (_disposed || !IsPaginatedMode) return;
         _lastRepaginateUtc = DateTime.UtcNow;
         RebuildPagination(_pendingRepaginateKeepRatio);
     }

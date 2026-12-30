@@ -58,7 +58,9 @@ public sealed record EpubContentBlock(
     IReadOnlyList<string>? AnchorIds = null,
     IReadOnlyList<EpubTableRow>? TableRows = null,
     bool ContinuesFromPreviousPage = false,
-    EpubBlockStyle? Style = null);
+    EpubBlockStyle? Style = null,
+    int SourceBlockIndex = -1,
+    int SourceCharOffset = 0);
 
 public static partial class EpubHtmlParser
 {
@@ -150,7 +152,12 @@ public static partial class EpubHtmlParser
 
         var stack = new Stack<EpubContentBlock>(blocks.Count);
         for (int i = blocks.Count - 1; i >= 0; i--)
-            stack.Push(blocks[i]);
+        {
+            var tagged = blocks[i].SourceBlockIndex < 0
+                ? blocks[i] with { SourceBlockIndex = i, SourceCharOffset = 0 }
+                : blocks[i];
+            stack.Push(tagged);
+        }
 
         while (stack.Count > 0)
         {
@@ -336,18 +343,28 @@ public static partial class EpubHtmlParser
         if (hBlock.Inlines.Count == 0 || tBlock.Inlines.Count == 0)
             return false;
 
+        int tailStartOffset = 0;
+        for (int k = 0; k < best; k++)
+            tailStartOffset += tokens[k].Text.Length;
+        for (int k = best; k < tokens.Count && string.IsNullOrWhiteSpace(tokens[k].Text); k++)
+            tailStartOffset += tokens[k].Text.Length;
+
         head = hBlock with
         {
             ContinuesOnNextPage = true,
             ContinuesFromPreviousPage = block.ContinuesFromPreviousPage,
             Style = block.Style,
-            AnchorIds = block.AnchorIds
+            AnchorIds = block.AnchorIds,
+            SourceBlockIndex = block.SourceBlockIndex,
+            SourceCharOffset = block.SourceCharOffset
         };
         tail = tBlock with
         {
             ContinuesFromPreviousPage = true,
             Style = block.Style,
-            AnchorIds = null
+            AnchorIds = null,
+            SourceBlockIndex = block.SourceBlockIndex,
+            SourceCharOffset = block.SourceCharOffset + tailStartOffset
         };
         return true;
     }

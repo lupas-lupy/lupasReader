@@ -902,7 +902,7 @@ internal sealed class EpubBlockRenderer
             vm.ShowHighlights ? vm.Highlights : null,
             vm.CurrentChapterIndex,
             chapterBlockIndex,
-            vm.SearchQuery,
+            vm.IsSearchOpen ? vm.SearchQuery : null,
             vm.SearchCaseSensitive,
             isTableCell);
 

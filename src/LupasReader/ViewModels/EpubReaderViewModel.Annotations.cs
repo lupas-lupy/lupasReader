@@ -31,11 +31,14 @@ public sealed partial class EpubReaderViewModel
         UpdateBookmarkState();
     }
 
+    private int GetCurrentBookmarkPageKey()
+        => IsPaginatedMode ? CurrentPageInChapter : Math.Max(0, _currentScrollBlockIndex);
+
     private void UpdateBookmarkState()
     {
+        int key = GetCurrentBookmarkPageKey();
         IsCurrentPageBookmarked = Bookmarks.Any(b =>
-            b.ChapterIndex == CurrentChapterIndex &&
-            (!IsPaginatedMode || b.PageInChapter == CurrentPageInChapter));
+            b.ChapterIndex == CurrentChapterIndex && b.PageInChapter == key);
     }
 
     [RelayCommand]
@@ -57,9 +60,9 @@ public sealed partial class EpubReaderViewModel
     {
         if (_annotationRepo is null || TotalChapters == 0) return;
 
+        int key = GetCurrentBookmarkPageKey();
         var existing = Bookmarks.FirstOrDefault(b =>
-            b.ChapterIndex == CurrentChapterIndex &&
-            (!IsPaginatedMode || b.PageInChapter == CurrentPageInChapter));
+            b.ChapterIndex == CurrentChapterIndex && b.PageInChapter == key);
 
         if (existing is not null)
         {
@@ -72,9 +75,11 @@ public sealed partial class EpubReaderViewModel
 
         string preview = BuildCurrentPagePreview();
         string title = string.IsNullOrWhiteSpace(preview)
-            ? $"{CurrentChapterTitle} · Pág. {CurrentPageInChapter + 1}"
+            ? (IsPaginatedMode
+                ? $"{CurrentChapterTitle} · Pág. {key + 1}"
+                : $"{CurrentChapterTitle} · #{key + 1}")
             : $"{CurrentChapterTitle} — {preview}";
-        var added = _annotationRepo.AddBookmark(BookPath, CurrentChapterIndex, CurrentPageInChapter, title);
+        var added = _annotationRepo.AddBookmark(BookPath, CurrentChapterIndex, key, title);
         Bookmarks.Add(added);
         IsCurrentPageBookmarked = true;
         ShowHud(_loc["epub.bookmarkAdded"], force: true);
@@ -82,9 +87,10 @@ public sealed partial class EpubReaderViewModel
 
     private string BuildCurrentPagePreview()
     {
-        foreach (var blk in VisibleBlocks)
+        int startIdx = IsPaginatedMode ? 0 : Math.Clamp(_currentScrollBlockIndex, 0, Math.Max(0, VisibleBlocks.Count - 1));
+        for (int i = startIdx; i < VisibleBlocks.Count; i++)
         {
-            var txt = ExtractPlainText(blk);
+            var txt = ExtractPlainText(VisibleBlocks[i]);
             if (!string.IsNullOrWhiteSpace(txt))
                 return txt.Length > 48 ? txt[..48].TrimEnd() + "…" : txt;
         }
@@ -93,17 +99,15 @@ public sealed partial class EpubReaderViewModel
 
     public int GetChapterBlockIndex(EpubContentBlock visibleBlock)
     {
+        if (visibleBlock.SourceBlockIndex >= 0 && visibleBlock.SourceBlockIndex < _chapterBlocks.Count)
+            return visibleBlock.SourceBlockIndex;
+
         if (_chapterBlockIndexMap.TryGetValue(visibleBlock, out int mappedIdx))
             return mappedIdx;
 
+        // EPUB-24: exigir coincidencia única en el fallback por texto.
         string needle = ExtractPlainText(visibleBlock);
-        if (string.IsNullOrEmpty(needle)) return -1;
-        for (int i = 0; i < _chapterBlocks.Count; i++)
-        {
-            if (ExtractPlainText(_chapterBlocks[i]).Contains(needle, StringComparison.Ordinal))
-                return i;
-        }
-        return -1;
+        return ResolveUniqueBlockIndexByText(needle);
     }
 
     /// <summary>
@@ -214,6 +218,10 @@ public sealed partial class EpubReaderViewModel
                 UpdateStatus();
                 NotifyLayoutMetricsChanged();
                 ContentUpdated?.Invoke();
+            }
+            else if (!IsPaginatedMode && entry.PageInChapter > 0)
+            {
+                await NavigateToChapterBlockAsync(entry.ChapterIndex, entry.PageInChapter, null, forceRender: false);
             }
         }
         catch (Exception ex)

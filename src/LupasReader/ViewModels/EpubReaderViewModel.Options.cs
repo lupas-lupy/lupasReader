@@ -233,6 +233,7 @@ public sealed partial class EpubReaderViewModel
             RebuildPagination(keepRatio: false); // cambio de modo: inmediato
         else
         {
+            _repaginateTimer?.Stop();
             VisibleBlocks = _chapterBlocks;
             UpdateStatus();
             NotifyLayoutMetricsChanged();

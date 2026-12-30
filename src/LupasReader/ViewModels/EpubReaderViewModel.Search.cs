@@ -29,8 +29,8 @@ public sealed partial class EpubReaderViewModel
         ContentUpdated?.Invoke();
     }
 
-    // U6: caché de texto plano por capítulo (evita re-parsear el libro en cada consulta).
-    private readonly Dictionary<int, List<string>> _searchPlainTextCache = new();
+    // U6 / EPUB-10: caché thread-safe de texto plano por capítulo (evita carreras en búsquedas solapadas).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, List<string>> _searchPlainTextCache = new();
 
     [ObservableProperty] private string _searchProgressText = "";
     public bool IsSearchProgressVisible => !string.IsNullOrEmpty(SearchProgressText);
@@ -163,7 +163,10 @@ public sealed partial class EpubReaderViewModel
             catch (Exception ex)
             {
                 _logService?.Warn("EPUB", $"Error buscando en el libro: {ex.Message}");
-                SetSearchProgress("");
+                if (Application.Current is not null && !Dispatcher.UIThread.CheckAccess())
+                    Dispatcher.UIThread.Post(() => SetSearchProgress(""));
+                else
+                    SetSearchProgress("");
             }
         }, ct);
     }
@@ -193,6 +196,62 @@ public sealed partial class EpubReaderViewModel
         await NavigateToChapterBlockAsync(match.ChapterIndex, match.BlockIndex, SearchQuery, match.StartChar, forceRender: true);
     }
 
+    internal static int FindPaginatedPageForBlock(
+        IReadOnlyList<IReadOnlyList<EpubContentBlock>> pages,
+        EpubContentBlock? targetBlock,
+        int blockIndex,
+        int startChar,
+        string? fallbackText,
+        StringComparison comparison)
+    {
+        if (targetBlock is not null)
+        {
+            for (int p = 0; p < pages.Count; p++)
+            {
+                if (pages[p].Any(b => ReferenceEquals(b, targetBlock)))
+                    return p;
+            }
+        }
+
+        // EPUB-19: para párrafos partidos en head/tail, usar SourceBlockIndex + SourceCharOffset.
+        if (blockIndex >= 0)
+        {
+            int bestByOffset = -1;
+            int firstMatchPage = -1;
+            for (int p = 0; p < pages.Count; p++)
+            {
+                foreach (var b in pages[p])
+                {
+                    if (b.SourceBlockIndex != blockIndex) continue;
+                    if (firstMatchPage < 0) firstMatchPage = p;
+
+                    if (startChar >= 0)
+                    {
+                        int len = ExtractPlainText(b).Length;
+                        if (startChar >= b.SourceCharOffset && startChar < b.SourceCharOffset + Math.Max(1, len))
+                            return p;
+                        if (b.SourceCharOffset <= startChar)
+                            bestByOffset = p;
+                    }
+                }
+            }
+
+            if (bestByOffset >= 0) return bestByOffset;
+            if (firstMatchPage >= 0) return firstMatchPage;
+        }
+
+        if (!string.IsNullOrEmpty(fallbackText))
+        {
+            for (int p = 0; p < pages.Count; p++)
+            {
+                if (pages[p].Any(b => ExtractPlainText(b).Contains(fallbackText, comparison)))
+                    return p;
+            }
+        }
+
+        return -1;
+    }
+
     private async Task NavigateToChapterBlockAsync(int chapterIndex, int blockIndex, string? fallbackText, int startChar = -1, bool forceRender = true)
     {
         try
@@ -216,27 +275,7 @@ public sealed partial class EpubReaderViewModel
                     string targetText = !string.IsNullOrEmpty(fallbackText) ? fallbackText : ExtractPlainText(targetBlock);
                     var comparison = SearchCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
-                    int foundPage = -1;
-                    for (int p = 0; p < _paginatedPages.Count; p++)
-                    {
-                        if (_paginatedPages[p].Any(b => ReferenceEquals(b, targetBlock)))
-                        {
-                            foundPage = p;
-                            break;
-                        }
-                    }
-
-                    if (foundPage < 0 && !string.IsNullOrEmpty(targetText))
-                    {
-                        for (int p = 0; p < _paginatedPages.Count; p++)
-                        {
-                            if (_paginatedPages[p].Any(b => ExtractPlainText(b).Contains(targetText, comparison)))
-                            {
-                                foundPage = p;
-                                break;
-                            }
-                        }
-                    }
+                    int foundPage = FindPaginatedPageForBlock(_paginatedPages, targetBlock, blockIndex, startChar, targetText, comparison);
 
                     if (foundPage >= 0 && foundPage < TotalPagesInChapter)
                     {
