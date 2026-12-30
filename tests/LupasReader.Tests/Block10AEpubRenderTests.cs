@@ -148,4 +148,19 @@ public sealed class Block10AEpubRenderTests
         Assert.Equal((40.0, 120.0), JustifiedParagraphControl.NormalizeHighlightSpan(120, 40));
         Assert.Equal((40.0, 120.0), JustifiedParagraphControl.NormalizeHighlightSpan(40, 120));
     }
+
+    // ── Unify selection brush between non-justified and justified EPUB modes ──
+
+    [Fact]
+    public void EpubBlockRenderer_SelectableTextBlocks_UseJustifiedSelectionBrush()
+    {
+        var expected = Assert.IsAssignableFrom<ISolidColorBrush>(JustifiedParagraphControl.SelectionBrush);
+        Assert.Equal(Color.FromArgb(115, 124, 92, 191), expected.Color);
+
+        var plain = new EpubBlockRenderer.ReaderSelectableTextBlock();
+        var cell = new EpubBlockRenderer.TableCellTextBlock();
+
+        Assert.Same(JustifiedParagraphControl.SelectionBrush, plain.SelectionBrush);
+        Assert.Same(JustifiedParagraphControl.SelectionBrush, cell.SelectionBrush);
+    }
 }

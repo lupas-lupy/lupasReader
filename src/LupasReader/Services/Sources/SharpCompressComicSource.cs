@@ -474,6 +474,8 @@ public abstract class SharpCompressComicSource : IComicSource
     // al expirar continua sin metadata, igual que el comportamiento anterior).
     public async Task WaitForMetadataAsync(CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+
         if (!IsSolidStream || _comicInfoBytes is not null || _metadataReady.Task.IsCompleted)
             return;
 
@@ -481,7 +483,7 @@ public abstract class SharpCompressComicSource : IComicSource
         {
             await _metadataReady.Task.WaitAsync(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
+        catch (Exception ex) when (ex is TimeoutException || (ex is OperationCanceledException && !ct.IsCancellationRequested))
         {
             Trace.TraceWarning($"[SharpCompressComicSource] Espera de ComicInfo.xml cancelada/agotada en '{FilePath}'.");
         }

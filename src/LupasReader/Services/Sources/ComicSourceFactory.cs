@@ -48,8 +48,8 @@ public static class ComicSourceFactory
     {
         try
         {
-            Span<byte> header = stackalloc byte[264];
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            Span<byte> header = stackalloc byte[512];
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             int read = fs.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
             if (read < 4) return null;
 
@@ -84,6 +84,15 @@ public static class ComicSourceFactory
                 header[260] == 0x61 && header[261] == 0x72)
                 return "tar";
 
+            // TAR (legacy GNU/v7 validando checksum octal en cabecera de 512 bytes)
+            if (read >= 512 && HasValidLegacyTarHeader(header))
+                return "tar";
+
+            var ext = Path.GetExtension(filePath);
+            if (ext.Equals(".tar", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".cbt", StringComparison.OrdinalIgnoreCase))
+                return "tar";
+
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
@@ -91,6 +100,43 @@ public static class ComicSourceFactory
             Trace.TraceWarning($"[ComicSourceFactory] No se pudo detectar la cabecera de '{filePath}': {ex.Message}");
             return null;
         }
+    }
+
+    internal static bool HasValidLegacyTarHeader(ReadOnlySpan<byte> header)
+    {
+        if (header.Length < 512 || header[0] == 0)
+            return false;
+
+        int i = 148;
+        while (i < 156 && header[i] == (byte)' ')
+            i++;
+
+        bool hasDigit = false;
+        long parsedChecksum = 0;
+        for (; i < 156; i++)
+        {
+            byte b = header[i];
+            if (b == 0 || b == (byte)' ')
+                break;
+            if (b < (byte)'0' || b > (byte)'7')
+                return false;
+            hasDigit = true;
+            parsedChecksum = (parsedChecksum << 3) + (b - (byte)'0');
+        }
+
+        if (!hasDigit)
+            return false;
+
+        long unsignedSum = 0;
+        long signedSum = 0;
+        for (int idx = 0; idx < 512; idx++)
+        {
+            byte b = idx is >= 148 and < 156 ? (byte)' ' : header[idx];
+            unsignedSum += b;
+            signedSum += (sbyte)b;
+        }
+
+        return parsedChecksum == unsignedSum || parsedChecksum == signedSum;
     }
 
     private static EpubComicSource OpenEpubAsComic(string filePath)

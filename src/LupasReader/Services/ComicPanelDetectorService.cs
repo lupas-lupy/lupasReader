@@ -228,6 +228,7 @@ public sealed class ComicPanelDetectorService
         using var surface = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
         using (var canvas = new SKCanvas(surface))
         {
+            canvas.Clear(SKColors.White);
             using var paint = new SKPaint { IsAntialias = true };
             using var img = SKImage.FromBitmap(bitmap);
             if (img is not null)

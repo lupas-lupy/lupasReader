@@ -20,7 +20,7 @@ namespace LupasReader.Controls;
 /// </summary>
 public sealed class JustifiedParagraphControl : Control, IDisposable
 {
-    private static readonly IBrush SelectionBrush = new ImmutableSolidColorBrush(Color.FromArgb(115, 124, 92, 191));
+    internal static readonly IBrush SelectionBrush = new ImmutableSolidColorBrush(Color.FromArgb(115, 124, 92, 191));
     private static readonly FontFamily MonospaceFontFamily = new("Cascadia Code, Consolas, Courier New, monospace");
     private static readonly ConcurrentDictionary<Color, IBrush> BrushCache = new();
     private static readonly IBrush LinkBrushDark = new ImmutableSolidColorBrush(Color.Parse("#A78BFA"));

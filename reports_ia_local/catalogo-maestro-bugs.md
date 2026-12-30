@@ -22,7 +22,7 @@
 - [x] **SEC-10** 🟠 · `SingleInstanceService.Dispose` libera `_cts` sin esperar listener; `ReadLineAsync` sin límite — `SingleInstanceService.cs:126-207`
 - [x] **SEC-11** 🟠 · `SanitizeZipEntryPath` no sanea unidades (`C:`), colons, streams NTFS, controles — `CbzExportService.cs:17-33`
 - [x] **SEC-12** 🟠 · Portapapeles: solo publica "PNG" (roto Linux/macOS); detección UTF-16 falla con CJK; DIB `biClrUsed` ignorado — `PlatformService.cs:185,377-396,525-606`
-- [ ] **SRC-18** 🟡 · Detección TAR solo por magia `ustar` (GNU/v7 no); FileStream sin `FileShare.Delete` bloquea el borrado — `ComicSourceFactory.cs:47-94` *(LOC COM-10)*
+- [x] **SRC-18** 🟡 · Detección TAR solo por magia `ustar` (GNU/v7 no); FileStream sin `FileShare.Delete` bloquea el borrado — `ComicSourceFactory.cs:47-94` *(LOC COM-10)*
 - [x] **SRC-19** 🟡 · `samePath` con `OrdinalIgnoreCase` en todos los SO → overwrite erróneo en Linux/macOS — `BatchExportViewModel.cs:574-577` *(LOC IA-12)*
 - [x] **SRC-20** 🟡 · `BatchExportViewModel.Dispose` cancela `_cts` pero no lo disposea — `BatchExportViewModel.cs:456-461` *(LOC IA-13)*
 
@@ -62,10 +62,10 @@
 - [x] **SRC-11** 🟠 · Convolución viola premultiplicación; JPEG sin componer sobre blanco — `ImageProcessingService.cs:186-575`
 - [x] **SRC-12** 🟠 · `FolderComicSource` falla en raíces (`C:\`, `/`); ComicInfo case-sensitive en Linux — `FolderComicSource.cs:23-25`
 - [x] **SRC-13** 🟠 · `ComicInfo.xml` con separador `\` no se detecta en Linux/macOS — `SharpCompressComicSource.cs:54-57`
-- [ ] **SRC-14** 🟡 · `ComicInfoParser` acepta años centinela (`-1`, `0`) → OPF con `<dc:date>-1` — `ComicInfoParser.cs:108`
-- [ ] **SRC-15** 🟡 · `RenderGrayscale` no limpia a blanco → paneles oscuros con márgenes transparentes — `ComicPanelDetectorService.cs:222-240`
-- [ ] **SRC-16** 🟡 · `WaitForMetadataAsync` traga la cancelación del llamador — `SharpCompressComicSource.cs:407-420`
-- [ ] **SRC-17** 🟡 · `PageCacheManager`: processed sin flags autoLevels/autoCrop; `IsDisposed` inconsistente — `PageCacheManager.cs:70-187`
+- [x] **SRC-14** 🟡 · `ComicInfoParser` acepta años centinela (`-1`, `0`) → OPF con `<dc:date>-1` — `ComicInfoParser.cs:108`
+- [x] **SRC-15** 🟡 · `RenderGrayscale` no limpia a blanco → paneles oscuros con márgenes transparentes — `ComicPanelDetectorService.cs:222-240`
+- [x] **SRC-16** 🟡 · `WaitForMetadataAsync` traga la cancelación del llamador — `SharpCompressComicSource.cs:407-420`
+- [x] **SRC-17** 🟡 · `PageCacheManager`: processed sin flags autoLevels/autoCrop; `IsDisposed` inconsistente — `PageCacheManager.cs:70-187`
 
 ## 4. IA local: OCR, traducción, TTS, audio y diccionarios (16 + 14)
 

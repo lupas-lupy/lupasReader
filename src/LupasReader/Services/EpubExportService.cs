@@ -303,7 +303,7 @@ public sealed class EpubExportService
             }
             if (!string.IsNullOrWhiteSpace(meta.Publisher))
                 metadata.Add(new XElement(dc + "publisher", SanitizeXml(meta.Publisher)));
-            if (meta.Year.HasValue)
+            if (meta.Year is >= 1 and <= 9999)
                 metadata.Add(new XElement(dc + "date", meta.Year.Value.ToString(CultureInfo.InvariantCulture)));
             if (!string.IsNullOrWhiteSpace(meta.Summary))
                 metadata.Add(new XElement(dc + "description", SanitizeXml(meta.Summary)));

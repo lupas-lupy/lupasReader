@@ -107,7 +107,9 @@ public static class ComicInfoParser
                 .FirstOrDefault(e => string.Equals(e.Name.LocalName, name, StringComparison.OrdinalIgnoreCase))
                 ?.Value?.Trim();
 
-        int? year = int.TryParse(Get("Year"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int y) ? y : null;
+        int? year = int.TryParse(Get("Year"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int y) && y is >= 1 and <= 9999
+            ? y
+            : null;
 
         var meta = new ComicMetadata
         {

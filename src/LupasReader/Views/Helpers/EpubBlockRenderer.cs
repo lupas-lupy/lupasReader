@@ -209,6 +209,7 @@ internal sealed class EpubBlockRenderer
             // EpubReaderView's shared ContextMenu is always used (including in lazily
             // rendered scroll chunks).
             ContextFlyout = null;
+            SelectionBrush = JustifiedParagraphControl.SelectionBrush;
         }
 
         protected override void OnLostFocus(RoutedEventArgs e)
