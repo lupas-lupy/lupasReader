@@ -136,17 +136,24 @@ public sealed partial class StarDictDictionary
 
         if (matches.Count == 0)
         {
-            // O(1) folded accent-insensitive index lookup (built lazily on first miss).
+            // O(1) folded accent-insensitive index lookup across all normalized/inflected candidates.
             var foldedIndex = EnsureFoldedIndex();
-            string folded = RemoveDiacritics(clean).ToLowerInvariant();
-            if (foldedIndex.TryGetValue(folded, out var foldedMatches))
+            var triedFolded = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var cand in candidates)
             {
-                foreach (var entry in foldedMatches)
+                string folded = RemoveDiacritics(cand).ToLowerInvariant();
+                if (string.IsNullOrEmpty(folded) || !triedFolded.Add(folded))
+                    continue;
+                if (foldedIndex.TryGetValue(folded, out var foldedMatches))
                 {
-                    if (seenOffsets.Add(entry.Offset))
-                        matches.Add(entry);
-                    if (matches.Count >= 4) break;
+                    foreach (var entry in foldedMatches)
+                    {
+                        if (seenOffsets.Add(entry.Offset))
+                            matches.Add(entry);
+                        if (matches.Count >= 4) break;
+                    }
                 }
+                if (matches.Count >= 4) break;
             }
         }
 
@@ -216,6 +223,8 @@ public sealed partial class StarDictDictionary
 
     private void EnsureLoaded()
     {
+        if (_entries is not null) return;
+
         lock (_sync)
         {
             if (_entries is not null) return;
@@ -269,7 +278,12 @@ public sealed partial class StarDictDictionary
 
             _entries = list;
         }
+
+        // AI-18: precalentar índice folded en segundo plano para evitar latencia O(n) en el primer miss.
+        _ = Task.Run(() => EnsureFoldedIndex());
     }
+
+    internal bool IsFoldedIndexBuilt => Volatile.Read(ref _foldedIndex) is not null;
 
     private Dictionary<string, List<StarDictEntry>>? _foldedIndex;
 

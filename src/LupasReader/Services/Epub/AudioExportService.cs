@@ -540,12 +540,13 @@ public static class AudioExportService
                 }
                 else
                 {
+                    string? mergedTitle = ResolveMergedMp3Title(mergedChapters.Select(c => c.Title).ToList(), album);
                     MergeToMp3(
                         ffmpegPath!,
                         concatList,
                         options.OutputPath,
                         options.Mp3BitrateKbps,
-                        options.EmbedMetadataAndCover ? album : null,
+                        options.EmbedMetadataAndCover ? mergedTitle : null,
                         options.EmbedMetadataAndCover ? album : null,
                         options.EmbedMetadataAndCover ? author : null,
                         coverPath,
@@ -925,6 +926,22 @@ public static class AudioExportService
         RunFfmpegCore(psi, ct);
     }
 
+    internal static string? ResolveMergedMp3Title(IReadOnlyList<string> chapterTitles, string? album)
+        => chapterTitles.Count == 1 && !string.IsNullOrWhiteSpace(chapterTitles[0])
+            ? chapterTitles[0]
+            : album;
+
+    internal static void EvaluateFfmpegExit(int exitCode, string stderr, CancellationToken ct)
+    {
+        // AI-28: si FFmpeg terminó con código 0, conservar el .part completo aunque ct
+        // se haya cancelado en el último instante (WithAtomicOutput lo moverá al destino).
+        if (exitCode == 0)
+            return;
+
+        ct.ThrowIfCancellationRequested();
+        throw new InvalidOperationException($"FFmpeg error ({exitCode}): {stderr.Trim()}");
+    }
+
     private static void RunFfmpegCore(ProcessStartInfo psi, CancellationToken ct)
     {
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start FFmpeg.");
@@ -949,9 +966,7 @@ public static class AudioExportService
             if (stdoutTask is not null && !stdoutTask.IsCompleted)
                 _ = stdoutTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
         }
-        ct.ThrowIfCancellationRequested();
 
-        if (proc.ExitCode != 0)
-            throw new InvalidOperationException($"FFmpeg error ({proc.ExitCode}): {stderr.Trim()}");
+        EvaluateFfmpegExit(proc.ExitCode, stderr, ct);
     }
 }

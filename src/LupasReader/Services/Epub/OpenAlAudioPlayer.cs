@@ -314,26 +314,51 @@ internal sealed unsafe class OpenAlAudioPlayer : IDisposable
     internal static bool ShouldDropWhenQueueFull(bool paused, long waitedMs)
         => paused && waitedMs >= PauseGraceMs;
 
+    /// <summary>AI-27: política de salida — no bloquear el pipeline indefinidamente en pausa.</summary>
+    internal static bool ShouldAbortDrainWhilePaused(bool paused, long pausedMs, int timeoutMs = PauseGraceMs)
+        => paused && pausedMs >= timeoutMs;
+
     internal const int PauseGraceMs = 30_000;
 
-    public void WaitUntilDrained(CancellationToken ct)
+    public bool WaitUntilDrained(CancellationToken ct, int pauseTimeoutMs = PauseGraceMs)
     {
+        var pausedSw = new Stopwatch();
         while (!ct.IsCancellationRequested)
         {
+            bool isPaused;
             lock (_sync)
             {
-                if (_disposed || _al is null || _source == 0) return;
+                if (_disposed || _al is null || _source == 0) return false;
 
                 ReclaimProcessedBuffersLocked();
                 _al.GetSourceProperty(_source, GetSourceInteger.BuffersQueued, out int queued);
                 _al.GetSourceProperty(_source, GetSourceInteger.SourceState, out int state);
 
                 if (queued == 0 && (SourceState)state != SourceState.Playing)
-                    return;
+                    return true;
+
+                isPaused = _paused;
+            }
+
+            if (isPaused)
+            {
+                if (!pausedSw.IsRunning)
+                    pausedSw.Start();
+            }
+            else if (pausedSw.IsRunning)
+            {
+                pausedSw.Reset();
+            }
+
+            if (ShouldAbortDrainWhilePaused(isPaused, pausedSw.ElapsedMilliseconds, pauseTimeoutMs))
+            {
+                _log?.Warn("Audio", "WaitUntilDrained abortado tras pausa prolongada para liberar el pipeline TTS.");
+                return false;
             }
 
             Thread.Sleep(25);
         }
+        return false;
     }
 
     public void Pause()

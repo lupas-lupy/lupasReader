@@ -358,14 +358,14 @@ public sealed class SherpaTtsService : ITtsService
             if (targetVoice is null) return;
 
             CancelPlaybackLocked();
+            _player.Stop();
+            _player.SetVolume(volume);
             generation = Interlocked.Increment(ref _speakGeneration);
             playCts = new CancellationTokenSource();
             _playCts = playCts;
             ct = playCts.Token;
         }
 
-        _player.Stop();
-        _player.SetVolume(volume);
         float speed = MapRateToSpeed(rate);
         var sentences = SplitSentencesWithOffsets(text);
         if (sentences.Count == 0)
@@ -413,8 +413,8 @@ public sealed class SherpaTtsService : ITtsService
             if (_disposed) return;
             Interlocked.Increment(ref _speakGeneration);
             CancelPlaybackLocked();
+            _player.Stop();
         }
-        _player.Stop();
     }
 
     public void Dispose()
@@ -426,10 +426,10 @@ public sealed class SherpaTtsService : ITtsService
             _disposed = true;
             Interlocked.Increment(ref _speakGeneration);
             CancelPlaybackLocked();
+            _player.Stop();
             shouldFinalize = _activePipelines == 0;
         }
 
-        _player.Stop();
         _modelPool.Dispose();
         if (shouldFinalize)
             TryFinalizeResources();
@@ -558,8 +558,8 @@ public sealed class SherpaTtsService : ITtsService
 
             if (!ct.IsCancellationRequested)
             {
-                _player.WaitUntilDrained(ct);
-                if (!ct.IsCancellationRequested && generation == Volatile.Read(ref _speakGeneration))
+                bool drained = _player.WaitUntilDrained(ct);
+                if (drained && !ct.IsCancellationRequested && generation == Volatile.Read(ref _speakGeneration))
                     SpeakCompleted?.Invoke(this, EventArgs.Empty);
             }
         }

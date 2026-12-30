@@ -346,7 +346,16 @@ public sealed class WindowsTtsService : ITtsService
     private int _activeGeneration;
     private int _speakGeneration;
     private int _disposed;
+    private int _wakeEventDisposed;
     private volatile bool _shutdownRequested;
+
+    private void DisposeWakeEventOnce()
+    {
+        if (Interlocked.Exchange(ref _wakeEventDisposed, 1) == 0)
+        {
+            try { _wakeEvent.Dispose(); } catch (ObjectDisposedException) { }
+        }
+    }
 
     // Word-progress tracking: when speaking XML (pitch), SAPI reports positions in the XML
     // string, so we keep a map from XML index → original text index.
@@ -383,41 +392,49 @@ public sealed class WindowsTtsService : ITtsService
         {
             try
             {
-                object? voice = voiceFactory is not null
-                    ? voiceFactory()
-                    : Activator.CreateInstance(spVoiceType);
-                _voice = voice
-                    ?? throw new PlatformNotSupportedException("Failed to create SAPI.SpVoice instance.");
-            }
-            catch (Exception ex)
-            {
-                initError = ex;
-                try { initDone.Set(); } catch (ObjectDisposedException) { }
-                return;
-            }
-
-            if (Volatile.Read(ref timedOut))
-            {
                 try
                 {
-                    if (_voice is not null && Marshal.IsComObject(_voice))
-                        Marshal.FinalReleaseComObject(_voice);
+                    object? voice = voiceFactory is not null
+                        ? voiceFactory()
+                        : Activator.CreateInstance(spVoiceType);
+                    _voice = voice
+                        ?? throw new PlatformNotSupportedException("Failed to create SAPI.SpVoice instance.");
                 }
-                catch { }
-                _voice = null;
-                return;
-            }
+                catch (Exception ex)
+                {
+                    initError = ex;
+                    try { initDone.Set(); } catch (ObjectDisposedException) { }
+                    return;
+                }
 
-            try { initDone.Set(); } catch (ObjectDisposedException) { }
-            try
-            {
-                WorkerLoop();
+                if (Volatile.Read(ref timedOut))
+                {
+                    try
+                    {
+                        if (_voice is not null && Marshal.IsComObject(_voice))
+                            Marshal.FinalReleaseComObject(_voice);
+                    }
+                    catch { }
+                    _voice = null;
+                    return;
+                }
+
+                try { initDone.Set(); } catch (ObjectDisposedException) { }
+                try
+                {
+                    WorkerLoop();
+                }
+                catch (Exception ex)
+                {
+                    // CONC-01: ninguna excepción debe escapar de este hilo de fondo
+                    // (terminaría el proceso); loguear y salir limpiamente.
+                    LogWarn("Error fatal en worker Windows TTS", ex);
+                }
             }
-            catch (Exception ex)
+            finally
             {
-                // CONC-01: ninguna excepción debe escapar de este hilo de fondo
-                // (terminaría el proceso); loguear y salir limpiamente.
-                LogWarn("Error fatal en worker Windows TTS", ex);
+                if (Volatile.Read(ref _disposed) != 0)
+                    DisposeWakeEventOnce();
             }
         })
         {
@@ -432,7 +449,8 @@ public sealed class WindowsTtsService : ITtsService
             Volatile.Write(ref timedOut, true);
             _shutdownRequested = true;
             Interlocked.Exchange(ref _disposed, 1);
-            _wakeEvent.Dispose();
+            if (!_workerThread.IsAlive)
+                DisposeWakeEventOnce();
             throw new TimeoutException($"SAPI.SpVoice initialization timed out after {initTimeout.TotalSeconds:0.#}s.");
         }
 
@@ -440,8 +458,9 @@ public sealed class WindowsTtsService : ITtsService
 
         if (initError is not null)
         {
-            _workerThread.Join(TimeSpan.FromSeconds(1));
-            _wakeEvent.Dispose();
+            Interlocked.Exchange(ref _disposed, 1);
+            if (_workerThread.Join(TimeSpan.FromSeconds(1)))
+                DisposeWakeEventOnce();
             ExceptionDispatchInfo.Capture(initError).Throw();
         }
     }
@@ -833,9 +852,8 @@ public sealed class WindowsTtsService : ITtsService
 
         if (Thread.CurrentThread != _workerThread)
         {
-            bool exited = _workerThread.Join(TimeSpan.FromSeconds(2));
-            if (exited)
-                _wakeEvent.Dispose();
+            if (_workerThread.Join(TimeSpan.FromSeconds(2)))
+                DisposeWakeEventOnce();
         }
     }
 
