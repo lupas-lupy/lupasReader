@@ -351,6 +351,7 @@ public sealed class SessionTabEntry
 public sealed class ExportOptions
 {
     public string OutputPath { get; set; } = "";
+    public string? FallbackTitle { get; set; }
     public string Format { get; set; } = "webp";
     public int Quality { get; set; } = 78;
     public string ScaleMode { get; set; } = "original";

@@ -64,8 +64,20 @@ public sealed class SettingsRepository
             s.ExportFormat = fmt is "png" or "jpg" ? fmt : "webp";
         }
         if (map.TryGetValue(nameof(AppSettings.ExportQuality), out v) && TryGetInt(v, out i)) s.ExportQuality = Math.Clamp(i, 1, 100);
-        if (map.TryGetValue(nameof(AppSettings.ExportScaleMode), out v)) s.ExportScaleMode = v;
-        if (map.TryGetValue(nameof(AppSettings.ExportScaleValue), out v) && TryGetInt(v, out i)) s.ExportScaleValue = i;
+        if (map.TryGetValue(nameof(AppSettings.ExportScaleMode), out v))
+        {
+            var mode = v.Trim();
+            s.ExportScaleMode = mode is "percent" or "maxWidth" or "maxHeight" ? mode : "original";
+        }
+        if (map.TryGetValue(nameof(AppSettings.ExportScaleValue), out v) && TryGetInt(v, out i))
+        {
+            s.ExportScaleValue = s.ExportScaleMode switch
+            {
+                "percent" => Math.Clamp(i, 10, 100),
+                "maxWidth" or "maxHeight" => Math.Clamp(i, 200, 8000),
+                _ => Math.Clamp(i, 10, 8000)
+            };
+        }
         if (map.TryGetValue(nameof(AppSettings.ExportThreads), out v) && TryGetInt(v, out i)) s.ExportThreads = Math.Max(0, i);
         if (map.TryGetValue(nameof(AppSettings.ExportOutputFolder), out v)) s.ExportOutputFolder = v;
         if (map.TryGetValue(nameof(AppSettings.ExportFileSuffix), out v)) s.ExportFileSuffix = v;

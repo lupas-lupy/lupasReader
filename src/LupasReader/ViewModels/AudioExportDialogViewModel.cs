@@ -141,6 +141,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         RebuildSummaryText();
 
         RebuildQualityOptions();
+        _wasFileTargetMode = IsFileTargetMode;
         OutputPath = BuildDefaultOutputPath();
     }
 
@@ -199,10 +200,15 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanStartExport));
         OnPropertyChanged(nameof(CanClickPrimaryButton));
         RebuildQualityOptions();
-        if (IsWholeBook && !MergeIntoSingleFile && (value == 1 || Directory.Exists(OutputPath) || !Path.HasExtension(OutputPath)))
+        bool modeChanged = _wasFileTargetMode != IsFileTargetMode;
+        bool hasResidualAudioExt = !IsFileTargetMode &&
+            (string.IsNullOrWhiteSpace(OutputPath) ||
+             Path.GetExtension(OutputPath).ToLowerInvariant() is ".m4b" or ".mp3" or ".wav");
+        if (modeChanged || hasResidualAudioExt || (IsWholeBook && !MergeIntoSingleFile && (value == 1 || Directory.Exists(OutputPath) || !Path.HasExtension(OutputPath))))
             OutputPath = BuildDefaultOutputPath();
         else
             UpdateOutputExtension();
+        _wasFileTargetMode = IsFileTargetMode;
     }
 
     partial void OnQualityIndexChanged(int value) => ResetCompleted();
@@ -222,6 +228,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanClickPrimaryButton));
         OnPropertyChanged(nameof(TargetPathLabel));
         OutputPath = BuildDefaultOutputPath();
+        _wasFileTargetMode = IsFileTargetMode;
     }
 
     partial void OnOutputPathChanged(string value)
@@ -252,6 +259,7 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
 
     // PERF-10: detección asíncrona de FFmpeg (extracción embebida fuera de UI).
     private bool _formatTouchedByUser;
+    private bool _wasFileTargetMode;
     private volatile bool _ffmpegCheckCompleted;
     internal bool IsFfmpegCheckCompleted => _ffmpegCheckCompleted;
 
@@ -265,8 +273,11 @@ public sealed partial class AudioExportDialogViewModel : ViewModelBase
             Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
                 IsFfmpegAvailable = !string.IsNullOrEmpty(path);
-                if (IsFfmpegAvailable && !_formatTouchedByUser)
+                if (IsFfmpegAvailable && !_formatTouchedByUser && !IsExporting && !IsCompleted)
+                {
                     FormatIndex = 0; // restaura el formato por defecto (MP3)
+                    _formatTouchedByUser = false;
+                }
             });
         }
         catch

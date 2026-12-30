@@ -301,7 +301,8 @@ public sealed class ComicCanvasControl : Control
         set => SetValue(GuidedTextFillOpacityProperty, value);
     }
 
-    public event Action<int>? PageTurnRequested;
+    public event Action<int>? PageClickTurnRequested;
+    public event Action<int>? PageWheelTurnRequested;
     public event Action<int>? GuidedPanelWheelRequested;
     public event Action<double>? ZoomChanged;
     public event Action<int>? MagnifierSizeChanged;
@@ -582,10 +583,25 @@ public sealed class ComicCanvasControl : Control
 
     internal bool IsGuidedAnimTimerRunningForTest => _guidedAnimTimer?.IsEnabled == true;
 
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (IsGuidedView && GuidedPanelRect is not null)
+            UpdateGuidedAnimationTarget();
+    }
+
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _guidedAnimTimer?.Stop();
         base.OnDetachedFromVisualTree(e);
+    }
+
+    protected override void OnPointerExited(PointerEventArgs e)
+    {
+        base.OnPointerExited(e);
+        _lastPointerPos = new Point(-1000, -1000);
+        if (MagnifierActive)
+            InvalidateVisual();
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -652,9 +668,9 @@ public sealed class ComicCanvasControl : Control
                 var pos = e.GetPosition(this);
                 double xRatio = Bounds.Width > 0 ? pos.X / Bounds.Width : 0.5;
                 if (xRatio < 0.35)
-                    PageTurnRequested?.Invoke(-1);
+                    PageClickTurnRequested?.Invoke(-1);
                 else if (xRatio > 0.65)
-                    PageTurnRequested?.Invoke(1);
+                    PageClickTurnRequested?.Invoke(1);
             }
             return;
         }
@@ -672,9 +688,9 @@ public sealed class ComicCanvasControl : Control
             var pos = e.GetPosition(this);
             double xRatio = Bounds.Width > 0 ? pos.X / Bounds.Width : 0.5;
             if (xRatio < 0.35)
-                PageTurnRequested?.Invoke(-1);
+                PageClickTurnRequested?.Invoke(-1);
             else if (xRatio > 0.65)
-                PageTurnRequested?.Invoke(1);
+                PageClickTurnRequested?.Invoke(1);
         }
     }
 
@@ -687,14 +703,47 @@ public sealed class ComicCanvasControl : Control
         Cursor = Cursor.Default;
     }
 
+    internal enum WheelAction { None, PanHorizontal, PanVertical, TurnPage }
+
+    internal static (WheelAction Action, double PanDelta, int PageDelta) ComputeWheelAction(
+        double deltaX,
+        double deltaY,
+        bool shiftPressed,
+        double contentW,
+        double contentH,
+        double viewportW,
+        double viewportH)
+    {
+        if (contentW > viewportW && (Math.Abs(deltaX) >= 0.001 || shiftPressed))
+        {
+            double raw = Math.Abs(deltaX) >= 0.001 ? deltaX : deltaY;
+            return Math.Abs(raw) < 0.001
+                ? (WheelAction.None, 0, 0)
+                : (WheelAction.PanHorizontal, raw * 25.0, 0);
+        }
+
+        if (Math.Abs(deltaY) < 0.001)
+            return (WheelAction.None, 0, 0);
+
+        if (contentH > viewportH)
+            return (WheelAction.PanVertical, deltaY * 25.0, 0);
+
+        if (contentW > viewportW)
+            return (WheelAction.PanHorizontal, deltaY * 25.0, 0);
+
+        return (WheelAction.TurnPage, 0, deltaY < 0 ? 1 : -1);
+    }
+
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
+        double deltaX = e.Delta.X;
         double deltaY = e.Delta.Y;
-        if (Math.Abs(deltaY) < 0.001) return;
+        if (Math.Abs(deltaY) < 0.001 && Math.Abs(deltaX) < 0.001) return;
 
         if (IsGuidedView)
         {
+            if (Math.Abs(deltaY) < 0.001) return;
             if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
             {
                 e.Handled = true;
@@ -707,6 +756,7 @@ public sealed class ComicCanvasControl : Control
 
         if (MagnifierActive)
         {
+            if (Math.Abs(deltaY) < 0.001) return;
             if (e.KeyModifiers.HasFlag(KeyModifiers.Shift))
             {
                 double step = deltaY > 0 ? 0.1 : -0.1;
@@ -725,6 +775,7 @@ public sealed class ComicCanvasControl : Control
 
         if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
+            if (Math.Abs(deltaY) < 0.001) return;
             double factor = deltaY > 0 ? 1.1 : 0.9;
             double nextZoom = Math.Clamp(ZoomFactor * factor, 0.25, 4.0);
             ZoomChanged?.Invoke(nextZoom);
@@ -732,21 +783,30 @@ public sealed class ComicCanvasControl : Control
             return;
         }
 
-        // Si la página no cabe verticalmente, la ruedecilla solo hace pan vertical
-        // sin cambiar de página, incluso al llegar al límite.
-        var (_, _, contentH) = ComputeLayout(Bounds.Size);
-        if (contentH > Bounds.Height)
-        {
-            double panStep = deltaY * 25.0;
-            _panY += panStep;
-            ClampPan();
-            InvalidateVisual();
-            e.Handled = true;
-            return;
-        }
+        var (_, contentW, contentH) = ComputeLayout(Bounds.Size);
+        var (action, panDelta, pageDelta) = ComputeWheelAction(
+            deltaX, deltaY, e.KeyModifiers.HasFlag(KeyModifiers.Shift),
+            contentW, contentH, Bounds.Width, Bounds.Height);
 
-        PageTurnRequested?.Invoke(deltaY < 0 ? 1 : -1);
-        e.Handled = true;
+        switch (action)
+        {
+            case WheelAction.PanHorizontal:
+                _panX += panDelta;
+                ClampPan();
+                InvalidateVisual();
+                e.Handled = true;
+                break;
+            case WheelAction.PanVertical:
+                _panY += panDelta;
+                ClampPan();
+                InvalidateVisual();
+                e.Handled = true;
+                break;
+            case WheelAction.TurnPage:
+                PageWheelTurnRequested?.Invoke(pageDelta);
+                e.Handled = true;
+                break;
+        }
     }
 
     public override void Render(DrawingContext context)
@@ -821,6 +881,19 @@ public sealed class ComicCanvasControl : Control
     /// <summary>Tope de píxeles por dimensión en recortes OCR (PERF-03).</summary>
     public const int MaxOcrCaptureDimension = 4096;
 
+    internal static (int DestW, int DestH, double Downscale) ComputeOcrCaptureDimensions(
+        double rawW,
+        double rawH,
+        int maxDim = MaxOcrCaptureDimension)
+    {
+        double safeW = Math.Max(1.0, rawW);
+        double safeH = Math.Max(1.0, rawH);
+        double downscale = Math.Min(1.0, Math.Min(maxDim / safeW, maxDim / safeH));
+        int destW = Math.Clamp((int)Math.Ceiling(safeW * downscale), 1, maxDim);
+        int destH = Math.Clamp((int)Math.Ceiling(safeH * downscale), 1, maxDim);
+        return (destW, destH, downscale);
+    }
+
     /// <summary>
     /// PERF-03: captura estado y referencias de bitmap en el hilo UI y
     /// rasteriza en background (COMP-06: refs vía SharedBitmap, sin tocar
@@ -857,8 +930,7 @@ public sealed class ComicCanvasControl : Control
             }
             if (scale <= 0 || screenRect.Width < 2 || screenRect.Height < 2) return null;
 
-            int destW = Math.Clamp((int)Math.Ceiling(screenRect.Width / scale), 1, MaxOcrCaptureDimension);
-            int destH = Math.Clamp((int)Math.Ceiling(screenRect.Height / scale), 1, MaxOcrCaptureDimension);
+            var (destW, destH, downscale) = ComputeOcrCaptureDimensions(screenRect.Width / scale, screenRect.Height / scale);
 
             // Estado inmutable capturado para el hilo de background.
             var pageRect = new Rect(0, 0, Bounds.Width / scale, Bounds.Height / scale);
@@ -888,6 +960,8 @@ public sealed class ComicCanvasControl : Control
                 {
                     using var canvas = new SKCanvas(result);
                     canvas.Clear(SKColors.White);
+                    if (downscale < 1.0)
+                        canvas.Scale((float)downscale);
                     canvas.Translate(-(float)translatedX, -(float)translatedY);
 
                     using var paintScope = ComicDrawOperation.CreateFilteredPaint(

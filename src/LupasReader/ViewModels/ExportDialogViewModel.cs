@@ -22,6 +22,7 @@ public sealed partial class ExportDialogViewModel : ViewModelBase, IDisposable
     private string _defaultBaseName = "comic_export";
     private CancellationTokenSource? _cts;
     private bool _suppressSave;
+    private bool _isPickingFile;
 
     public LocalizationService Loc => _loc;
     public int MaxThreads { get; } = Math.Max(1, Environment.ProcessorCount);
@@ -95,13 +96,11 @@ public sealed partial class ExportDialogViewModel : ViewModelBase, IDisposable
             "maxHeight" => 3,
             _ => 0
         };
-        ScaleValue = _settings.ExportScaleValue > 0 ? _settings.ExportScaleValue : 75;
 
         int defThreads = Math.Max(1, Math.Min(MaxThreads, MaxThreads - 1));
         Threads = _settings.ExportThreads > 0
             ? Math.Clamp(_settings.ExportThreads, 1, MaxThreads)
             : defThreads;
-        _suppressSave = false;
 
         OnPropertyChanged(nameof(ShowScaleValue));
         OnPropertyChanged(nameof(ScaleLabel));
@@ -109,6 +108,10 @@ public sealed partial class ExportDialogViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(ScaleMin));
         OnPropertyChanged(nameof(ScaleMax));
         OnPropertyChanged(nameof(ScaleStep));
+
+        int loadedScaleVal = _settings.ExportScaleValue > 0 ? _settings.ExportScaleValue : 75;
+        ScaleValue = ScaleModeIndex > 0 ? Math.Clamp(loadedScaleVal, ScaleMin, ScaleMax) : loadedScaleVal;
+        _suppressSave = false;
 
         UpdateFiltersSummary();
         ProgressPercent = 0;
@@ -185,29 +188,51 @@ public sealed partial class ExportDialogViewModel : ViewModelBase, IDisposable
             3 => "maxHeight",
             _ => "original"
         };
-        ScaleValue = value switch
+
+        _settings.ExportScaleMode = mode;
+        _settingsRepo.Set(nameof(AppSettings.ExportScaleMode), mode);
+
+        // Emitir límites antes de asignar ScaleValue para que NumericUpDown (TwoWay)
+        // no coaccione el nuevo valor contra el rango anterior y sobrescriba SQLite.
+        int nextVal = value switch
         {
             1 => 75,
             2 => 1600,
             3 => 2160,
             _ => ScaleValue
         };
+        if (value > 0)
+            nextVal = Math.Clamp(nextVal, ScaleMin, ScaleMax);
 
-        _settings.ExportScaleMode = mode;
-        _settingsRepo.Set(nameof(AppSettings.ExportScaleMode), mode);
-        OnPropertyChanged(nameof(ShowScaleValue));
-        OnPropertyChanged(nameof(ScaleLabel));
-        OnPropertyChanged(nameof(ScaleUnit));
-        OnPropertyChanged(nameof(ScaleMin));
-        OnPropertyChanged(nameof(ScaleMax));
-        OnPropertyChanged(nameof(ScaleStep));
+        _suppressSave = true;
+        try
+        {
+            OnPropertyChanged(nameof(ShowScaleValue));
+            OnPropertyChanged(nameof(ScaleLabel));
+            OnPropertyChanged(nameof(ScaleUnit));
+            OnPropertyChanged(nameof(ScaleMin));
+            OnPropertyChanged(nameof(ScaleMax));
+            OnPropertyChanged(nameof(ScaleStep));
+            ScaleValue = nextVal;
+        }
+        finally
+        {
+            _suppressSave = false;
+        }
+
+        if (value > 0)
+        {
+            _settings.ExportScaleValue = nextVal;
+            _settingsRepo.Set(nameof(AppSettings.ExportScaleValue), nextVal);
+        }
     }
 
     partial void OnScaleValueChanged(int value)
     {
         if (_suppressSave) return;
-        _settings.ExportScaleValue = value;
-        _settingsRepo.Set(nameof(AppSettings.ExportScaleValue), value);
+        int clamped = ScaleModeIndex > 0 ? Math.Clamp(value, ScaleMin, ScaleMax) : value;
+        _settings.ExportScaleValue = clamped;
+        _settingsRepo.Set(nameof(AppSettings.ExportScaleValue), clamped);
     }
 
     partial void OnThreadsChanged(int value)
@@ -228,17 +253,29 @@ public sealed partial class ExportDialogViewModel : ViewModelBase, IDisposable
 
     private async Task ExportCoreAsync(string format)
     {
-        if (IsExporting || _source is null || _source.Pages.Count == 0 || RequestSaveFilePathAsync is null)
+        var source = _source;
+        if (IsExporting || _isPickingFile || source is null || source.Pages.Count == 0 || RequestSaveFilePathAsync is null)
             return;
 
         string extension = format;
-        string? outPath = await RequestSaveFilePathAsync(_defaultBaseName + "." + extension, extension);
-        if (string.IsNullOrWhiteSpace(outPath)) return;
+        string? outPath;
+        _isPickingFile = true;
+        try
+        {
+            outPath = await RequestSaveFilePathAsync(_defaultBaseName + "." + extension, extension);
+        }
+        finally
+        {
+            _isPickingFile = false;
+        }
+
+        if (string.IsNullOrWhiteSpace(outPath) || _disposed || !IsOpen || !ReferenceEquals(_source, source))
+            return;
 
         IsExporting = true;
         StatusMessage = null;
         ProgressPercent = 0;
-        ProgressText = $"0 / {_source.Pages.Count} (0%)";
+        ProgressText = $"0 / {source.Pages.Count} (0%)";
 
         _cts = new CancellationTokenSource();
         var options = new ExportOptions
@@ -270,13 +307,13 @@ public sealed partial class ExportDialogViewModel : ViewModelBase, IDisposable
             switch (format)
             {
                 case "epub":
-                    await _epubExportService.ExportAsync(_source, options, progress, _cts.Token);
+                    await _epubExportService.ExportAsync(source, options, progress, _cts.Token);
                     break;
                 case "pdf":
-                    await _pdfExportService.ExportAsync(_source, options, progress, _cts.Token);
+                    await _pdfExportService.ExportAsync(source, options, progress, _cts.Token);
                     break;
                 default:
-                    await _exportService.ExportAsync(_source, options, progress, _cts.Token);
+                    await _exportService.ExportAsync(source, options, progress, _cts.Token);
                     break;
             }
             IsExporting = false;

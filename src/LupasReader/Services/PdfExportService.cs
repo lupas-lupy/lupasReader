@@ -60,7 +60,9 @@ public sealed class PdfExportService
         ComicMetadata? meta = comicInfoBytes is { Length: > 0 } ? ComicInfoParser.Parse(comicInfoBytes) : null;
         meta ??= source.Metadata;
 
-        string fallbackTitle = Path.GetFileNameWithoutExtension(options.OutputPath);
+        string fallbackTitle = !string.IsNullOrWhiteSpace(options.FallbackTitle)
+            ? options.FallbackTitle
+            : Path.GetFileNameWithoutExtension(options.OutputPath);
         string title = !string.IsNullOrWhiteSpace(meta?.Title) ? meta!.Title!
             : !string.IsNullOrWhiteSpace(meta?.FormatSubtitle()) ? meta!.FormatSubtitle()
             : fallbackTitle;

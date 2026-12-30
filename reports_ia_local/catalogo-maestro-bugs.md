@@ -23,8 +23,8 @@
 - [x] **SEC-11** 🟠 · `SanitizeZipEntryPath` no sanea unidades (`C:`), colons, streams NTFS, controles — `CbzExportService.cs:17-33`
 - [x] **SEC-12** 🟠 · Portapapeles: solo publica "PNG" (roto Linux/macOS); detección UTF-16 falla con CJK; DIB `biClrUsed` ignorado — `PlatformService.cs:185,377-396,525-606`
 - [ ] **SRC-18** 🟡 · Detección TAR solo por magia `ustar` (GNU/v7 no); FileStream sin `FileShare.Delete` bloquea el borrado — `ComicSourceFactory.cs:47-94` *(LOC COM-10)*
-- [ ] **SRC-19** 🟡 · `samePath` con `OrdinalIgnoreCase` en todos los SO → overwrite erróneo en Linux/macOS — `BatchExportViewModel.cs:574-577` *(LOC IA-12)*
-- [ ] **SRC-20** 🟡 · `BatchExportViewModel.Dispose` cancela `_cts` pero no lo disposea — `BatchExportViewModel.cs:456-461` *(LOC IA-13)*
+- [x] **SRC-19** 🟡 · `samePath` con `OrdinalIgnoreCase` en todos los SO → overwrite erróneo en Linux/macOS — `BatchExportViewModel.cs:574-577` *(LOC IA-12)*
+- [x] **SRC-20** 🟡 · `BatchExportViewModel.Dispose` cancela `_cts` pero no lo disposea — `BatchExportViewModel.cs:456-461` *(LOC IA-13)*
 
 ## 2. Persistencia, SQLite y copias de seguridad (14 + 4)
 
@@ -144,18 +144,18 @@
 - [x] **COM-03** 🔴 · Doble Página + Manga: última página impar duplicada; solo se comprueba `IsPanoramic(rightIdx)` — `ReaderViewModel.cs:1134-1233`
 - [ ] **COM-04** 🟠 · Lectura Guiada locuta texto traducido con perfil de voz del idioma original — `ReaderViewModel.cs:3067-3231`
 - [ ] **COM-05** 🟠 · Banderas OCR/Traducción/Guiada atascadas en true; carrera Unload/Translate — `ReaderViewModel.cs:2852-3884`
-- [ ] **COM-06** 🟠 · Scrub de ProgressBar destruye el binding OneWay (Avalonia 11) → barra muere — `ReaderView.axaml:719`
-- [ ] **COM-07** 🟠 · Coerción rota de `ScaleValue` al cambiar modo (persiste 200 px); NRE/reentrada en `ExportCoreAsync` — `ExportDialogViewModel.cs:184-245`
+- [x] **COM-06** 🟠 · Scrub de ProgressBar destruye el binding OneWay (Avalonia 11) → barra muere — `ReaderView.axaml:719`
+- [x] **COM-07** 🟠 · Coerción rota de `ScaleValue` al cambiar modo (persiste 200 px); NRE/reentrada en `ExportCoreAsync` — `ExportDialogViewModel.cs:184-245`
 - [ ] **COM-08** 🟠 · Transiciones Guiada↔Doble/Webtoon inconsistentes (cámara, teclas secuestradas) — `ReaderViewModel.cs:1495-2561`
-- [ ] **COM-09** 🟠 · Capturas OCR >4096 px truncadas; fuga de SKBitmap en PointerReleased — `ComicCanvasControl.cs:860-902`
+- [x] **COM-09** 🟠 · Capturas OCR >4096 px truncadas; fuga de SKBitmap en PointerReleased — `ComicCanvasControl.cs:860-902`
 - [ ] **COM-10** 🟠 · Carrera en saltos rápidos en Doble Página leyendo `RightBitmap` asíncrono — `ReaderViewModel.cs:1425-1478`
 - [ ] **COM-11** 🟠 · Entrar en Webtoon no cancela decodificación previa ni libera bitmaps; `GoToPage` no cancela Auto-TTS — `ReaderViewModel.cs:1117-1409`
-- [ ] **COM-12** 🟠 · AudioExport: ruta `.m4b` residual crea un directorio al exportar MP3 — `AudioExportDialogViewModel.cs:190-347`
-- [ ] **COM-13** 🟠 · Batch: títulos `.tmp_<guid>` en PDF/EPUB; borrado tras cancelación; carrera en Items — `BatchExportViewModel.cs:326-570`
-- [ ] **COM-14** 🟠 · Rueda invertida en Manga; ZoomAtPoint anulado en OCR; lupa congelada; animación pausada — `ComicCanvasControl.cs:462-783`
+- [x] **COM-12** 🟠 · AudioExport: ruta `.m4b` residual crea un directorio al exportar MP3 — `AudioExportDialogViewModel.cs:190-347`
+- [x] **COM-13** 🟠 · Batch: títulos `.tmp_<guid>` en PDF/EPUB; borrado tras cancelación; carrera en Items — `BatchExportViewModel.cs:326-570`
+- [x] **COM-14** 🟠 · Rueda invertida en Manga; ZoomAtPoint anulado en OCR; lupa congelada; animación pausada — `ComicCanvasControl.cs:462-783`
 - [ ] **COM-15** 🟡 · Paneles flotantes sin clamping; settle timer webtoon; cursor oculto sobre modales — `ReaderView.axaml.cs`
 - [ ] **COM-16** 🟡 · Fuga de suscripciones a `LocalizationService.PropertyChanged` en VMs IDisposable — varios ViewModels
-- [ ] **COM-17** 🟠 · La rueda no hace pan horizontal cuando el contenido es más ancho — `ComicCanvasControl.cs:735-748` *(LOC COM-03)*
+- [x] **COM-17** 🟠 · La rueda no hace pan horizontal cuando el contenido es más ancho — `ComicCanvasControl.cs:735-748` *(LOC COM-03)*
 - [ ] **COM-18** 🟠 · `async void` en `Dispatcher.UIThread.Post` de `OnOcrTtsSpeakCompleted` — `ReaderViewModel.cs:~3996` *(LOC COM-04)*
 - [ ] **COM-19** 🟡 · Excepción de precache tragada sin log — `PageCacheManager.cs:280-282` *(LOC COM-08)*
 - [ ] **COM-20** 🟡 · `ComicDrawOperation.Equals` siempre false → re-render completo por frame — `ComicCanvasControl.cs:1104` *(LOC COM-09)*
@@ -222,7 +222,7 @@
 - [ ] **SHL-30** 🟡 · `LogService.Dispose` bloquea al llamante hasta 2 s en cierre — `LogService.cs:200` *(LOC BIB-09, complementa SHL-08)*
 - [ ] **SHL-31** 🟡 · `UnhandledException` solo registra; el proceso muere sin traza ni diálogo — `App.axaml.cs:39-40` *(LOC BIB-10, complementa SHL-07)*
 - [ ] **SHL-32** 🟡 · `OnKeyUp` de la lupa ignora modificadores → desactiva lupa de otra pestaña — `MainWindow.axaml.cs:1593-1603` *(LOC BIB-17, complementa SHL-10)*
-- [ ] **SHL-33** 🟡 · `ExportScaleValue` se carga sin clamp (valor absurdo persistido) — `SettingsRepository.cs:68` *(LOC BIB-05, complementa COM-07)*
+- [x] **SHL-33** 🟡 · `ExportScaleValue` se carga sin clamp (valor absurdo persistido) — `SettingsRepository.cs:68` *(LOC BIB-05, complementa COM-07)*
 
 ---
 

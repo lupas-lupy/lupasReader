@@ -303,6 +303,7 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
 
     public void AddFiles(IEnumerable<string> filePaths)
     {
+        if (_disposed || IsConverting) return;
         var existing = new HashSet<string>(Items.Select(i => i.SourcePath), StringComparer.OrdinalIgnoreCase);
         foreach (var path in filePaths)
         {
@@ -317,7 +318,7 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
 
     public async Task AddFoldersAsync(IEnumerable<string> folderPaths, bool recursive)
     {
-        if (_disposed) return;
+        if (_disposed || IsConverting) return;
         var roots = folderPaths.ToList();
         if (roots.Count == 0) return;
 
@@ -360,7 +361,7 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
             return results;
         });
 
-        if (_disposed) return;
+        if (_disposed || IsConverting) return;
         var existing = new HashSet<string>(Items.Select(i => i.SourcePath), StringComparer.OrdinalIgnoreCase);
         foreach (var (file, display, folderPart) in discovered)
         {
@@ -440,6 +441,7 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void ConfirmDeleteAndStart()
     {
+        if (_disposed || IsConverting || Items.Count == 0) return;
         IsDeleteConfirmOpen = false;
         _ = RunConversionAsync(_targetOutputFormat);
     }
@@ -457,7 +459,19 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+        if (!IsConverting)
+        {
+            var cts = Interlocked.Exchange(ref _cts, null);
+            if (cts is not null)
+            {
+                try { cts.Cancel(); } catch (ObjectDisposedException) { }
+                cts.Dispose();
+            }
+        }
+        else
+        {
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+        }
     }
 
     [RelayCommand]
@@ -470,8 +484,12 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
     internal Task RunConversionForTestAsync(BatchOutputFormat format = BatchOutputFormat.Cbz)
         => RunConversionAsync(format);
 
-    internal static void CommitConvertedFile(string tempPath, string destPath, string sourcePath, bool samePath, bool deleteOriginal)
+    internal static bool AreSamePath(string pathA, string pathB, bool ignoreCase)
+        => string.Equals(pathA, pathB, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    internal static void CommitConvertedFile(string tempPath, string destPath, string sourcePath, bool samePath, bool deleteOriginal, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         // Replace atomically without pre-deleting sourcePath so a failed move never loses the original.
         File.Move(tempPath, destPath, overwrite: true);
         if (!samePath && deleteOriginal && File.Exists(sourcePath))
@@ -480,6 +498,7 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
 
     private async Task RunConversionAsync(BatchOutputFormat outputFormat = BatchOutputFormat.Cbz)
     {
+        if (_disposed || IsConverting || Items.Count == 0) return;
         IsOpen = false;
         IsConverting = true;
         IsProgressModalOpen = true;
@@ -489,6 +508,12 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
         CurrentProgressPercent = 0;
 
         var localCts = new CancellationTokenSource();
+        if (_disposed)
+        {
+            localCts.Dispose();
+            IsConverting = false;
+            return;
+        }
         Interlocked.Exchange(ref _cts, localCts)?.Cancel();
         var ct = localCts.Token;
 
@@ -571,10 +596,10 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
 
                         resolvedDestPath = fullDestPath;
 
-                        bool samePath = string.Equals(
+                        bool samePath = AreSamePath(
                             Path.GetFullPath(item.SourcePath),
                             fullDestPath,
-                            StringComparison.OrdinalIgnoreCase);
+                            OperatingSystem.IsWindows());
 
                         if (File.Exists(fullDestPath) && !overwriteExisting)
                             return false;
@@ -585,6 +610,7 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
                             var opts = new ExportOptions
                             {
                                 OutputPath = tempPath,
+                                FallbackTitle = baseName,
                                 Format = format,
                                 Quality = Quality,
                                 ScaleMode = scaleMode,
@@ -607,7 +633,7 @@ public sealed partial class BatchExportViewModel : ViewModelBase, IDisposable
                             }
                         }
 
-                        CommitConvertedFile(tempPath, fullDestPath, item.SourcePath, samePath, deleteOriginal);
+                        CommitConvertedFile(tempPath, fullDestPath, item.SourcePath, samePath, deleteOriginal, ct);
                         return true;
                     }, ct);
 

@@ -50,12 +50,19 @@ public partial class ReaderView : UserControl
     {
         InitializeComponent();
 
-        CanvasControl.PageTurnRequested += delta =>
+        CanvasControl.PageClickTurnRequested += delta =>
         {
             if (_vm is null) return;
             bool goNext = delta > 0;
             if (_vm.MangaMode) goNext = !goNext;
             if (goNext) _vm.NextPage();
+            else _vm.PrevPage();
+        };
+
+        CanvasControl.PageWheelTurnRequested += delta =>
+        {
+            if (_vm is null) return;
+            if (delta > 0) _vm.NextPage();
             else _vm.PrevPage();
         };
 
@@ -914,7 +921,7 @@ public partial class ReaderView : UserControl
         ProgressThumb.IsVisible = false;
         ScrubTooltip.IsVisible = false;
         if (_vm is not null)
-            ProgressBarControl.Value = _vm.ProgressPercent;
+            ProgressBarControl.SetCurrentValue(Avalonia.Controls.Primitives.RangeBase.ValueProperty, _vm.ProgressPercent);
     }
 
     private void UpdateScrubVisual(Point trackPos, bool updateBar)
@@ -944,7 +951,7 @@ public partial class ReaderView : UserControl
 
         if (updateBar)
         {
-            ProgressBarControl.Value = ratio * 100.0;
+            ProgressBarControl.SetCurrentValue(Avalonia.Controls.Primitives.RangeBase.ValueProperty, ratio * 100.0);
         }
 
         // Posicionar el tirador circular sobre la barra (en el punto arrastrado o en el progreso actual durante hover)
@@ -1087,8 +1094,14 @@ public partial class ReaderView : UserControl
 
             if (crop is not null)
             {
+                var vm = _vm;
+                if (vm is null)
+                {
+                    crop.Dispose();
+                    return;
+                }
                 cropTransferred = true;
-                await _vm.ProcessOcrCropAsync(crop);
+                await vm.ProcessOcrCropAsync(crop);
             }
         }
         catch (Exception ex)
@@ -1129,8 +1142,8 @@ public partial class ReaderView : UserControl
                 CanvasControl.Bounds.Width > 0 && CanvasControl.Bounds.Height > 0)
             {
                 var pos = e.GetPosition(CanvasControl);
-                CanvasControl.ZoomAtPoint(pos, oldZoom, nextZoom);
                 _vm.ZoomFactor = nextZoom;
+                CanvasControl.ZoomAtPoint(pos, oldZoom, nextZoom);
                 _vm.ShowHud(_vm.Loc.Translate("hud.zoom", ("pct", Math.Round(nextZoom * 100))));
             }
             e.Handled = true;
@@ -1208,8 +1221,9 @@ public partial class ReaderView : UserControl
             double scale = first.ImageBounds.Width / firstShared.Bitmap.Width;
             if (scale <= 0) return null;
 
-            int destW = Math.Clamp((int)Math.Ceiling(overlayRect.Width / scale), 1, Controls.ComicCanvasControl.MaxOcrCaptureDimension);
-            int destH = Math.Clamp((int)Math.Ceiling(overlayRect.Height / scale), 1, Controls.ComicCanvasControl.MaxOcrCaptureDimension);
+            var (destW, destH, downscale) = Controls.ComicCanvasControl.ComputeOcrCaptureDimensions(
+                overlayRect.Width / scale,
+                overlayRect.Height / scale);
 
             // PERF-03: prefiere las refs en UI (consultas baratas a la caché de
             // páginas) y rasteriza en background, sin asignar ni dibujar en el hilo UI.
@@ -1268,6 +1282,8 @@ public partial class ReaderView : UserControl
                     {
                         using var canvas = new SkiaSharp.SKCanvas(result);
                         canvas.Clear(SkiaSharp.SKColors.White);
+                        if (downscale < 1.0)
+                            canvas.Scale((float)downscale);
 
                         using var paintScope = Controls.ComicCanvasControl.CreateFilteredPaintScope(
                             previewOriginal, brightness, contrast, sharp, gamma,

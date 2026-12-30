@@ -966,28 +966,48 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             3 => "maxHeight",
             _ => "original"
         };
-        ExportScaleValue = value switch
+        _settings.ExportScaleMode = mode;
+        _settingsRepo.Set(nameof(AppSettings.ExportScaleMode), mode);
+
+        int nextVal = value switch
         {
             1 => 75,
             2 => 1600,
             3 => 2160,
             _ => ExportScaleValue
         };
-        _settings.ExportScaleMode = mode;
-        _settingsRepo.Set(nameof(AppSettings.ExportScaleMode), mode);
-        OnPropertyChanged(nameof(ShowExportScaleValue));
-        OnPropertyChanged(nameof(ExportScaleLabel));
-        OnPropertyChanged(nameof(ExportScaleUnit));
-        OnPropertyChanged(nameof(ExportScaleMin));
-        OnPropertyChanged(nameof(ExportScaleMax));
-        OnPropertyChanged(nameof(ExportScaleStep));
+        if (value > 0)
+            nextVal = Math.Clamp(nextVal, ExportScaleMin, ExportScaleMax);
+
+        _suppressSave = true;
+        try
+        {
+            OnPropertyChanged(nameof(ShowExportScaleValue));
+            OnPropertyChanged(nameof(ExportScaleLabel));
+            OnPropertyChanged(nameof(ExportScaleUnit));
+            OnPropertyChanged(nameof(ExportScaleMin));
+            OnPropertyChanged(nameof(ExportScaleMax));
+            OnPropertyChanged(nameof(ExportScaleStep));
+            ExportScaleValue = nextVal;
+        }
+        finally
+        {
+            _suppressSave = false;
+        }
+
+        if (value > 0)
+        {
+            _settings.ExportScaleValue = nextVal;
+            _settingsRepo.Set(nameof(AppSettings.ExportScaleValue), nextVal);
+        }
     }
 
     partial void OnExportScaleValueChanged(int value)
     {
         if (_suppressSave) return;
-        _settings.ExportScaleValue = value;
-        _settingsRepo.Set(nameof(AppSettings.ExportScaleValue), value);
+        int clamped = ExportScaleModeIndex > 0 ? Math.Clamp(value, ExportScaleMin, ExportScaleMax) : value;
+        _settings.ExportScaleValue = clamped;
+        _settingsRepo.Set(nameof(AppSettings.ExportScaleValue), clamped);
     }
 
     partial void OnExportThreadsChanged(int value)

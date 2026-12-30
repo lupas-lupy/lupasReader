@@ -166,7 +166,9 @@ public sealed class EpubExportService
                     comicInfoBytes,
                     ex => _log?.Warn("EpubExport", "ComicInfo.xml inválido o rechazado al exportar EPUB", ex));
 
-                string fallbackTitle = Path.GetFileNameWithoutExtension(options.OutputPath);
+                string fallbackTitle = !string.IsNullOrWhiteSpace(options.FallbackTitle)
+                    ? options.FallbackTitle
+                    : Path.GetFileNameWithoutExtension(options.OutputPath);
                 string title = !string.IsNullOrWhiteSpace(meta?.Title) ? meta!.Title!
                     : !string.IsNullOrWhiteSpace(meta?.FormatSubtitle()) ? meta!.FormatSubtitle()
                     : fallbackTitle;
