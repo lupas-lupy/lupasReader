@@ -51,4 +51,10 @@
     <InternalsVisibleTo Include="LupasReader.Tests" />
     <InternalsVisibleTo Include="LupasReader.HeadlessTests" />
   </ItemGroup>
+
+  <!-- createdump.exe solo se usa en Linux/macOS para generar crash dumps;
+       en Windows es un residuo del runtime pack que no debe distribuirse -->
+  <Target Name="RemoveCreatedumpFromPublish" AfterTargets="Publish">
+    <Delete Files="$(PublishDir)createdump.exe" Condition="Exists('$(PublishDir)createdump.exe')" />
+  </Target>
 </Project>
