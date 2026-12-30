@@ -28,7 +28,15 @@ internal sealed class EpubBlockRenderer
     private readonly Dictionary<string, Size?> _imageSizeCache = new(StringComparer.OrdinalIgnoreCase);
 
     // EBOOK-08: cache de ancho natural de celdas de tabla (se invalida al cambiar layout).
-    private readonly Dictionary<(string Text, double FontSize, double LineHeight, FontWeight Weight), double> _cellWidthCache = new();
+    private readonly Dictionary<(string Text, string FontFamily, double FontSize, double LineHeight, FontWeight Weight), double> _cellWidthCache = new();
+
+    internal static (string Text, string FontFamily, double FontSize, double LineHeight, FontWeight Weight) BuildCellWidthCacheKey(
+        string cellText,
+        string fontFamilyName,
+        double fontSize,
+        double lineHeight,
+        FontWeight weight)
+        => (cellText, fontFamilyName, fontSize, lineHeight, weight);
 
     internal void InvalidateMeasurements() => _cellWidthCache.Clear();
     private readonly List<Bitmap> _renderedBitmaps = [];
@@ -593,7 +601,7 @@ internal sealed class EpubBlockRenderer
     }
 
     internal static Control? BuildTableControl(EpubContentBlock block, EpubReaderViewModel vm, int chapterBlockIndex,
-        Dictionary<(string Text, double FontSize, double LineHeight, FontWeight Weight), double>? cellWidthCache = null)
+        Dictionary<(string Text, string FontFamily, double FontSize, double LineHeight, FontWeight Weight), double>? cellWidthCache = null)
     {
         var rows = block.TableRows;
         if (rows is null || rows.Count == 0) return null;
@@ -624,6 +632,7 @@ internal sealed class EpubBlockRenderer
         double totalTableWidth = Math.Floor(Math.Max(200, vm.EffectiveColumnWidth - 2));
 
         var cellTbs = new SelectableTextBlock[rows.Count, colCount];
+        var cellTexts = new string[rows.Count, colCount];
         for (int r = 0; r < rows.Count; r++)
         {
             var row = rows[r];
@@ -638,7 +647,8 @@ internal sealed class EpubBlockRenderer
                 };
                 FontWeight baseWeight = row.IsHeader ? vm.TableHeaderWeight : vm.BaseTextWeight;
                 string cellText = string.Concat(cell.Inlines.Select(s => s.Text));
-                var cellHighlights = CollectTextHighlights(cellText, vm, chapterBlockIndex);
+                cellTexts[r, c] = cellText;
+                var cellHighlights = CollectTextHighlights(cellText, vm, chapterBlockIndex, isTableCell: true);
                 var tb = BuildSingleSelectableText(
                     cell.Inlines,
                     vm,
@@ -672,8 +682,12 @@ internal sealed class EpubBlockRenderer
                 for (int r = 0; r < rows.Count; r++)
                 {
                     var tb = cellTbs[r, c];
-                    // EBOOK-08: el ancho natural de cada celda se cachea (misma config de layout).
-                    var key = (tb.Text ?? "", cellFontSize, cellLineHeight,
+                    // EBOOK-08 / EPUB-06: usar cellText + FontFamily en la clave (tb.Text es null con Inlines).
+                    var key = BuildCellWidthCacheKey(
+                        cellTexts[r, c],
+                        vm.ReaderFontFamily.Name,
+                        cellFontSize,
+                        cellLineHeight,
                         rows[r].IsHeader ? vm.TableHeaderWeight : vm.BaseTextWeight);
                     double natW = 0;
                     if (cellWidthCache is null || !cellWidthCache.TryGetValue(key, out natW))
@@ -880,16 +894,34 @@ internal sealed class EpubBlockRenderer
     private static List<(int Start, int End, IBrush Brush)> CollectTextHighlights(
         string fullText,
         EpubReaderViewModel vm,
-        int chapterBlockIndex)
+        int chapterBlockIndex,
+        bool isTableCell = false)
+        => CollectTextHighlightsCore(
+            fullText,
+            vm.ShowHighlights ? vm.Highlights : null,
+            vm.CurrentChapterIndex,
+            chapterBlockIndex,
+            vm.SearchQuery,
+            vm.SearchCaseSensitive,
+            isTableCell);
+
+    internal static List<(int Start, int End, IBrush Brush)> CollectTextHighlightsCore(
+        string fullText,
+        IReadOnlyList<LupasReader.Data.EbookHighlightEntry>? highlights,
+        int currentChapterIndex,
+        int chapterBlockIndex,
+        string? searchQuery,
+        bool searchCaseSensitive,
+        bool isTableCell = false)
     {
         var list = new List<(int Start, int End, IBrush Brush)>();
         if (string.IsNullOrEmpty(fullText)) return list;
 
-        if (vm.ShowHighlights)
+        if (highlights is not null)
         {
-            foreach (var h in vm.Highlights)
+            foreach (var h in highlights)
             {
-                if (h.ChapterIndex != vm.CurrentChapterIndex)
+                if (h.ChapterIndex != currentChapterIndex)
                     continue;
                 if (!Color.TryParse(h.ColorHex, out var col))
                     continue;
@@ -897,6 +929,43 @@ internal sealed class EpubBlockRenderer
                 var brush = new SolidColorBrush(Color.FromArgb(110, col.R, col.G, col.B));
                 int hStartBlock = h.BlockIndex;
                 int hEndBlock = h.EffectiveEndBlockIndex;
+
+                if (isTableCell)
+                {
+                    if (hStartBlock != chapterBlockIndex && (hStartBlock < 0 || hEndBlock < chapterBlockIndex || hStartBlock > chapterBlockIndex))
+                        continue;
+                    if (string.IsNullOrWhiteSpace(h.SelectedText))
+                        continue;
+
+                    string trimmedCell = fullText.Trim();
+                    if (h.SelectedText.Contains('\t') || h.SelectedText.Contains('\n'))
+                    {
+                        foreach (var seg in h.SelectedText.Split(['\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            string tSeg = seg.Trim();
+                            if (tSeg.Length == 0) continue;
+                            int segIdx = fullText.IndexOf(tSeg, StringComparison.Ordinal);
+                            if (segIdx >= 0)
+                                list.Add((segIdx, segIdx + tSeg.Length, brush));
+                        }
+                        continue;
+                    }
+
+                    if (hStartBlock == chapterBlockIndex && hEndBlock == chapterBlockIndex &&
+                        h.EndChar > h.StartChar && h.EndChar <= fullText.Length)
+                    {
+                        string slice = fullText[h.StartChar..h.EndChar].Trim();
+                        if (string.Equals(slice, h.SelectedText.Trim(), StringComparison.Ordinal))
+                            list.Add((h.StartChar, h.EndChar, brush));
+                    }
+                    else if (hStartBlock >= 0 && hEndBlock > hStartBlock &&
+                             trimmedCell.Length > 0 &&
+                             h.SelectedText.Contains(trimmedCell, StringComparison.Ordinal))
+                    {
+                        list.Add((0, fullText.Length, brush));
+                    }
+                    continue;
+                }
 
                 if (hStartBlock >= 0 && hEndBlock > hStartBlock)
                 {
@@ -938,14 +1007,14 @@ internal sealed class EpubBlockRenderer
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(vm.SearchQuery))
+        if (!string.IsNullOrWhiteSpace(searchQuery))
         {
-            var cmp = vm.SearchCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            var cmp = searchCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
             int pos = 0;
-            while ((pos = fullText.IndexOf(vm.SearchQuery, pos, cmp)) >= 0)
+            while ((pos = fullText.IndexOf(searchQuery, pos, cmp)) >= 0)
             {
-                list.Add((pos, pos + vm.SearchQuery.Length, SearchMatchBrush));
-                pos += Math.Max(1, vm.SearchQuery.Length);
+                list.Add((pos, pos + searchQuery.Length, SearchMatchBrush));
+                pos += Math.Max(1, searchQuery.Length);
             }
         }
 

@@ -87,15 +87,17 @@ public sealed class EpubHyphenator
         };
     }
 
-    public static EpubHyphenator GetForLanguage(string? languageCode)
+    public static EpubHyphenator? GetForLanguage(string? languageCode)
     {
-        string normalized = NormalizeLanguage(languageCode);
+        string? normalized = NormalizeLanguage(languageCode);
+        if (normalized is null)
+            return null;
         return Cache.GetOrAdd(normalized, static lang => new EpubHyphenator(lang));
     }
 
-    private static string NormalizeLanguage(string? code)
+    private static string? NormalizeLanguage(string? code)
     {
-        if (string.IsNullOrWhiteSpace(code)) return "en";
+        if (string.IsNullOrWhiteSpace(code)) return null;
         string baseCode = code.Trim().ToLowerInvariant().Split('-', '_', ' ', ';')[0];
         return baseCode switch
         {
@@ -105,22 +107,34 @@ public sealed class EpubHyphenator
             "it" or "ita" or "italian" => "it",
             "pt" or "por" or "portuguese" => "pt",
             "en" or "eng" or "english" => "en",
-            _ => "en"
+            _ => null
         };
     }
 
     public int[] GetHyphenationPoints(string word)
     {
-        if (string.IsNullOrEmpty(word) || word.Length < MinWordLength)
+        if (string.IsNullOrEmpty(word))
             return [];
 
-        foreach (char c in word)
+        int trimStart = 0;
+        while (trimStart < word.Length && !char.IsLetter(word[trimStart]))
+            trimStart++;
+        int trimEnd = word.Length;
+        while (trimEnd > trimStart && !char.IsLetter(word[trimEnd - 1]))
+            trimEnd--;
+
+        int coreLen = trimEnd - trimStart;
+        if (coreLen < MinWordLength)
+            return [];
+
+        string core = word.Substring(trimStart, coreLen);
+        foreach (char c in core)
         {
             if (!char.IsLetter(c))
                 return [];
         }
 
-        string lower = word.ToLowerInvariant();
+        string lower = core.ToLowerInvariant();
         var rawPoints = _isEnglish
             ? ComputeEnglishPoints(lower)
             : ComputeRomancePoints(lower);
@@ -129,11 +143,11 @@ public sealed class EpubHyphenator
             return [];
 
         var filtered = new List<int>(rawPoints.Count);
-        int maxIdx = word.Length - MinRight;
+        int maxIdx = coreLen - MinRight;
         foreach (int idx in rawPoints)
         {
             if (idx >= MinLeft && idx <= maxIdx && (filtered.Count == 0 || filtered[^1] != idx))
-                filtered.Add(idx);
+                filtered.Add(trimStart + idx);
         }
         return filtered.Count > 0 ? filtered.ToArray() : [];
     }

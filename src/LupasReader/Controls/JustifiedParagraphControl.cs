@@ -179,10 +179,18 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
     public event Action<string, bool, Point>? LinkClicked;
 
     public bool HasLinkAt(Point localPoint)
-        => _linkSpans.Count > 0 && FindLinkAt(HitTestCharIndex(localPoint)).HasValue;
+    {
+        if (_linkSpans.Count == 0) return false;
+        int idx = HitTestCharIndexStrict(localPoint);
+        return idx >= 0 && FindLinkAt(idx).HasValue;
+    }
 
     internal (string Href, bool IsFootnoteRef)? GetLinkAt(Point localPoint)
-        => _linkSpans.Count > 0 ? FindLinkAt(HitTestCharIndex(localPoint)) : null;
+    {
+        if (_linkSpans.Count == 0) return null;
+        int idx = HitTestCharIndexStrict(localPoint);
+        return idx >= 0 ? FindLinkAt(idx) : null;
+    }
 
     internal void RaiseLinkClicked(string href, bool isFootnoteRef, Point localPoint)
         => LinkClicked?.Invoke(href, isFootnoteRef, localPoint);
@@ -362,6 +370,91 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         InvalidateVisual();
     }
 
+    internal static bool IsCjkBreakable(char c)
+        => c is (>= '\u3400' and <= '\u4DBF')
+             or (>= '\u4E00' and <= '\u9FFF')
+             or (>= '\u3040' and <= '\u309F')
+             or (>= '\u30A0' and <= '\u30FF')
+             or (>= '\uAC00' and <= '\uD7AF')
+             or (>= '\uF900' and <= '\uFAFF')
+             or (>= '\uFF01' and <= '\uFF60');
+
+    internal static (double Left, double Right) NormalizeHighlightSpan(double x1, double x2)
+        => x1 <= x2 ? (x1, x2) : (x2, x1);
+
+    internal static List<(int Start, int Length, bool IsSpace, bool IsNewLine, bool JoinWithPrev)> TokenizeText(
+        string text,
+        IReadOnlyList<(int Start, int End)>? superscriptSpans = null)
+    {
+        bool IsSup(int idx)
+        {
+            if (superscriptSpans is null || superscriptSpans.Count == 0) return false;
+            foreach (var sp in superscriptSpans)
+                if (idx >= sp.Start && idx < sp.End) return true;
+            return false;
+        }
+
+        var tokens = new List<(int Start, int Length, bool IsSpace, bool IsNewLine, bool JoinWithPrev)>();
+        int pos = 0;
+        while (pos < text.Length)
+        {
+            char ch = text[pos];
+            if (ch == '\n')
+            {
+                tokens.Add((pos, 1, true, true, false));
+                pos++;
+                continue;
+            }
+            if (char.IsWhiteSpace(ch))
+            {
+                int s = pos;
+                while (pos < text.Length && text[pos] != '\n' && char.IsWhiteSpace(text[pos]))
+                    pos++;
+                tokens.Add((s, pos - s, true, false, false));
+                continue;
+            }
+            if (IsCjkBreakable(ch))
+            {
+                int len = (pos + 1 < text.Length && char.IsSurrogatePair(ch, text[pos + 1])) ? 2 : 1;
+                tokens.Add((pos, len, false, false, false));
+                pos += len;
+                continue;
+            }
+            int ws = pos;
+            bool startSup = IsSup(pos);
+            bool joinWithPrev = ws > 0 && !char.IsWhiteSpace(text[ws - 1]) && !IsCjkBreakable(text[ws - 1]) && IsSup(ws - 1) != startSup;
+            while (pos < text.Length && !char.IsWhiteSpace(text[pos]) && !IsCjkBreakable(text[pos]) && IsSup(pos) == startSup)
+            {
+                pos++;
+            }
+            tokens.Add((ws, pos - ws, false, false, joinWithPrev));
+        }
+        return tokens;
+    }
+
+    private TextLayout CreateStyledHyphenLayout(int prevCharIndex, Typeface defaultTypeface)
+    {
+        if (_overrides.Count > 0 && prevCharIndex >= 0)
+        {
+            for (int i = _overrides.Count - 1; i >= 0; i--)
+            {
+                var ov = _overrides[i];
+                if (prevCharIndex >= ov.Start && prevCharIndex < ov.Start + ov.Length && ov.Value is not null)
+                {
+                    return new TextLayout(
+                        "-",
+                        ov.Value.Typeface,
+                        ov.Value.FontRenderingEmSize,
+                        ov.Value.ForegroundBrush ?? _foreground,
+                        TextAlignment.Left,
+                        TextWrapping.NoWrap,
+                        lineHeight: _lineHeight);
+                }
+            }
+        }
+        return CreateRunLayout("-", defaultTypeface);
+    }
+
     private void EnsureComposed(double width)
     {
         double w = Math.Max(100, width);
@@ -383,31 +476,8 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         double hyphenWidth = _hyphenMeasureLayout.WidthIncludingTrailingWhitespace;
         double spaceWidth = MeasureTextWidth(" ", defaultTypeface, 0, 0);
 
-        // Tokenize into words, whitespace runs, and explicit newlines preserving exact char indices
-        var tokens = new List<(int Start, int Length, bool IsSpace, bool IsNewLine)>();
-        int pos = 0;
-        while (pos < _fullText.Length)
-        {
-            char ch = _fullText[pos];
-            if (ch == '\n')
-            {
-                tokens.Add((pos, 1, true, true));
-                pos++;
-                continue;
-            }
-            if (char.IsWhiteSpace(ch))
-            {
-                int s = pos;
-                while (pos < _fullText.Length && _fullText[pos] != '\n' && char.IsWhiteSpace(_fullText[pos]))
-                    pos++;
-                tokens.Add((s, pos - s, true, false));
-                continue;
-            }
-            int ws = pos;
-            while (pos < _fullText.Length && !char.IsWhiteSpace(_fullText[pos]))
-                pos++;
-            tokens.Add((ws, pos - ws, false, false));
-        }
+        // Tokenize into words, CJK breakables, superscript boundaries, whitespace runs, and explicit newlines.
+        var tokens = TokenizeText(_fullText, _superscriptSpans);
 
         bool canHyphenate = _hyphenator is not null && _alignment == TextAlignment.Justify;
         double clampedIndent = _alignment is TextAlignment.Left or TextAlignment.Justify
@@ -461,7 +531,7 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
             double wordW = wordLayout.WidthIncludingTrailingWhitespace;
             double remaining = currentLine.AvailableWidth - cursorX;
 
-            if (wordW <= remaining + 0.5 || (currentLine.Fragments.Count == 0 && !canHyphenate))
+            if (wordW <= remaining + 0.5 || (tok.JoinWithPrev && currentLine.Fragments.Count > 0))
             {
                 currentLine.Fragments.Add(new ComposedFragment(wordLayout, wordW, wStart, wLen, isWhitespace: false));
                 cursorX += wordW;
@@ -484,15 +554,16 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
                     if (prefixW + hyphenWidth <= remaining + 0.5)
                     {
                         wordLayout.Dispose();
-                        var visualHyphen = CreateRunLayout("-", defaultTypeface);
+                        var visualHyphen = CreateStyledHyphenLayout(wStart + splitAt - 1, defaultTypeface);
+                        double styledHyphenW = visualHyphen.WidthIncludingTrailingWhitespace;
                         currentLine.Fragments.Add(new ComposedFragment(
                             prefixLayout,
-                            prefixW + hyphenWidth,
+                            prefixW + styledHyphenW,
                             wStart,
                             splitAt,
                             isWhitespace: false,
                             hyphenLayout: visualHyphen,
-                            hyphenWidth: hyphenWidth));
+                            hyphenWidth: styledHyphenW));
                         _composedLines.Add(currentLine);
                         currentLine = NewLine(_composedLines.Count, 0, w);
                         cursorX = 0;
@@ -519,7 +590,51 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
                 continue;
             }
 
-            // Single word wider than full line width: place it as-is
+            // EPUB-08: corte de emergencia por grafema/carácter cuando una palabra/URL
+            // excede el ancho completo en una línea vacía.
+            if (wLen > 1 && wordW > currentLine.AvailableWidth + 0.5)
+            {
+                int lo = 1;
+                int hi = wLen - 1;
+                int best = 1;
+                while (lo <= hi)
+                {
+                    int mid = lo + (hi - lo) / 2;
+                    if (mid < wLen && char.IsHighSurrogate(wordText[mid - 1]))
+                        mid = mid + 1 <= wLen ? mid + 1 : mid - 1;
+                    if (mid <= 0) break;
+
+                    using var probe = CreateWordLayout(wordText[..mid], wStart, mid, defaultTypeface);
+                    if (probe.WidthIncludingTrailingWhitespace <= currentLine.AvailableWidth + 0.5)
+                    {
+                        best = mid;
+                        lo = mid + 1;
+                    }
+                    else
+                    {
+                        hi = mid - 1;
+                    }
+                }
+
+                if (best < wLen && char.IsHighSurrogate(wordText[best - 1]))
+                    best = best > 1 ? best - 1 : Math.Min(2, wLen);
+
+                if (best > 0 && best < wLen)
+                {
+                    wordLayout.Dispose();
+                    string sliceText = wordText[..best];
+                    var sliceLayout = CreateWordLayout(sliceText, wStart, best, defaultTypeface);
+                    double sliceW = sliceLayout.WidthIncludingTrailingWhitespace;
+                    currentLine.Fragments.Add(new ComposedFragment(sliceLayout, sliceW, wStart, best, isWhitespace: false));
+                    _composedLines.Add(currentLine);
+                    currentLine = NewLine(_composedLines.Count, 0, w);
+                    cursorX = 0;
+                    pendingSubOffset += best;
+                    continue;
+                }
+            }
+
+            // Fallback: place single character / indivisible unit as-is
             currentLine.Fragments.Add(new ComposedFragment(wordLayout, wordW, wStart, wLen, isWhitespace: false));
             cursorX += wordW;
             tokenIdx++;
@@ -838,6 +953,38 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
         return Math.Clamp(line.EndChar, 0, _fullText.Length);
     }
 
+    private int HitTestCharIndexStrict(Point p)
+    {
+        if (_composedLines.Count == 0 || _fullText.Length == 0)
+            return -1;
+
+        ComposedLine? line = null;
+        for (int i = 0; i < _composedLines.Count; i++)
+        {
+            var candidate = _composedLines[i];
+            if (p.Y >= candidate.Y && p.Y <= candidate.Y + candidate.Height)
+            {
+                line = candidate;
+                break;
+            }
+        }
+        if (line is null || line.Fragments.Count == 0)
+            return -1;
+
+        for (int i = 0; i < line.Fragments.Count; i++)
+        {
+            var frag = line.Fragments[i];
+            if (frag.Length <= 0) continue;
+            if (p.X >= frag.X && p.X <= frag.X + frag.Width)
+            {
+                var hit = frag.Layout.HitTestPoint(new Point(p.X - frag.X, _fontSize * 0.5));
+                return Math.Clamp(frag.StartChar + hit.TextPosition, frag.StartChar, frag.StartChar + frag.Length - 1);
+            }
+        }
+
+        return -1;
+    }
+
     private (string Href, bool IsFootnoteRef)? FindLinkAt(int charIndex)
     {
         if (_linkSpans.Count == 0) return null;
@@ -988,7 +1135,8 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
                 double dy = pos.Y - _pressPoint.Y;
                 if (dx * dx + dy * dy <= 25.0)
                 {
-                    var link = FindLinkAt(current);
+                    int strictIdx = HitTestCharIndexStrict(pos);
+                    var link = strictIdx >= 0 ? FindLinkAt(strictIdx) : null;
                     if (link.HasValue)
                     {
                         LinkClicked?.Invoke(link.Value.Href, link.Value.IsFootnoteRef, pos);
@@ -1006,8 +1154,8 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
     private void UpdateHoverCursor(Point pos)
     {
         if (_linkSpans.Count == 0) return;
-        int idx = HitTestCharIndex(pos);
-        var link = FindLinkAt(idx);
+        int idx = HitTestCharIndexStrict(pos);
+        var link = idx >= 0 ? FindLinkAt(idx) : null;
         if (link.HasValue)
         {
             if (!ReferenceEquals(Cursor, HandCursor))
@@ -1201,8 +1349,9 @@ public sealed class JustifiedParagraphControl : Control, IDisposable
             int localEnd = Math.Min(frag.Length, selLineEnd - frag.StartChar);
             double x1 = frag.X + frag.Layout.HitTestTextPosition(localStart).X;
             double x2 = frag.X + frag.Layout.HitTestTextPosition(localEnd).X;
-            rectLeft = rectLeft.HasValue ? Math.Min(rectLeft.Value, x1) : x1;
-            rectRight = Math.Max(rectRight, x2);
+            var (lo, hi) = NormalizeHighlightSpan(x1, x2);
+            rectLeft = rectLeft.HasValue ? Math.Min(rectLeft.Value, lo) : lo;
+            rectRight = Math.Max(rectRight, hi);
         }
 
         if (rectLeft.HasValue && rectRight > rectLeft.Value)

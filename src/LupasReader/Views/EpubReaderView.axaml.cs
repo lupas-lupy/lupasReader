@@ -1308,6 +1308,14 @@ public partial class EpubReaderView : UserControl
         FinalizePendingSelectionFromCoordinator();
     }
 
+    internal static int ComputePaginatedClickTurnDelta(double x, double hostWidth)
+    {
+        if (hostWidth <= 0) return 0;
+        if (x < hostWidth * 0.35) return -1;
+        if (x > hostWidth * 0.65) return 1;
+        return 0;
+    }
+
     private void FinishCrossBlockSelection(Point hostPos, IPointer pointer)
     {
         _autoScrollTimer.Stop();
@@ -1331,6 +1339,24 @@ public partial class EpubReaderView : UserControl
             if (jpc.GetLinkAt(localPt) is { } link)
             {
                 jpc.RaiseLinkClicked(link.Href, link.IsFootnoteRef, localPt);
+                return;
+            }
+        }
+
+        if (!wasMultiClick && !wasMoved && string.IsNullOrEmpty(selectedText) &&
+            !_hadSelectionOnPress && _vm is not null && _vm.IsPaginatedMode && _vm.ClickToTurnPage)
+        {
+            int delta = ComputePaginatedClickTurnDelta(hostPos.X, ReadingHost.Bounds.Width);
+            if (delta < 0)
+            {
+                FinalizePendingSelectionFromCoordinator();
+                _vm.PrevStep();
+                return;
+            }
+            if (delta > 0)
+            {
+                FinalizePendingSelectionFromCoordinator();
+                _vm.NextStep();
                 return;
             }
         }
@@ -2034,9 +2060,10 @@ public partial class EpubReaderView : UserControl
         if (!_vm.IsPaginatedMode || !_vm.ClickToTurnPage)
             return;
 
-        if (end.X < ReadingHost.Bounds.Width * 0.35)
+        int delta = ComputePaginatedClickTurnDelta(end.X, ReadingHost.Bounds.Width);
+        if (delta < 0)
             _vm.PrevStep();
-        else
+        else if (delta > 0)
             _vm.NextStep();
     }
 

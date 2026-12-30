@@ -266,16 +266,26 @@ public static partial class EpubHtmlParser
         head = block;
         tail = block;
 
-        // Flatten words preserving inline styling
+        // Flatten words preserving inline styling (splitting CJK ideograms so long CJK paragraphs paginate)
         var tokens = new List<(string Text, EpubInlineSpan Style)>();
         foreach (var span in block.Inlines)
         {
             int i = 0;
             while (i < span.Text.Length)
             {
+                char ch = span.Text[i];
+                if (LupasReader.Controls.JustifiedParagraphControl.IsCjkBreakable(ch))
+                {
+                    int len = (i + 1 < span.Text.Length && char.IsSurrogatePair(ch, span.Text[i + 1])) ? 2 : 1;
+                    tokens.Add((span.Text.Substring(i, len), span));
+                    i += len;
+                    continue;
+                }
                 int start = i;
-                bool isSpace = char.IsWhiteSpace(span.Text[i]);
-                while (i < span.Text.Length && char.IsWhiteSpace(span.Text[i]) == isSpace)
+                bool isSpace = char.IsWhiteSpace(ch);
+                while (i < span.Text.Length &&
+                       char.IsWhiteSpace(span.Text[i]) == isSpace &&
+                       !LupasReader.Controls.JustifiedParagraphControl.IsCjkBreakable(span.Text[i]))
                     i++;
                 tokens.Add((span.Text[start..i], span));
             }

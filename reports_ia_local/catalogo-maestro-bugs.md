@@ -106,19 +106,19 @@
 - [x] **EPUB-02** 🔴 · EPUB-cómic truncado a 12 capítulos: páginas perdidas silenciosamente (verificado) — `EpubBook.cs:674-725`
 - [x] **EPUB-03** 🔴 · Auto-avance TTS: `PaginateBlocks` crea controles Avalonia en ThreadPool; carrera con `GoToChapter` — `EpubReaderViewModel.Tts.cs:549-580`
 - [x] **EPUB-04** 🔴 · Virtualización scroll rota: placeholder duplicado, `Children.Clear()` por tick, medición eager — `EpubReaderView.axaml.cs:663-863`
-- [ ] **EPUB-05** 🟠 · `ClickToTurnPage` no funciona al clicar sobre texto en modo paginado — `EpubReaderView.axaml.cs:985-1179`
-- [ ] **EPUB-06** 🟠 · `_cellWidthCache` colisiona en clave `""` → columnas de tabla colapsadas — `EpubBlockRenderer.cs:677-1029`
-- [ ] **EPUB-07** 🟠 · Selección/resaltado en tablas afecta a todas las celdas a la vez — `EpubBlockRenderer.cs:587-958`
-- [ ] **EPUB-08** 🟠 · Texto CJK y URLs largas en una sola línea recortada; sin corte de emergencia — `JustifiedParagraphControl.cs:402-720`
+- [x] **EPUB-05** 🟠 · `ClickToTurnPage` no funciona al clicar sobre texto en modo paginado — `EpubReaderView.axaml.cs:985-1179`
+- [x] **EPUB-06** 🟠 · `_cellWidthCache` colisiona en clave `""` → columnas de tabla colapsadas — `EpubBlockRenderer.cs:677-1029`
+- [x] **EPUB-07** 🟠 · Selección/resaltado en tablas afecta a todas las celdas a la vez — `EpubBlockRenderer.cs:587-958`
+- [x] **EPUB-08** 🟠 · Texto CJK y URLs largas en una sola línea recortada; sin corte de emergencia — `JustifiedParagraphControl.cs:402-720`
 - [ ] **EPUB-09** 🟠 · `#fragment` perdidos en todo el TOC; `GoToTocItem` busca en bloques del capítulo anterior (verificado) — `EpubBook.cs:544-658`
 - [ ] **EPUB-10** 🟠 · Carrera sobre `_searchPlainTextCache` (Dictionary) + UI fuera de hilo en catch — `EpubReaderViewModel.Search.cs:33-166`
 - [ ] **EPUB-11** 🟠 · Resaltados de búsqueda permanecen tras cerrar Ctrl+F — `EpubBlockRenderer.cs:962`
 - [ ] **EPUB-12** 🟠 · Cascada CSS rota shorthand/longhand; falta clamp; `rgb()` roto — `EpubCssParser.cs:427-618`
 - [ ] **EPUB-13** 🟠 · Medición inexacta en `TrySplitParagraphToFit`; Quote/ListItem no se dividen — `EpubHtmlParser.cs:157-415`
 - [ ] **EPUB-14** 🟠 · `_pendingPostChapterLoad` en capítulo equivocado; `_repaginateTimer` corrompe Scroll — `EpubReaderViewModel.cs:762-907`
-- [ ] **EPUB-15** 🟠 · Superíndices no se elevan; clics en márgenes activan enlaces — `JustifiedParagraphControl.cs:825-1015`
-- [ ] **EPUB-16** 🟠 · Selección/resaltado invisibles en RTL; guion sin estilo — `JustifiedParagraphControl.cs:486-1208`
-- [ ] **EPUB-17** 🟠 · Hyphenator falla con puntuación; aplica reglas inglesas a idiomas desconocidos (verificado) — `EpubHyphenator.cs:100-125`
+- [x] **EPUB-15** 🟠 · Superíndices no se elevan; clics en márgenes activan enlaces — `JustifiedParagraphControl.cs:825-1015`
+- [x] **EPUB-16** 🟠 · Selección/resaltado invisibles en RTL; guion sin estilo — `JustifiedParagraphControl.cs:486-1208`
+- [x] **EPUB-17** 🟠 · Hyphenator falla con puntuación; aplica reglas inglesas a idiomas desconocidos (verificado) — `EpubHyphenator.cs:100-125`
 - [ ] **EPUB-18** 🟠 · Máquina de estados TTS rota (prev en bloque 0, pausa en retardo, cambio a Scroll/idioma) — `EpubReaderViewModel.Tts.cs:111-742`
 - [ ] **EPUB-19** 🟠 · Navegación a búsqueda salta a página equivocada en párrafos partidos — `EpubReaderViewModel.Search.cs:225-250`
 - [ ] **EPUB-20** 🟠 · 6 defectos de parsing: MD sin tope/CP-1252, títulos `#` mutilados, `<img>` en `<li>`, OPF `%20`, FB2 anchors — varios
