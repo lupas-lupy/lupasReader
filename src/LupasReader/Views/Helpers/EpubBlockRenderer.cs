@@ -39,9 +39,70 @@ internal sealed class EpubBlockRenderer
         => (cellText, fontFamilyName, fontSize, lineHeight, weight);
 
     internal void InvalidateMeasurements() => _cellWidthCache.Clear();
+    private const long MaxImageBitmapCacheBytes = 48L * 1024 * 1024;
+    private readonly Dictionary<string, LinkedListNode<(string Path, Bitmap Bitmap, long Bytes)>> _imageBitmapCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<(string Path, Bitmap Bitmap, long Bytes)> _imageBitmapOrder = new();
+    private long _imageBitmapCacheBytes;
     private readonly List<Bitmap> _renderedBitmaps = [];
 
+    internal int ImageBitmapCacheCount => _imageBitmapCache.Count;
+
     public void ClearImageSizeCache() => _imageSizeCache.Clear();
+
+    public void ClearImageCache()
+    {
+        _imageSizeCache.Clear();
+        ClearAndDisposeRenderedBitmaps();
+        if (_imageBitmapCache.Count == 0 && _imageBitmapOrder.Count == 0)
+            return;
+        foreach (var entry in _imageBitmapOrder)
+        {
+            try { entry.Bitmap.Dispose(); } catch { }
+        }
+        _imageBitmapOrder.Clear();
+        _imageBitmapCache.Clear();
+        _imageBitmapCacheBytes = 0;
+    }
+
+    private Bitmap? GetOrDecodeImageBitmap(EpubReaderViewModel vm, string imagePath)
+    {
+        if (_imageBitmapCache.TryGetValue(imagePath, out var cachedNode))
+        {
+            _imageBitmapOrder.Remove(cachedNode);
+            _imageBitmapOrder.AddLast(cachedNode);
+            return cachedNode.Value.Bitmap;
+        }
+
+        var bytes = vm.Book.ReadResourceBytes(imagePath);
+        if (bytes is null || bytes.Length == 0) return null;
+
+        using var ms = new MemoryStream(bytes);
+        var bmp = new Bitmap(ms);
+        long estBytes = Math.Max(1L, (long)bmp.PixelSize.Width * bmp.PixelSize.Height * 4L);
+
+        if (estBytes <= MaxImageBitmapCacheBytes)
+        {
+            while (_imageBitmapCacheBytes + estBytes > MaxImageBitmapCacheBytes && _imageBitmapOrder.First is { } oldest)
+            {
+                _imageBitmapOrder.RemoveFirst();
+                _imageBitmapCache.Remove(oldest.Value.Path);
+                _imageBitmapCacheBytes -= oldest.Value.Bytes;
+                try { oldest.Value.Bitmap.Dispose(); } catch { }
+            }
+
+            var node = _imageBitmapOrder.AddLast((imagePath, bmp, estBytes));
+            _imageBitmapCache[imagePath] = node;
+            _imageBitmapCacheBytes += estBytes;
+        }
+        else
+        {
+            _renderedBitmaps.Add(bmp);
+        }
+
+        if (!_imageSizeCache.ContainsKey(imagePath))
+            _imageSizeCache[imagePath] = bmp.Size;
+        return bmp;
+    }
 
     public void ClearAndDisposeRenderedBitmaps()
     {
@@ -345,14 +406,8 @@ internal sealed class EpubBlockRenderer
                 if (string.IsNullOrEmpty(block.ImagePath)) return null;
                 try
                 {
-                    var bytes = vm.Book.ReadResourceBytes(block.ImagePath);
-                    if (bytes is null || bytes.Length == 0) return null;
-
-                    using var ms = new MemoryStream(bytes);
-                    var bmp = new Bitmap(ms);
-                    _renderedBitmaps.Add(bmp);
-                    if (!_imageSizeCache.ContainsKey(block.ImagePath))
-                        _imageSizeCache[block.ImagePath] = bmp.Size;
+                    var bmp = GetOrDecodeImageBitmap(vm, block.ImagePath);
+                    if (bmp is null) return null;
                     bool fullPageCover = vm.IsFullPageFirstImage;
                     double inlineMaxW = Math.Max(100, vm.EffectiveColumnWidth);
                     double inlineMaxH = Math.Min(520, Math.Max(120, vm.UsableViewportHeight - 24));
@@ -1002,9 +1057,41 @@ internal sealed class EpubBlockRenderer
                 if (!matched && !string.IsNullOrWhiteSpace(h.SelectedText) &&
                     (hStartBlock == chapterBlockIndex || hStartBlock < 0))
                 {
-                    int idx = fullText.IndexOf(h.SelectedText, StringComparison.Ordinal);
-                    if (idx >= 0)
-                        list.Add((idx, idx + h.SelectedText.Length, brush));
+                    int firstIdx = fullText.IndexOf(h.SelectedText, StringComparison.Ordinal);
+                    if (firstIdx >= 0)
+                    {
+                        int secondIdx = fullText.IndexOf(h.SelectedText, firstIdx + 1, StringComparison.Ordinal);
+                        if (secondIdx < 0)
+                        {
+                            // Unique match in block — safe fallback.
+                            list.Add((firstIdx, firstIdx + h.SelectedText.Length, brush));
+                        }
+                        else if (h.StartChar > 0)
+                        {
+                            // Disambiguate repeated text using proximity to saved StartChar; reject ties.
+                            int bestIdx = firstIdx;
+                            int bestDist = Math.Abs(firstIdx - h.StartChar);
+                            bool tied = false;
+                            int pos = secondIdx;
+                            while (pos >= 0)
+                            {
+                                int dist = Math.Abs(pos - h.StartChar);
+                                if (dist < bestDist)
+                                {
+                                    bestDist = dist;
+                                    bestIdx = pos;
+                                    tied = false;
+                                }
+                                else if (dist == bestDist)
+                                {
+                                    tied = true;
+                                }
+                                pos = fullText.IndexOf(h.SelectedText, pos + 1, StringComparison.Ordinal);
+                            }
+                            if (!tied)
+                                list.Add((bestIdx, bestIdx + h.SelectedText.Length, brush));
+                        }
+                    }
                 }
             }
         }

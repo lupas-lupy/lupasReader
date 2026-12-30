@@ -316,6 +316,29 @@
                     ToolTip.Tip="{Binding Loc[epub.dictionary]}" />
           </StackPanel>
         </Border>
+
+        <!-- BOTÓN FLOTANTE: ← VOLVER (tras seguir un enlace interno; dentro del área de lectura) -->
+        <Button Grid.Column="2"
+                IsVisible="{Binding CanJumpBack}"
+                Command="{Binding JumpBackCommand}"
+                ToolTip.Tip="{Binding JumpBackTooltip}"
+                ZIndex="35"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Bottom"
+                Margin="18,0,0,18"
+                Padding="12,6"
+                CornerRadius="18"
+                Background="{DynamicResource BgPanelBrush}"
+                BorderBrush="{DynamicResource AccentBrush}"
+                BorderThickness="1"
+                Foreground="{DynamicResource TextPrimaryBrush}"
+                FontSize="12.5"
+                Cursor="Hand">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="←" FontWeight="Bold" Foreground="{DynamicResource AccentLightBrush}" />
+            <TextBlock Text="{Binding Loc[epub.jumpBack]}" />
+          </StackPanel>
+        </Button>
       </Grid>
 
       <!-- BARRA INFERIOR -->
@@ -1049,28 +1072,6 @@
         </Border>
       </Grid>
     </Border>
-
-    <!-- BOTÓN FLOTANTE: ← VOLVER (tras seguir un enlace interno) -->
-    <Button IsVisible="{Binding CanJumpBack}"
-            Command="{Binding JumpBackCommand}"
-            ToolTip.Tip="{Binding JumpBackTooltip}"
-            ZIndex="35"
-            HorizontalAlignment="Left"
-            VerticalAlignment="Bottom"
-            Margin="18,0,0,58"
-            Padding="12,6"
-            CornerRadius="18"
-            Background="{DynamicResource BgPanelBrush}"
-            BorderBrush="{DynamicResource AccentBrush}"
-            BorderThickness="1"
-            Foreground="{DynamicResource TextPrimaryBrush}"
-            FontSize="12.5"
-            Cursor="Hand">
-      <StackPanel Orientation="Horizontal" Spacing="6">
-        <TextBlock Text="←" FontWeight="Bold" Foreground="{DynamicResource AccentLightBrush}" />
-        <TextBlock Text="{Binding Loc[epub.jumpBack]}" />
-      </StackPanel>
-    </Button>
 
     <!-- POPOVER FLOTANTE: NOTA AL PIE -->
     <Border x:Name="FootnotePopup"

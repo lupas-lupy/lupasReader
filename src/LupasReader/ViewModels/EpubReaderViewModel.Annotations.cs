@@ -22,13 +22,39 @@ public sealed partial class EpubReaderViewModel
     private void LoadAnnotations()
     {
         if (_annotationRepo is null) return;
-        Bookmarks.Clear();
-        foreach (var b in _annotationRepo.GetBookmarks(BookPath))
-            Bookmarks.Add(b);
-        Highlights.Clear();
-        foreach (var h in _annotationRepo.GetHighlights(BookPath))
-            Highlights.Add(h);
-        UpdateBookmarkState();
+        if (Application.Current is null)
+        {
+            Bookmarks.Clear();
+            foreach (var b in _annotationRepo.GetBookmarks(BookPath))
+                Bookmarks.Add(b);
+            Highlights.Clear();
+            foreach (var h in _annotationRepo.GetHighlights(BookPath))
+                Highlights.Add(h);
+            UpdateBookmarkState();
+            return;
+        }
+
+        string path = BookPath;
+        var repo = _annotationRepo;
+        _ = Task.Run(() => (Bookmarks: repo.GetBookmarks(path), Highlights: repo.GetHighlights(path)))
+            .ContinueWith(t =>
+            {
+                if (t.IsFaulted || _disposed) return;
+                var (bookmarks, highlights) = t.Result;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_disposed) return;
+                    Bookmarks.Clear();
+                    foreach (var b in bookmarks)
+                        Bookmarks.Add(b);
+                    Highlights.Clear();
+                    foreach (var h in highlights)
+                        Highlights.Add(h);
+                    UpdateBookmarkState();
+                    if (highlights.Count > 0)
+                        ContentUpdated?.Invoke();
+                });
+            }, TaskScheduler.Default);
     }
 
     private int GetCurrentBookmarkPageKey()

@@ -192,7 +192,7 @@ public partial class EpubReaderView : UserControl
             ScrollBlocksPanel.Children.Clear();
             PaginatedBlocksPanel.Children.Clear();
             _scrollChunks = null;
-            _blockRenderer.ClearAndDisposeRenderedBitmaps();
+            _blockRenderer.ClearImageCache();
             _activeSelectionControl = null;
             _activeTtsControl = null;
             _activeTtsParagraph = null;
@@ -237,7 +237,7 @@ public partial class EpubReaderView : UserControl
         }
 
         _vm = vm;
-        _blockRenderer.ClearImageSizeCache();
+        _blockRenderer.ClearImageCache();
         _pendingScrollTarget = null;
         _contentUpdatePending = false;
         _lastViewportWidth = double.NaN;
@@ -260,7 +260,7 @@ public partial class EpubReaderView : UserControl
         {
             ScrollBlocksPanel.Children.Clear();
             PaginatedBlocksPanel.Children.Clear();
-            _blockRenderer.ClearAndDisposeRenderedBitmaps();
+            _blockRenderer.ClearImageCache();
         }
     }
 
@@ -273,28 +273,6 @@ public partial class EpubReaderView : UserControl
         _vm.UpdateViewportSize(_pendingViewportWidth, _pendingViewportHeight);
         if (_vm.IsScrollMode && ((_vm.JustifyText && widthChanged) || _vm.IsFullPageFirstImage))
             RenderBlocks();
-    }
-
-    private static void DisposeParagraphLayouts(Control root)
-    {
-        if (root is JustifiedParagraphControl jpc)
-            jpc.Dispose();
-        if (root is Panel panel)
-        {
-            foreach (var child in panel.Children)
-            {
-                if (child is Control c)
-                    DisposeParagraphLayouts(c);
-            }
-        }
-        else if (root is Decorator { Child: Control dChild })
-        {
-            DisposeParagraphLayouts(dChild);
-        }
-        else if (root is ContentControl { Content: Control ccChild })
-        {
-            DisposeParagraphLayouts(ccChild);
-        }
     }
 
     private static bool IsLayoutAffectingProperty(string? name) =>
@@ -563,10 +541,15 @@ public partial class EpubReaderView : UserControl
 
     private void OnContentUpdated()
     {
+        if (!this.IsAttachedToVisualTree())
+            return;
+
         _contentUpdatePending = true;
         Dispatcher.UIThread.Post(() =>
         {
             _contentUpdatePending = false;
+            if (!this.IsAttachedToVisualTree())
+                return;
             bool chapterChanged = _vm is not null && _lastRenderedChapter != _vm.CurrentChapterIndex;
             double savedOffsetY = _vm?.IsScrollMode == true ? ChapterScroll.Offset.Y : 0;
             RenderBlocks();

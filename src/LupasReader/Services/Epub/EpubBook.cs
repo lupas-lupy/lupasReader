@@ -191,10 +191,8 @@ public sealed partial class EpubBook : IDisposable
 
             if (coverImageHref is null)
             {
-                coverImageHref = manifest.Values
-                    .FirstOrDefault(m => m.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
-                                         && Path.GetFileNameWithoutExtension(m.Href).Contains("cover", StringComparison.OrdinalIgnoreCase))
-                    .Href;
+                coverImageHref = SelectDeterministicCoverFallback(
+                    manifest.Values.Select(m => (m.Href, m.MediaType)));
             }
 
             byte[]? coverBytes = coverImageHref is not null ? ReadBytesStatic(entryMap, coverImageHref) : null;
@@ -372,12 +370,27 @@ public sealed partial class EpubBook : IDisposable
         return bytes is null ? "" : DecodeTextBytes(bytes); // EBOOK-06: respeta BOM/declaración
     }
 
-    // EBOOK-06: decodifica respetando BOM y la codificación declarada en el XML;
-    // fallback UTF-8. Antes se asumía UTF-8 siempre (UTF-16/CP-1251 ilegibles).
-    internal static string DecodeTextBytes(byte[] bytes)
+    private static readonly bool s_codePagesRegistered = RegisterCodePagesOnce();
+
+    private static bool RegisterCodePagesOnce()
     {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        return true;
+    }
+
+    // EBOOK-06 / EPUB-33: decodificador único compartido entre EPUB y TXT/MD/FB2.
+    internal static string DecodeTextBytes(byte[] bytes)
+        => DecodeTextBytesCore(bytes, checkXmlEncodingDeclaration: true);
+
+    internal static string DecodeTextBytesCore(byte[] bytes, bool checkXmlEncodingDeclaration)
+    {
+        if (bytes.Length == 0) return "";
         if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
             return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        if (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00)
+            return Encoding.UTF32.GetString(bytes, 4, bytes.Length - 4);
+        if (bytes.Length >= 4 && bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0xFE && bytes[3] == 0xFF)
+            return new UTF32Encoding(bigEndian: true, byteOrderMark: false).GetString(bytes, 4, bytes.Length - 4);
         if (bytes.Length >= 2)
         {
             if (bytes[0] == 0xFF && bytes[1] == 0xFE)
@@ -386,27 +399,53 @@ public sealed partial class EpubBook : IDisposable
                 return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
         }
 
-        // Declaración XML: <?xml ... encoding="..."?> (solo en los primeros bytes).
-        int scan = Math.Min(bytes.Length, 512);
-        string head = Encoding.UTF8.GetString(bytes, 0, scan);
-        Match m = XmlEncodingDeclarationRegex().Match(head);
-        if (m.Success)
+        if (checkXmlEncodingDeclaration)
         {
-            try
+            // Declaración XML: <?xml ... encoding="..."?> (solo en los primeros bytes).
+            int scan = Math.Min(bytes.Length, 512);
+            string head = Encoding.UTF8.GetString(bytes, 0, scan);
+            Match m = XmlEncodingDeclarationRegex().Match(head);
+            if (m.Success)
             {
-                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-                Encoding enc = Encoding.GetEncoding(m.Groups[1].Value);
-                if (enc.CodePage != Encoding.UTF8.CodePage)
-                    return enc.GetString(bytes);
-            }
-            catch
-            {
-                // Codificación desconocida: fallback UTF-8.
+                try
+                {
+                    _ = s_codePagesRegistered;
+                    Encoding enc = Encoding.GetEncoding(m.Groups[1].Value);
+                    if (enc.CodePage != Encoding.UTF8.CodePage)
+                        return enc.GetString(bytes);
+                }
+                catch
+                {
+                    // Codificación desconocida: continúa con UTF-8 estricto y fallback 1252.
+                }
             }
         }
 
-        return Encoding.UTF8.GetString(bytes);
+        try
+        {
+            return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            try
+            {
+                _ = s_codePagesRegistered;
+                return Encoding.GetEncoding(1252).GetString(bytes);
+            }
+            catch
+            {
+                return Encoding.Latin1.GetString(bytes);
+            }
+        }
     }
+
+    internal static string? SelectDeterministicCoverFallback(IEnumerable<(string Href, string MediaType)> manifestItems)
+        => manifestItems
+            .Where(m => m.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+                        && Path.GetFileNameWithoutExtension(m.Href).Contains("cover", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(m => m.Href, StringComparer.OrdinalIgnoreCase)
+            .Select(m => m.Href)
+            .FirstOrDefault();
 
     [GeneratedRegex("encoding\\s*=\\s*[\"']([A-Za-z0-9_\\-:.]+)[\"']", RegexOptions.IgnoreCase)]
     private static partial Regex XmlEncodingDeclarationRegex();
@@ -902,8 +941,25 @@ public sealed partial class EpubBook : IDisposable
         return ms.ToArray();
     }
 
-    private static string NormalizePath(string path)
-        => path.Replace('\\', '/').TrimStart('/');
+    internal static string NormalizePath(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return "";
+        var segments = path.Replace('\\', '/').Split('/');
+        var parts = new List<string>(segments.Length);
+        foreach (var seg in segments)
+        {
+            if (seg.Length == 0 || seg == ".")
+                continue;
+            if (seg == "..")
+            {
+                if (parts.Count > 0)
+                    parts.RemoveAt(parts.Count - 1);
+                continue;
+            }
+            parts.Add(seg);
+        }
+        return string.Join('/', parts);
+    }
 
     private static string StripFragment(string href)
     {

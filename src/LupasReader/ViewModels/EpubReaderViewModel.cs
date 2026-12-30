@@ -1118,21 +1118,28 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void CloseDictionary() => IsDictionaryOpen = false;
 
+    private int _dictionaryLookupGen;
+
     private async Task ExecuteDictionaryLookupAsync(string rawWord)
     {
+        int gen = Interlocked.Increment(ref _dictionaryLookupGen);
         string q = rawWord.Trim();
         DictionaryResults.Clear();
         OnPropertyChanged(nameof(HasDictionaryNoResults));
 
         if (_dictionary is null || !HasDictionaries || string.IsNullOrWhiteSpace(q))
+        {
+            IsDictionarySearching = false;
+            OnPropertyChanged(nameof(HasDictionaryNoResults));
             return;
+        }
 
         IsDictionarySearching = true;
         OnPropertyChanged(nameof(HasDictionaryNoResults));
         try
         {
             var found = await Task.Run(() => _dictionary.Lookup(q));
-            if (!string.Equals(DictionaryQuery.Trim(), q, StringComparison.Ordinal))
+            if (gen != Volatile.Read(ref _dictionaryLookupGen) || _disposed || !string.Equals(DictionaryQuery.Trim(), q, StringComparison.Ordinal))
                 return;
             foreach (var r in found)
                 DictionaryResults.Add(r);
@@ -1143,8 +1150,11 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            IsDictionarySearching = false;
-            OnPropertyChanged(nameof(HasDictionaryNoResults));
+            if (gen == Volatile.Read(ref _dictionaryLookupGen))
+            {
+                IsDictionarySearching = false;
+                OnPropertyChanged(nameof(HasDictionaryNoResults));
+            }
         }
     }
 
@@ -1202,7 +1212,18 @@ public sealed partial class EpubReaderViewModel : ViewModelBase, IDisposable
             try { _saveDebounceCts.Dispose(); } catch { }
             _saveDebounceCts = null;
         }
-        _book.Dispose();
+        var pendingSearch = _pendingSearchTask;
+        if (pendingSearch is null || pendingSearch.IsCompleted)
+        {
+            _book.Dispose();
+        }
+        else
+        {
+            _ = pendingSearch.ContinueWith(_ =>
+            {
+                try { _book.Dispose(); } catch { }
+            }, TaskScheduler.Default);
+        }
     }
 
 }

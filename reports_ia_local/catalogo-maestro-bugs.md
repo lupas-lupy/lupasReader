@@ -122,20 +122,20 @@
 - [x] **EPUB-18** 🟠 · Máquina de estados TTS rota (prev en bloque 0, pausa en retardo, cambio a Scroll/idioma) — `EpubReaderViewModel.Tts.cs:111-742`
 - [x] **EPUB-19** 🟠 · Navegación a búsqueda salta a página equivocada en párrafos partidos — `EpubReaderViewModel.Search.cs:225-250`
 - [x] **EPUB-20** 🟠 · 6 defectos de parsing: MD sin tope/CP-1252, títulos `#` mutilados, `<img>` en `<li>`, OPF `%20`, FB2 anchors — varios
-- [ ] **EPUB-21** 🟡 · Botón Volver sobre TOC; render en pestaña desacoplada; carrera en diccionario — `EpubReaderView.axaml(.cs)`
+- [x] **EPUB-21** 🟡 · Botón Volver sobre TOC; render en pestaña desacoplada; carrera en diccionario — `EpubReaderView.axaml(.cs)`
 - [x] **EPUB-22** 🟠 · Href duplicado en spine → TOC navega siempre a la primera copia — `EpubBook.cs:218` *(LOC EKB-05)*
 - [x] **EPUB-23** 🟠 · Marcadores en modo scroll: solo uno por capítulo; "quitar" borra el equivocado — `EpubReaderViewModel.Annotations.cs:34-81` *(LOC EKB-09)*
 - [x] **EPUB-24** 🟠 · Fallback de bloque por substring → subrayado en párrafo equivocado — `Annotations.cs:94-107` *(LOC EKB-10)*
-- [ ] **EPUB-25** 🟡 · Cada re-render decodifica todas las imágenes del capítulo (solo se cachea el tamaño) — `EpubBlockRenderer.cs:339-346` *(LOC EKB-11)*
-- [ ] **EPUB-26** 🟡 · `Dispose` de VM disposea `_book` con tareas de lectura vivas — `EpubReaderViewModel.cs:1084-1130` *(LOC EKB-12)*
-- [ ] **EPUB-27** 🟡 · Fallback de portada no determinista (`manifest.Values`) — `EpubBook.cs:194-197` *(LOC EKB-14)*
+- [x] **EPUB-25** 🟡 · Cada re-render decodifica todas las imágenes del capítulo (solo se cachea el tamaño) — `EpubBlockRenderer.cs:339-346` *(LOC EKB-11)*
+- [x] **EPUB-26** 🟡 · `Dispose` de VM disposea `_book` con tareas de lectura vivas — `EpubReaderViewModel.cs:1084-1130` *(LOC EKB-12)*
+- [x] **EPUB-27** 🟡 · Fallback de portada no determinista (`manifest.Values`) — `EpubBook.cs:194-197` *(LOC EKB-14)*
 - [x] **EPUB-28** 🟠 · XML sin `XmlResolver=null` ni `MaxCharactersFromEntities` — `EpubHtmlParser.cs:476` *(LOC EKB-19)*
-- [ ] **EPUB-29** 🟡 · `NormalizePath` no colapsa `..` → imágenes perdidas — `EpubBook.cs:830-831` *(LOC EKB-20)*
-- [ ] **EPUB-30** 🟡 · SQLite síncrono en hilo UI para anotaciones — `EbookAnnotationRepository.cs` *(LOC EKB-23)*
+- [x] **EPUB-29** 🟡 · `NormalizePath` no colapsa `..` → imágenes perdidas — `EpubBook.cs:830-831` *(LOC EKB-20)*
+- [x] **EPUB-30** 🟡 · SQLite síncrono en hilo UI para anotaciones — `EbookAnnotationRepository.cs` *(LOC EKB-23)*
 - [x] **EPUB-31** 🟠 · CSS: `!important` eliminado y orden de cascada ignorado — `EpubCssParser.cs:382-462` *(LOC EKB-06, complementa EPUB-12)*
 - [x] **EPUB-32** 🟠 · FB2 decodifica todos los binarios a RAM; `coverId` falla con `#fragment` — `Fb2Parser.cs:27-54` *(LOC EKB-08, complementa EPUB-20)*
-- [ ] **EPUB-33** 🟡 · Decodificación divergente EPUB vs TXT (provider repetido, sin validación estricta) — `EpubBook.cs:393` *(LOC EKB-13)*
-- [ ] **EPUB-34** 🟡 · Resaltado de búsqueda fallback pinta la primera ocurrencia — `EpubBlockRenderer.cs:935-941` *(LOC EKB-22, complementa EPUB-19)*
+- [x] **EPUB-33** 🟡 · Decodificación divergente EPUB vs TXT (provider repetido, sin validación estricta) — `EpubBook.cs:393` *(LOC EKB-13)*
+- [x] **EPUB-34** 🟡 · Resaltado de búsqueda fallback pinta la primera ocurrencia — `EpubBlockRenderer.cs:935-941` *(LOC EKB-22, complementa EPUB-19)*
 
 ## 6. Lector de cómics, efectos y diálogos de exportación (16 + 10)
 
