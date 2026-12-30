@@ -28,6 +28,15 @@ public partial class ExplorerView : UserControl
             if (w >= 260)
                 _vm.SidebarWidth = w;
         };
+        ContentSplitGrid.SizeChanged += (_, _) =>
+        {
+            if (_vm is { IsSidebarOpen: true })
+            {
+                ContentSplitGrid.ColumnDefinitions[0].MaxWidth = ContentSplitGrid.Bounds.Width > 0
+                    ? Math.Max(260, ContentSplitGrid.Bounds.Width - 260)
+                    : double.PositiveInfinity;
+            }
+        };
         SidebarSplitGrid.SizeChanged += (_, _) => UpdateBookmarksRowMaxHeight();
         BookmarksSplitter.DragCompleted += (_, _) =>
         {
@@ -52,17 +61,17 @@ public partial class ExplorerView : UserControl
         };
         ColHeaderName.SizeChanged += (_, e) =>
         {
-            if (_vm is not null && _vm.IsDetailView && e.NewSize.Width >= 140)
+            if (!_applyingDetailColLayout && _vm is not null && _vm.IsDetailView && e.NewSize.Width >= 140)
                 _vm.DetailColNameWidth = Math.Round(e.NewSize.Width);
         };
         ColHeaderSize.SizeChanged += (_, e) =>
         {
-            if (_vm is not null && _vm.IsDetailView && e.NewSize.Width >= 70)
+            if (!_applyingDetailColLayout && _vm is not null && _vm.IsDetailView && e.NewSize.Width >= 70)
                 _vm.DetailColSizeWidth = Math.Round(e.NewSize.Width);
         };
         ColHeaderDate.SizeChanged += (_, e) =>
         {
-            if (_vm is not null && _vm.IsDetailView && e.NewSize.Width >= 100)
+            if (!_applyingDetailColLayout && _vm is not null && _vm.IsDetailView && e.NewSize.Width >= 100)
                 _vm.DetailColDateWidth = Math.Round(e.NewSize.Width);
         };
 
@@ -76,10 +85,11 @@ public partial class ExplorerView : UserControl
     private bool _resetScrollPending;
     private bool _syncingDriveCombo;
     private bool _vmSubscribed;
+    private bool _isAttached;
 
     private void SubscribeVmEvents()
     {
-        if (_vm is null || _vmSubscribed) return;
+        if (_vm is null || _vmSubscribed || !_isAttached) return;
         _vm.PropertyChanged += OnVmPropertyChanged;
         _vm.DisplayItemsRebuilt += OnDisplayItemsRebuilt;
         _vmSubscribed = true;
@@ -96,11 +106,13 @@ public partial class ExplorerView : UserControl
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        _isAttached = true;
         SubscribeVmEvents();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _isAttached = false;
         UnsubscribeVmEvents();
         base.OnDetachedFromVisualTree(e);
     }
@@ -367,24 +379,26 @@ public partial class ExplorerView : UserControl
         }
     }
 
+    private int _detailColLayoutGen;
+
     private void ApplyDetailColumnLayout()
     {
         if (_vm is null) return;
+        int gen = ++_detailColLayoutGen;
         _applyingDetailColLayout = true;
-        try
+        double minImg = Math.Max(44, _vm.DetailThumbSize + 16);
+        ColHeaderImage.MinWidth = minImg;
+        DetailHeaderGrid.ColumnDefinitions[0].MinWidth = minImg;
+        DetailHeaderGrid.ColumnDefinitions[0].Width = new GridLength(Math.Max(minImg, _vm.EffectiveDetailColImageWidth), GridUnitType.Pixel);
+        DetailHeaderGrid.ColumnDefinitions[2].Width = new GridLength(Math.Max(140, _vm.DetailColNameWidth), GridUnitType.Pixel);
+        DetailHeaderGrid.ColumnDefinitions[4].Width = new GridLength(Math.Max(70, _vm.DetailColSizeWidth), GridUnitType.Pixel);
+        DetailHeaderGrid.ColumnDefinitions[6].Width = new GridLength(Math.Max(100, _vm.DetailColDateWidth), GridUnitType.Pixel);
+
+        Dispatcher.UIThread.Post(() =>
         {
-            double minImg = Math.Max(44, _vm.DetailThumbSize + 16);
-            ColHeaderImage.MinWidth = minImg;
-            DetailHeaderGrid.ColumnDefinitions[0].MinWidth = minImg;
-            DetailHeaderGrid.ColumnDefinitions[0].Width = new GridLength(Math.Max(minImg, _vm.EffectiveDetailColImageWidth), GridUnitType.Pixel);
-            DetailHeaderGrid.ColumnDefinitions[2].Width = new GridLength(Math.Max(140, _vm.DetailColNameWidth), GridUnitType.Pixel);
-            DetailHeaderGrid.ColumnDefinitions[4].Width = new GridLength(Math.Max(70, _vm.DetailColSizeWidth), GridUnitType.Pixel);
-            DetailHeaderGrid.ColumnDefinitions[6].Width = new GridLength(Math.Max(100, _vm.DetailColDateWidth), GridUnitType.Pixel);
-        }
-        finally
-        {
-            _applyingDetailColLayout = false;
-        }
+            if (gen == _detailColLayoutGen)
+                _applyingDetailColLayout = false;
+        }, DispatcherPriority.Loaded);
     }
 
     private void OnExplorerPointerPressed(object? sender, PointerPressedEventArgs e)

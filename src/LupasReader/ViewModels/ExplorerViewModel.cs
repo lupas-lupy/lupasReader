@@ -55,6 +55,10 @@ public sealed partial class ExplorerFolderItemViewModel : ObservableObject
     public bool HasPreviewCovers => PreviewCovers.Count > 0;
     internal bool PreviewQueuedOrLoaded;
     internal bool PreviewLoadedOrAttempted;
+    private int _previewEnqueued;
+
+    internal bool TryMarkPreviewEnqueued() => Interlocked.CompareExchange(ref _previewEnqueued, 1, 0) == 0;
+    internal void ResetPreviewEnqueued() => Volatile.Write(ref _previewEnqueued, 0);
 
     public ExplorerFolderItemViewModel(string fullPath, string name, DateTime modifiedUtc, bool isBookmarked, bool isParentEntry = false)
     {
@@ -125,6 +129,10 @@ public sealed partial class ExplorerFileItemViewModel : ObservableObject
 
     internal bool CoverQueuedOrLoaded;
     internal bool CoverLoadedOrAttempted;
+    private int _priorityEnqueued;
+
+    internal bool TryMarkPriorityEnqueued() => Interlocked.CompareExchange(ref _priorityEnqueued, 1, 0) == 0;
+    internal void ResetPriorityEnqueued() => Volatile.Write(ref _priorityEnqueued, 0);
 
     public ExplorerFileItemViewModel(
         string filePath,
@@ -446,17 +454,13 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         {
             if (_cachedLibraryEntries is not null && _cachedLibraryMap is not null)
                 return (_cachedLibraryEntries, _cachedLibraryMap);
-        }
 
-        var entries = _libraryRepo.GetAll();
-        var map = entries.ToDictionary(e => e.FilePath, e => e, StringComparer.OrdinalIgnoreCase);
-
-        lock (_libraryCacheLock)
-        {
+            var entries = _libraryRepo.GetAll();
+            var map = entries.ToDictionary(e => e.FilePath, e => e, StringComparer.OrdinalIgnoreCase);
             _cachedLibraryEntries = entries;
             _cachedLibraryMap = map;
+            return (entries, map);
         }
-        return (entries, map);
     }
 
     public void RefreshLibraryBadges()
@@ -480,6 +484,15 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         await RefreshQuickAccessAsync();
     }
 
+    internal static int ComputeReadingProgressPercent(LibraryEntry? entry)
+    {
+        if (entry is null) return 0;
+        if (entry.ReadingState == LibraryReadingState.Read) return 100;
+        if (entry.ReadingState == LibraryReadingState.Unread) return 0;
+        if (entry.TotalPages <= 0) return 0;
+        return Math.Clamp((int)Math.Round(entry.CurrentPage * 100.0 / entry.TotalPages), 0, 100);
+    }
+
     private void ApplyLibraryBadges(IReadOnlyDictionary<string, LibraryEntry> libMap)
     {
         foreach (var file in _allFilesInDir)
@@ -487,9 +500,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             if (libMap.TryGetValue(file.FilePath, out var entry))
             {
                 file.IsInLibrary = true;
-                file.ReadingProgressPercent = entry.TotalPages > 0
-                    ? (int)Math.Round(entry.CurrentPage * 100.0 / entry.TotalPages)
-                    : 0;
+                file.ReadingProgressPercent = ComputeReadingProgressPercent(entry);
             }
             else
             {
@@ -559,6 +570,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         {
             _suppressDriveChange = false;
         }
+
+        // LIB-08: Drives.Clear() limpia la selección visual del ComboBox aunque SelectedDrive
+        // conserve el mismo valor; re-notificar para restaurar la unidad visible.
+        OnPropertyChanged(nameof(SelectedDrive));
     }
 
     public void RefreshQuickAccess()
@@ -1116,16 +1131,27 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             string? accessError = null;
             try
             {
+                var dirOptions = new EnumerationOptions
+                {
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.System
+                };
                 foreach (var d in new DirectoryInfo(fullPath)
-                    .EnumerateDirectories()
-                    .Where(d => !d.Attributes.HasFlag(FileAttributes.System))
+                    .EnumerateDirectories("*", dirOptions)
                     .OrderBy(d => d.Name, NaturalSortComparer.Instance))
                 {
-                    folderItems.Add(new ExplorerFolderItemViewModel(
-                        d.FullName,
-                        d.Name,
-                        d.LastWriteTimeUtc,
-                        bookmarkedSet.Contains(d.FullName)));
+                    try
+                    {
+                        folderItems.Add(new ExplorerFolderItemViewModel(
+                            d.FullName,
+                            d.Name,
+                            d.LastWriteTimeUtc,
+                            bookmarkedSet.Contains(d.FullName)));
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        _log?.Warn("Explorer", $"Entrada de carpeta inaccesible omitida '{d.FullName}': {ex.Message}");
+                    }
                 }
             }
             catch (Exception ex)
@@ -1167,6 +1193,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         HasFilteredFolders = FilteredFolders.Count > 0;
         FocusedFolderIndex = -1;
         RebuildDisplayItems();
+        UpdateStatusText();
         if (ShowFoldersInGrid && HasFilteredFolders)
             StartFolderPreviewsLoading();
         else
@@ -1217,25 +1244,31 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
             var items = new List<ExplorerFileItemViewModel>();
             try
             {
-                foreach (var f in new DirectoryInfo(fullPath).EnumerateFiles())
+                var fileOptions = new EnumerationOptions { IgnoreInaccessible = true };
+                foreach (var f in new DirectoryInfo(fullPath).EnumerateFiles("*", fileOptions))
                 {
                     if (!ExplorerCoverService.IsFilterMatch(f.FullName, filter))
                         continue;
 
-                    bool inLib = libMap.TryGetValue(f.FullName, out var entry);
-                    int pct = inLib && entry!.TotalPages > 0
-                        ? (int)Math.Round(entry.CurrentPage * 100.0 / entry.TotalPages)
-                        : 0;
+                    try
+                    {
+                        bool inLib = libMap.TryGetValue(f.FullName, out var entry);
+                        int pct = inLib ? ComputeReadingProgressPercent(entry) : 0;
 
-                    items.Add(new ExplorerFileItemViewModel(
-                        f.FullName,
-                        fullPath,
-                        f.Name,
-                        f.Length,
-                        f.LastWriteTimeUtc,
-                        ExplorerCoverService.ClassifyFile(f.FullName),
-                        inLib,
-                        pct));
+                        items.Add(new ExplorerFileItemViewModel(
+                            f.FullName,
+                            fullPath,
+                            f.Name,
+                            f.Length,
+                            f.LastWriteTimeUtc,
+                            ExplorerCoverService.ClassifyFile(f.FullName),
+                            inLib,
+                            pct));
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        _log?.Warn("Explorer", $"Archivo inaccesible omitido '{f.FullName}': {ex.Message}");
+                    }
                 }
             }
             catch (Exception ex)
@@ -1290,7 +1323,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     public void PrioritizeFileCover(ExplorerFileItemViewModel item)
     {
-        if (item.CoverQueuedOrLoaded) return;
+        if (item.CoverQueuedOrLoaded || !item.TryMarkPriorityEnqueued()) return;
         _priorityQueue.Enqueue(item);
     }
 
@@ -1308,7 +1341,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         }
 
         foreach (var item in items)
+        {
             item.CoverQueuedOrLoaded = false;
+            item.ResetPriorityEnqueued();
+        }
 
         var cts = new CancellationTokenSource();
         _coverCts = cts;
@@ -1515,7 +1551,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
     public void PrioritizeFolderPreview(ExplorerFolderItemViewModel folder)
     {
-        if (folder.IsParentEntry || folder.PreviewQueuedOrLoaded) return;
+        if (folder.IsParentEntry || folder.PreviewQueuedOrLoaded || !folder.TryMarkPreviewEnqueued()) return;
         _folderPriorityQueue.Enqueue(folder);
     }
 
@@ -1552,7 +1588,10 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         var ct = cts.Token;
 
         foreach (var f in folders)
+        {
             f.PreviewQueuedOrLoaded = false;
+            f.ResetPreviewEnqueued();
+        }
 
         int workers = Math.Min(Math.Clamp(Environment.ProcessorCount / 2, 2, 3), folders.Count);
         var remainingSet = new ConcurrentDictionary<string, ExplorerFolderItemViewModel>(StringComparer.OrdinalIgnoreCase);
@@ -1898,8 +1937,20 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     public void SelectAllFiles()
     {
+        foreach (var folder in Folders) folder.IsSelected = false;
+        FocusedFolderIndex = -1;
         foreach (var f in Files) f.IsSelected = true;
-        if (Files.Count > 0) _anchorIndex = 0;
+        if (Files.Count > 0)
+        {
+            _anchorIndex = 0;
+            FocusedFileIndex = 0;
+            FocusedDisplayIndex = DisplayItems.IndexOf(Files[0]);
+        }
+        else
+        {
+            FocusedFileIndex = -1;
+            FocusedDisplayIndex = -1;
+        }
         UpdateSelectionCount();
     }
 
@@ -2663,7 +2714,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         string? root = Path.GetPathRoot(fullPath);
         if (string.IsNullOrEmpty(root)) return;
 
-        Breadcrumbs.Add(new ExplorerBreadcrumbItem(root.TrimEnd(Path.DirectorySeparatorChar), root));
+        Breadcrumbs.Add(new ExplorerBreadcrumbItem(FormatRootBreadcrumbLabel(root), root));
         string relative = fullPath[root.Length..].Trim(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         if (string.IsNullOrEmpty(relative)) return;
 
@@ -2902,9 +2953,7 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
 
                 libMap ??= GetLibrarySnapshot().Map;
                 bool inLib = libMap.TryGetValue(fi.FullName, out var entry);
-                int pct = inLib && entry!.TotalPages > 0
-                    ? (int)Math.Round(entry.CurrentPage * 100.0 / entry.TotalPages)
-                    : 0;
+                int pct = inLib ? ComputeReadingProgressPercent(entry) : 0;
 
                 var newItem = new ExplorerFileItemViewModel(
                     fi.FullName,
@@ -3081,6 +3130,12 @@ public sealed partial class ExplorerViewModel : ViewModelBase, IDisposable
         if (!string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
             full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         return full;
+    }
+
+    internal static string FormatRootBreadcrumbLabel(string root)
+    {
+        string trimmed = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return string.IsNullOrEmpty(trimmed) ? root : trimmed;
     }
 
     private void LoadDriveLastPaths()

@@ -740,14 +740,21 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         RebuildTagFilterOptions();
         _onLocChanged = (_, _) =>
         {
+            if (_disposed) return;
             RebuildTagFilterOptions();
             RebuildDisplayItems();
         };
         _loc.PropertyChanged += _onLocChanged;
     }
 
+    private bool _disposed;
+    private bool _suppressScalePersist;
+
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        _searchDebounce?.Stop();
         _loc.PropertyChanged -= _onLocChanged;
         var items = DisplayItems.ToList();
         DisplayItems.Clear();
@@ -766,6 +773,17 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(CardWidth));
         OnPropertyChanged(nameof(CoverHeight));
         OnPropertyChanged(nameof(CardTitleFontSize));
+
+        if (!_suppressScalePersist)
+        {
+            int clamped = Math.Clamp(value, 0, ScaleSteps.Length - 1);
+            if (_settings.LibraryCardScaleIndex != clamped)
+            {
+                _settings.LibraryCardScaleIndex = clamped;
+                _settingsRepo.Set(nameof(AppSettings.LibraryCardScaleIndex), clamped);
+                CardScaleChanged?.Invoke();
+            }
+        }
     }
 
     partial void OnCurrentCollectionIdChanged(long? value)
@@ -804,10 +822,25 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
     public void SetCardScaleIndex(int index, bool persist = true)
     {
         int clamped = Math.Clamp(index, 0, ScaleSteps.Length - 1);
+        if (!persist)
+        {
+            _suppressScalePersist = true;
+            try
+            {
+                if (CardScaleIndex != clamped)
+                    CardScaleIndex = clamped;
+            }
+            finally
+            {
+                _suppressScalePersist = false;
+            }
+            return;
+        }
+
         if (CardScaleIndex != clamped)
             CardScaleIndex = clamped;
 
-        if (persist && _settings.LibraryCardScaleIndex != clamped)
+        if (_settings.LibraryCardScaleIndex != clamped)
         {
             _settings.LibraryCardScaleIndex = clamped;
             _settingsRepo.Set(nameof(AppSettings.LibraryCardScaleIndex), clamped);
@@ -829,6 +862,7 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
 
     partial void OnSearchQueryChanged(string value)
     {
+        if (_disposed) return;
         if (_suppressFilterRebuild)
         {
             _searchDebounce?.Stop();
@@ -847,7 +881,8 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
             _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(SearchDebounceMs) };
             _searchDebounce.Tick += (_, _) =>
             {
-                _searchDebounce!.Stop();
+                _searchDebounce?.Stop();
+                if (_disposed) return;
                 RebuildDisplayItems();
             };
         }
@@ -1770,12 +1805,21 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
         IReadOnlyList<long> collectionIds)
     {
         var forbidden = new HashSet<long>();
-        var draggedCols = new List<(long, long?)>();
-        foreach (var colId in collectionIds.Distinct())
+        var distinctColIds = collectionIds
+            .Distinct()
+            .Where(id => _collectionsById.ContainsKey(id))
+            .ToList();
+        foreach (var colId in distinctColIds)
         {
             forbidden.Add(colId);
             foreach (var d in GetDescendantCollectionIds(colId))
                 forbidden.Add(d);
+        }
+
+        var topLevelCols = FilterTopLevelSelectedCollections(distinctColIds);
+        var draggedCols = new List<(long, long?)>(topLevelCols.Count);
+        foreach (var colId in topLevelCols)
+        {
             if (_collectionsById.TryGetValue(colId, out var col))
                 draggedCols.Add((colId, col.ParentCollectionId));
         }
@@ -1819,8 +1863,6 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
 
         if (filesToMove.Count + movedCols > 0)
             Refresh();
-        else if (failedCols > 0)
-            ToastRequested?.Invoke(_loc["toast.collectionMoveFailed"]);
 
         return new LibraryDropMoveResult(filesToMove.Count, movedCols, failedCols);
     }
@@ -2161,8 +2203,8 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
             .ToList();
         if (ids.Count == 0) return;
 
-        // Sin elementos directos dentro de ninguna: eliminar directamente sin preguntar.
-        if (!ids.Any(id => _directItemCounts.GetValueOrDefault(id) > 0))
+        // Sin elementos directos ni subcolecciones hijas: eliminar directamente sin preguntar.
+        if (!ids.Any(id => _directItemCounts.GetValueOrDefault(id) > 0 || GetDirectChildCollections(id).Count > 0))
         {
             DeleteCollectionsNow(ids);
             return;
@@ -2440,8 +2482,15 @@ public sealed partial class LibraryViewModel : ViewModelBase, IDisposable
                 _log));
         }
 
-        for (int i = 0; i < CoverPickerItems.Count; i += CoverPickerColumnsPerRow)
-            CoverPickerRows.Add(CoverPickerItems.Skip(i).Take(CoverPickerColumnsPerRow).ToList());
+        int cols = Math.Max(1, CoverPickerColumnsPerRow);
+        for (int i = 0; i < CoverPickerItems.Count; i += cols)
+        {
+            int count = Math.Min(cols, CoverPickerItems.Count - i);
+            var row = new List<LibraryCoverPickerItemViewModel>(count);
+            for (int j = 0; j < count; j++)
+                row.Add(CoverPickerItems[i + j]);
+            CoverPickerRows.Add(row);
+        }
 
         if (CoverPickerItems.Count > 0)
             IsCoverPickerOpen = true;

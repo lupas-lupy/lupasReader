@@ -174,19 +174,19 @@
 - [x] **LIB-04** 🟠 · `LibraryScroll` intercepta clics del botón "Inicio" en estado vacío — `LibraryView.axaml:239-270`
 - [x] **LIB-05** 🟠 · 6 defectos de ciclo de vida FileSystemWatcher/carga incremental en Explorer — `ExplorerViewModel.cs:200-3140`
 - [x] **LIB-06** 🟠 · Data race leyendo diccionarios mutables desde ThreadPool (collages 2×2) — `LibraryViewModel.cs:346-1340`
-- [ ] **LIB-07** 🟡 · Selector de tamaño de tarjetas no persiste ni notifica `CardScaleChanged` — `LibraryView.axaml:186-197`
-- [ ] **LIB-08** 🟡 · DriveComboBox queda en blanco tras Refrescar — `ExplorerViewModel.cs:536-553`
-- [ ] **LIB-09** 🟡 · Zoom en Vista Detalle sobrescribe permanentemente el ancho de columna — `ExplorerView.axaml.cs:48-63`
-- [ ] **LIB-10** 🟡 · Fuga de suscripciones de vistas si `DataContextChanged` desconectadas — `LibraryView/ExplorerView.axaml.cs`
-- [ ] **LIB-11** 🟡 · Borrar colección con subcolecciones (sin ítems directos) no pide confirmación — `LibraryViewModel.cs:2124-2136`
-- [ ] **LIB-12** 🟡 · 4 defectos de Drag & Drop (validación, clic derecho, refresh, toast duplicado) — `LibraryViewModel.cs:1738-1909`
-- [ ] **LIB-13** 🟡 · Selección mixta Ctrl+A y contador de carpetas obsoleto — `ExplorerViewModel.cs:1264-2942`
-- [ ] **LIB-14** 🟡 · Duplicados ilimitados en colas de prioridad de portadas al hacer scroll — `ExplorerViewModel.cs:1317-1574`
-- [ ] **LIB-15** 🟡 · `DispatcherTimer` de búsqueda no se detiene en Dispose — `LibraryViewModel.cs:740-825`
-- [ ] **LIB-16** 🟡 · Breadcrumb raíz vacío en Linux/macOS; progreso "Leídos" inconsistente — `ExplorerViewModel.cs`
-- [ ] **LIB-17** 🟡 · Symlink roto aborta enumeración; doble snapshot; splitter; scroll no reseteado — varios
+- [x] **LIB-07** 🟡 · Selector de tamaño de tarjetas no persiste ni notifica `CardScaleChanged` — `LibraryView.axaml:186-197`
+- [x] **LIB-08** 🟡 · DriveComboBox queda en blanco tras Refrescar — `ExplorerViewModel.cs:536-553`
+- [x] **LIB-09** 🟡 · Zoom en Vista Detalle sobrescribe permanentemente el ancho de columna — `ExplorerView.axaml.cs:48-63`
+- [x] **LIB-10** 🟡 · Fuga de suscripciones de vistas si `DataContextChanged` desconectadas — `LibraryView/ExplorerView.axaml.cs`
+- [x] **LIB-11** 🟡 · Borrar colección con subcolecciones (sin ítems directos) no pide confirmación — `LibraryViewModel.cs:2124-2136`
+- [x] **LIB-12** 🟡 · 4 defectos de Drag & Drop (validación, clic derecho, refresh, toast duplicado) — `LibraryViewModel.cs:1738-1909`
+- [x] **LIB-13** 🟡 · Selección mixta Ctrl+A y contador de carpetas obsoleto — `ExplorerViewModel.cs:1264-2942`
+- [x] **LIB-14** 🟡 · Duplicados ilimitados en colas de prioridad de portadas al hacer scroll — `ExplorerViewModel.cs:1317-1574`
+- [x] **LIB-15** 🟡 · `DispatcherTimer` de búsqueda no se detiene en Dispose — `LibraryViewModel.cs:740-825`
+- [x] **LIB-16** 🟡 · Breadcrumb raíz vacío en Linux/macOS; progreso "Leídos" inconsistente — `ExplorerViewModel.cs`
+- [x] **LIB-17** 🟡 · Symlink roto aborta enumeración; doble snapshot; splitter; scroll no reseteado — varios
 - [x] **LIB-18** 🟠 · SQLite síncrono en hilo UI en operaciones de usuario (favorite, remove, bookmarks, ctors) — `LibraryViewModel.cs:1610-2549` y otros *(LOC BIB-03)*
-- [ ] **LIB-19** 🟡 · `CoverPickerRows` con `Skip(i).Take(...)` → O(n²) — `LibraryViewModel.cs:2408-2409` *(LOC BIB-12)*
+- [x] **LIB-19** 🟡 · `CoverPickerRows` con `Skip(i).Take(...)` → O(n²) — `LibraryViewModel.cs:2408-2409` *(LOC BIB-12)*
 
 ## 8. Shell, pestañas, ajustes, atajos, arranque y estilos (27 + 6)
 

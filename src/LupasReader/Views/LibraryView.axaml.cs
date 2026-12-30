@@ -50,14 +50,21 @@ public partial class LibraryView : UserControl
         PointerMoved += OnLibraryPointerMoved;
         PointerReleased += OnLibraryPointerReleased;
         PointerCaptureLost += OnLibraryPointerCaptureLost;
-        AttachedToVisualTree += (_, _) => AttachLibraryEvents();
+        AttachedToVisualTree += (_, _) =>
+        {
+            _isAttached = true;
+            AttachLibraryEvents();
+        };
         DetachedFromVisualTree += (_, _) =>
         {
+            _isAttached = false;
             CancelDrag();
             DetachLibraryEvents();
         };
         DataContextChanged += (_, _) => AttachLibraryEvents();
     }
+
+    private bool _isAttached;
 
     private void OnLibraryMouseBackPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -69,12 +76,15 @@ public partial class LibraryView : UserControl
         }
     }
 
+    private void OnLibraryRefreshed() => CancelDrag();
+
     private void DetachLibraryEvents()
     {
         if (_attachedLibraryVm is not null)
         {
             _attachedLibraryVm.PickCollectionCoverFileRequested -= OnPickCollectionCoverFileRequested;
             _attachedLibraryVm.PropertyChanged -= OnLibraryVmPropertyChanged;
+            _attachedLibraryVm.LibraryRefreshed -= OnLibraryRefreshed;
             LibraryScroll.SizeChanged -= OnLibraryScrollSizeChanged;
             _attachedLibraryVm = null;
         }
@@ -83,12 +93,14 @@ public partial class LibraryView : UserControl
     private void AttachLibraryEvents()
     {
         DetachLibraryEvents();
+        if (!_isAttached) return;
 
         if (DataContext is MainWindowViewModel vm)
         {
             _attachedLibraryVm = vm.Library;
             _attachedLibraryVm.PickCollectionCoverFileRequested += OnPickCollectionCoverFileRequested;
             _attachedLibraryVm.PropertyChanged += OnLibraryVmPropertyChanged;
+            _attachedLibraryVm.LibraryRefreshed += OnLibraryRefreshed;
             LibraryScroll.SizeChanged += OnLibraryScrollSizeChanged;
             vm.Library.ColumnsPerRow = EstimateColumnsPerRow();
         }
@@ -103,6 +115,11 @@ public partial class LibraryView : UserControl
     private void OnLibraryVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_attachedLibraryVm is null) return;
+        if (e.PropertyName == nameof(LibraryViewModel.CurrentCollectionId))
+        {
+            LibraryScroll.Offset = new Vector(0, 0);
+            return;
+        }
         // El zoom cambia el ancho de tarjeta: recalcular columnas y trocear filas.
         if (e.PropertyName == nameof(LibraryViewModel.CardWidth))
         {
@@ -419,6 +436,8 @@ public partial class LibraryView : UserControl
 
     private void OnLibraryPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
+        if (e.InitialPressMouseButton != MouseButton.Left) return;
+
         if (_isDragging)
         {
             bool hadValid = _hasValidDropTarget;
